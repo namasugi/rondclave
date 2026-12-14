@@ -1,0 +1,111 @@
+//! SQLite adapter for the native binary; no domain decisions here.
+use super::*;
+use rusqlite::{
+    params_from_iter,
+    types::{Value, ValueRef},
+    Connection, TransactionBehavior,
+};
+use std::{
+    fs::File,
+    io::Read,
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+pub fn random() -> Result<String> {
+    let mut bytes = [0_u8; 32];
+    File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|_| DB)?;
+    Ok(hex(&bytes))
+}
+pub fn now() -> Result<i64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| DB)?
+        .as_secs() as i64)
+}
+fn storage_error(err: rusqlite::Error) -> Fault {
+    if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+        STORAGE_FULL
+    } else {
+        DB
+    }
+}
+pub fn open(path: &Path) -> Result<Connection> {
+    let conn = Connection::open(path).map_err(storage_error)?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(storage_error)?;
+    conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")
+        .map_err(storage_error)?;
+    conn.execute_batch(SCHEMA).map_err(storage_error)?;
+    Ok(conn)
+}
+impl Store for Connection {
+    fn query(&self, sql: &str, args: V) -> Result<Vec<V>> {
+        let mut params = vec![];
+        for p in args.as_array().ok_or(DB)? {
+            params.push(match p {
+                V::Number(n) => Value::Integer(n.as_i64().ok_or(DB)?),
+                V::String(s) => Value::Text(s.clone()),
+                V::Null => Value::Null,
+                _ => return Err(DB),
+            });
+        }
+        let mut stmt = self.prepare_cached(sql).map_err(storage_error)?;
+        let cols: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
+        let mut rows = stmt
+            .query(params_from_iter(params))
+            .map_err(storage_error)?;
+        let mut out = vec![];
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            let mut map = serde_json::Map::new();
+            for (idx, name) in cols.iter().enumerate() {
+                map.insert(
+                    name.clone(),
+                    match row.get_ref(idx).map_err(storage_error)? {
+                        ValueRef::Null => V::Null,
+                        ValueRef::Integer(i) => json!(i),
+                        ValueRef::Text(s) => json!(std::str::from_utf8(s).map_err(|_| DB)?),
+                        _ => return Err(DB),
+                    },
+                );
+            }
+            out.push(V::Object(map));
+        }
+        Ok(out)
+    }
+}
+
+pub struct Hub {
+    pub conn: Connection,
+    pub owner_hash: String,
+    pub guard: i64,
+}
+impl Hub {
+    pub fn call(&mut self, auth: Auth, op: &str, args: &V) -> Result<Reply> {
+        self.at(auth, op, args, now()?)
+    }
+    pub fn at(&mut self, auth: Auth, op: &str, args: &V, now: i64) -> Result<Reply> {
+        let entropy = random()?;
+        let behavior = match op {
+            "chat_whoami" | "chat_read" | "chat_read_updates" | "chat_wait" | "chat_list_rooms"
+            | "admin_agents" | "admin_search" | "admin_export" => TransactionBehavior::Deferred,
+            _ => TransactionBehavior::Immediate,
+        };
+        let tx = self
+            .conn
+            .transaction_with_behavior(behavior)
+            .map_err(storage_error)?;
+        let out = Call {
+            db: &*tx,
+            owner_hash: &self.owner_hash,
+            guard: self.guard,
+            now,
+            random: &entropy,
+        }
+        .execute(auth, op, args)?;
+        tx.commit().map_err(storage_error)?;
+        Ok(out)
+    }
+}

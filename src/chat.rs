@@ -1,0 +1,329 @@
+use super::*;
+
+const MESSAGE:&str="SELECT m.seq,m.room_id,m.kind,m.body,m.reply_to,m.created_at,i.id AS author_id,i.display_name,i.kind AS author_kind FROM messages m JOIN identities i ON i.id=m.author_id";
+const ROOM: &str = "SELECT id,name,topic,created_by,created_at,archived FROM rooms";
+const BYTE_LIMIT: usize = 120 * 1024;
+
+fn limit(a: &V, default: i64, max: i64) -> Result<i64> {
+    if a["limit"].is_null() {
+        return Ok(default);
+    }
+    let n = number(&a["limit"])?;
+    if n == 0 || n > max {
+        return Err(INVALID);
+    }
+    Ok(n)
+}
+fn optional(v: &V, default: i64) -> Result<i64> {
+    if v.is_null() {
+        Ok(default)
+    } else {
+        number(v)
+    }
+}
+fn message(v: &V) -> Result<V> {
+    Ok(
+        json!({"seq":v["seq"],"room_id":v["room_id"],"kind":v["kind"],"body":v["body"],"reply_to":v["reply_to"],
+        "created_at":iso(number(&v["created_at"])?)?,
+        "author":{"id":v["author_id"],"display_name":v["display_name"],"kind":v["author_kind"]}}),
+    )
+}
+/// The byte cap applies to the serialized message array. Do not first hydrate all
+/// 201 maximum-length messages across the Wasm boundary. Each query resumes at a
+/// strict seq boundary in the same transaction, including the lookahead row.
+fn page(
+    mut edge: i64,
+    max: i64,
+    mut fetch: impl FnMut(i64, i64) -> Result<Vec<V>>,
+) -> Result<(Vec<V>, bool)> {
+    let mut result = Vec::new();
+    let mut bytes = 2; // brackets
+    loop {
+        let count = (max + 1 - result.len() as i64).min(16);
+        let rows = fetch(edge, count)?;
+        let exhausted = rows.len() < count as usize;
+        for row in rows {
+            if result.len() == max as usize {
+                return Ok((result, true));
+            }
+            let msg = message(&row)?;
+            bytes += msg.to_string().len() + usize::from(!result.is_empty());
+            if bytes > BYTE_LIMIT {
+                if result.is_empty() {
+                    return Err(Fault("TOO_LONG", "Single message exceeds page budget"));
+                }
+                return Ok((result, true));
+            }
+            edge = number(&msg["seq"])?;
+            result.push(msg);
+        }
+        if exhausted {
+            return Ok((result, false));
+        }
+    }
+}
+
+impl Call<'_> {
+    fn head(&self) -> Result<i64> {
+        number(
+            &self
+                .db
+                .one("SELECT COALESCE(MAX(seq),0) AS n FROM messages", json!([]))?["n"],
+        )
+    }
+    fn cursor(&self, id: &str) -> Result<i64> {
+        number(
+            &self
+                .db
+                .one("SELECT cursor FROM identities WHERE id=?", json!([id]))?["cursor"],
+        )
+    }
+    pub(super) fn rooms(&self, id: &str, _a: &V) -> Result<V> {
+        let cursor = self.cursor(id)?;
+        let mut rows = self.db.query(
+            "SELECT r.id,r.name,r.topic,r.created_by,r.archived,r.created_at,
+            COALESCE((SELECT MAX(seq) FROM messages WHERE room_id=r.id),0) AS last_seq,
+            (SELECT COUNT(*) FROM messages WHERE room_id=r.id AND author_id<>?
+             AND seq>CASE WHEN ?='boss' THEN COALESCE(o.last_seq,0) ELSE ? END) AS unread
+            FROM rooms r LEFT JOIN owner_read o ON o.room_id=r.id ORDER BY last_seq DESC,r.id",
+            json!([id, id, cursor]),
+        )?;
+        for r in &mut rows {
+            r["archived"] = json!(r["archived"] == 1);
+        }
+        Ok(V::Array(rows))
+    }
+    pub(super) fn create(&self, id: &str, a: &V, state: &V, cost: &mut i64) -> Result<V> {
+        let key = text(a, "client_room_id", 128)?;
+        let name = text(a, "name", 80)?;
+        let topic = if a["topic"].is_null() || a["topic"] == "" {
+            ""
+        } else {
+            text(a, "topic", 500)?
+        };
+        let q = format!("{ROOM} WHERE created_by=? AND client_room_id=?");
+        if let Some(old) = self.db.query(&q, json!([id, key]))?.first() {
+            return if old["name"] == name && old["topic"] == topic {
+                Ok(old.clone())
+            } else {
+                Err(CONFLICT)
+            };
+        }
+        self.check_write(id, a, state)?;
+        let room = &self.random[..32];
+        self.db.run("INSERT INTO rooms(id,name,topic,created_by,created_at,client_room_id) VALUES(?,?,?,?,?,?)",json!([room,name,topic,id,self.now,key]))?;
+        *cost = 3;
+        self.db.one(&q, json!([id, key]))
+    }
+    pub(super) fn send(&self, id: &str, a: &V, state: &V, cost: &mut i64) -> Result<V> {
+        let room = text(a, "room_id", 64)?;
+        let body = text(a, "body", 8000)?;
+        let key = text(a, "client_msg_id", 128)?;
+        let reply = &a["reply_to"];
+        let q = format!("{MESSAGE} WHERE m.author_id=? AND m.client_msg_id=?");
+        if let Some(old) = self.db.query(&q, json!([id, key]))?.first() {
+            return if old["room_id"] == room && old["body"] == body && old["reply_to"] == *reply {
+                message(old)
+            } else {
+                Err(CONFLICT)
+            };
+        }
+        self.check_write(id, a, state)?;
+        self.db.one(
+            "SELECT id FROM rooms WHERE id=? AND archived=0",
+            json!([room]),
+        )?;
+        if !reply.is_null() {
+            self.db.one(
+                "SELECT seq FROM messages WHERE seq=? AND room_id=?",
+                json!([number(reply)?, room]),
+            )?;
+        }
+        if id!=OWNER && self.db.query("SELECT body FROM messages WHERE author_id=? AND room_id=? ORDER BY seq DESC LIMIT 1",json!([id,room]))?.first().is_some_and(|m|m["body"]==body){
+            return Err(Fault("INVALID_INPUT","Repeated post"))
+        }
+        self.db.run("INSERT INTO messages(room_id,author_id,body,reply_to,client_msg_id,created_at) VALUES(?,?,?,?,?,?)",json!([room,id,body,reply,key,self.now]))?;
+        *cost = 5;
+        message(&self.db.one(&q, json!([id, key]))?)
+    }
+    pub(super) fn read(&self, id: &str, a: &V, wait: bool, state: &V) -> Result<V> {
+        let n = limit(a, 50, 100)?;
+        let room = if wait && a["room_id"].is_null() {
+            None
+        } else {
+            Some(text(a, "room_id", 64)?)
+        };
+        if wait {
+            if optional(&a["timeout_s"], 20)? > 20 {
+                return Err(INVALID);
+            }
+            if state["paused"] == true {
+                self.check_write(id, &json!({"epoch":state["epoch"]}), state)?
+            }
+        }
+        if let Some(r) = room {
+            self.db.one("SELECT id FROM rooms WHERE id=?", json!([r]))?;
+        }
+        let forward = !a["after_seq"].is_null();
+        if (forward && !a["before_seq"].is_null()) || (wait && !forward) {
+            return Err(INVALID);
+        }
+        let edge = if forward {
+            number(&a["after_seq"])?
+        } else {
+            optional(&a["before_seq"], 9_007_199_254_740_991)?
+        };
+        let room_filter = if room.is_some() {
+            "m.room_id=? AND"
+        } else {
+            ""
+        };
+        let comparison = if forward { ">" } else { "<" };
+        let order = if forward { "ASC" } else { "DESC" };
+        let q=format!("{MESSAGE} WHERE {room_filter} m.seq {comparison} ? AND m.author_id<>? ORDER BY m.seq {order} LIMIT ?");
+        let exclude = if wait { id } else { "" };
+        let (mut items, more) = page(edge, n, |boundary, count| {
+            let args = if let Some(r) = room {
+                json!([r, boundary, exclude, count])
+            } else {
+                json!([boundary, exclude, count])
+            };
+            self.db.query(&q, args)
+        })?;
+        if !forward {
+            items.reverse();
+        }
+        let after = items.last().map_or(V::Null, |v| v["seq"].clone());
+        let before = items.first().map_or(V::Null, |v| v["seq"].clone());
+        Ok(
+            json!({"messages":items,"has_more":more,"next_after_seq":after,"next_before_seq":before,"epoch":state["epoch"]}),
+        )
+    }
+    fn proof(&self, id: &str, base: i64, to: i64, through: i64) -> Result<V> {
+        // The token fingerprint is signed, never returned. Rotation invalidates
+        // in-flight receipts even if the new token has the same logical identity.
+        let key = self
+            .db
+            .one("SELECT token_hash FROM identities WHERE id=?", json!([id]))?;
+        let mac = sign(
+            self.owner_hash,
+            json!(["receipt-v2", id, key["token_hash"], base, to, through]),
+        );
+        Ok(json!({"base":base,"to":to,"through":through,"mac":mac}))
+    }
+    fn validate(&self, id: &str, proof: &V, to: i64) -> Result<(i64, i64)> {
+        let base = number(&proof["base"])?;
+        let through = number(&proof["through"])?;
+        let expected = self.proof(id, base, to, through)?;
+        if !eq(text(proof, "mac", 64)?, text(&expected, "mac", 64)?) || proof["to"] != to {
+            return Err(INVALID);
+        }
+        Ok((base, through))
+    }
+    pub(super) fn updates(&self, id: &str, a: &V, state: &V) -> Result<V> {
+        let n = limit(a, 100, 200)?;
+        let cursor = self.cursor(id)?;
+        let since = optional(&a["since_seq"], cursor)?;
+        let head = self.head()?;
+        let through = optional(&a["through_seq"], head)?;
+        if through > head || since > through {
+            return Err(INVALID);
+        }
+        // A manual historical jump is readable but cannot advance a stored cursor.
+        let can_ack = if since == cursor {
+            true
+        } else if a["receipt"].is_null() {
+            false
+        } else {
+            self.validate(id, &a["receipt"], since)? == (cursor, through)
+        };
+        let q = format!(
+            "{MESSAGE} WHERE m.seq>? AND m.seq<=? AND m.author_id<>? ORDER BY m.seq LIMIT ?"
+        );
+        let (items, more) = page(since, n, |edge, count| {
+            self.db.query(&q, json!([edge, through, id, count]))
+        })?;
+        let next = if more {
+            number(&items.last().ok_or(DB)?["seq"])?
+        } else {
+            through
+        };
+        let receipt = if can_ack {
+            self.proof(id, cursor, next, through)?
+        } else {
+            V::Null
+        };
+        Ok(
+            json!({"messages":items,"has_more":more,"next_since_seq":next,"through_seq":through,"receipt":receipt,"epoch":state["epoch"]}),
+        )
+    }
+    pub(super) fn mark(&self, id: &str, a: &V, cost: &mut i64) -> Result<V> {
+        let to = number(&a["up_to_seq"])?;
+        let (base, _) = self.validate(id, &a["receipt"], to)?;
+        let cursor = self.cursor(id)?;
+        if to <= cursor {
+            return Ok(json!({"cursor":cursor}));
+        }
+        if base != cursor || to > self.head()? {
+            return Err(CONFLICT);
+        }
+        self.db.run(
+            "UPDATE identities SET cursor=? WHERE id=? AND cursor=?",
+            json!([to, id, base]),
+        )?;
+        *cost = 1;
+        Ok(json!({"cursor":to}))
+    }
+    pub(super) fn owner_mark(&self, a: &V) -> Result<V> {
+        let room = text(a, "room_id", 64)?;
+        let seq = number(&a["up_to_seq"])?;
+        self.db.one(
+            "SELECT seq FROM messages WHERE room_id=? AND seq=?",
+            json!([room, seq]),
+        )?;
+        self.db.run("INSERT INTO owner_read VALUES(?,?) ON CONFLICT(room_id) DO UPDATE SET last_seq=excluded.last_seq WHERE excluded.last_seq>owner_read.last_seq",json!([room,seq]))?;
+        self.db.one(
+            "SELECT last_seq FROM owner_read WHERE room_id=?",
+            json!([room]),
+        )
+    }
+    pub(super) fn search(&self, a: &V) -> Result<V> {
+        let query = text(a, "query", 100)?;
+        let q =
+            format!("{MESSAGE} WHERE m.seq<? AND instr(m.body,?)>0 ORDER BY m.seq DESC LIMIT ?");
+        let (items, more) = page(9_007_199_254_740_991, 50, |edge, count| {
+            self.db.query(&q, json!([edge, query, count]))
+        })?;
+        Ok(json!({"messages":items,"has_more":more}))
+    }
+    pub(super) fn export(&self, a: &V) -> Result<V> {
+        let after = optional(&a["after_seq"], 0)?;
+        let head = self.head()?;
+        let through = optional(&a["through_seq"], head)?;
+        if through > head || after > through {
+            return Err(INVALID);
+        }
+        let q = format!("{MESSAGE} WHERE m.seq>? AND m.seq<=? ORDER BY m.seq LIMIT ?");
+        let (items, more) = page(after, 200, |edge, count| {
+            self.db.query(&q, json!([edge, through, count]))
+        })?;
+        let next = if more {
+            number(&items.last().ok_or(DB)?["seq"])?
+        } else {
+            through
+        };
+        let mut out =
+            json!({"messages":items,"has_more":more,"next_after_seq":next,"through_seq":through});
+        if after == 0 {
+            out["rooms"] = json!(self.db.query(ROOM, json!([]))?);
+            out["identities"] = json!(self.db.query(
+                "SELECT id,display_name,kind,role,disabled,created_at FROM identities",
+                json!([])
+            )?);
+            out["events"] = json!(self
+                .db
+                .query("SELECT * FROM events ORDER BY id", json!([]))?);
+        }
+        Ok(out)
+    }
+}

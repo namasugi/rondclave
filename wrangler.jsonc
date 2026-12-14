@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "rondclave",
+  "main": "cloud/worker.js",
+  "compatibility_date": "2025-11-01",
+  "build": { "command": "sh scripts/build-worker.sh" },
+  "rules": [
+    {"type":"Text","globs":["**/*.html","**/*.css","**/*.sql","**/*.js.txt"],"fallthrough":true}
+  ],
+  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "Hub" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
+  "observability": { "enabled": false },
+  "vars": { "RONDCLAVE_GUARD": "0", "RONDCLAVE_STORAGE_LIMIT": "900000000" }
+}
