@@ -1,9 +1,12 @@
 //! macOS / Linux binary. All privileged CLI operations require local file access.
 #![cfg(not(target_arch = "wasm32"))]
+mod oidc_host;
+mod passkey_host;
+mod setup;
 use rondclave::{
     hash, mcp,
     native::{self, Hub},
-    Auth, Reply, MAX_BODY,
+    Auth, Reply, MAX_BODY, MAX_SEND,
 };
 use serde_json::{json, Value as V};
 use std::{
@@ -22,8 +25,8 @@ use std::{
 use tiny_http::{Header, Method, Request, Response, Server};
 type App<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const DEFAULT: &str = "http://127.0.0.1:4317";
-const USAGE:&str="rclv init | rclv open [--port 4317] | rclv agent add ID [--name NAME] | rclv mcp --agent ID [--url BASE --credential-file PATH]";
-const CSP:&str="default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const USAGE:&str="rclv init | rclv setup [--port 4317 | --origin HTTPS_ORIGIN --out FILE] | rclv open [--port 4317] | rclv agent add ID [--name NAME] | rclv mcp --agent ID [--url BASE --credential-file PATH]";
+const CSP:&str="default-src 'self'; img-src 'self' blob:; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 fn main() {
     if let Err(e) = run() {
@@ -77,10 +80,25 @@ fn option<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 }
 fn run() -> App<()> {
     let args: Vec<_> = env::args().skip(1).collect();
+    let command = args.first().ok_or(USAGE)?.as_str();
+    if command == "setup" {
+        match args.len() {
+            1 => (),
+            3 if args[1] == "--port" => (),
+            5 if (args[1] == "--origin" && args[3] == "--out")
+                || (args[3] == "--origin" && args[1] == "--out") =>
+            {
+                return setup::worker(
+                    option(&args, "--origin").ok_or(USAGE)?,
+                    option(&args, "--out").ok_or(USAGE)?,
+                )
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
     let dir = root()?;
     let owner = dir.join("owner.token");
     let db = dir.join("rondclave.sqlite3");
-    let command = args.first().ok_or(USAGE)?.as_str();
     if command == "mcp" {
         let id = option(&args, "--agent").ok_or(USAGE)?;
         if id.is_empty()
@@ -109,7 +127,7 @@ fn run() -> App<()> {
         }
         let _ = read_token(&owner)?;
         native::open(&db).map_err(|_| "Cannot initialize database")?;
-        println!("Owner login token: {} (keep private)", owner.display());
+        println!("Initialized. Run rclv open, then rclv setup in another terminal.");
         return Ok(());
     }
     secure(&dir, true)?;
@@ -122,6 +140,10 @@ fn run() -> App<()> {
             .parse::<u32>()? as i64,
     };
     match command {
+        "setup" => setup::local(
+            &mut hub,
+            option(&args, "--port").unwrap_or("4317").parse::<u16>()?,
+        )?,
         "agent" if args.get(1).map(String::as_str) == Some("add") => {
             let id = args.get(2).ok_or(USAGE)?;
             let name = option(&args, "--name").unwrap_or(id);
@@ -158,15 +180,22 @@ struct Shared {
     hub: Mutex<Hub>,
     wake: Condvar,
     waiting: AtomicUsize,
-    host: String,
+    origin: String,
+    bridge_host: String,
 }
 fn serve(hub: Hub, port: u16) -> App<()> {
     let host = format!("127.0.0.1:{port}");
     let server = Arc::new(Server::http(&host)?);
-    eprintln!("Rondclave: http://{host}/");
+    let origin = setup::local_origin(port);
+    eprintln!("Rondclave: {origin}/");
     let shared = Arc::new(Shared {
         hub: Mutex::new(hub),
-        host,
+        origin,
+        bridge_host: if port == 80 {
+            "127.0.0.1".to_owned()
+        } else {
+            host
+        },
         wake: Condvar::new(),
         waiting: AtomicUsize::new(0),
     });
@@ -193,68 +222,190 @@ fn header(req: &Request, key: &'static str) -> String {
         val.to_string()
     }
 }
-fn respond(req: Request, status: u16, mime: &str, body: &str, cookie: Option<&str>) {
-    let mut response = Response::from_string(body).with_status_code(status);
+fn respond(req: Request, status: u16, mime: &str, body: impl Into<Vec<u8>>, cookie: Option<&str>) {
+    send_response(req, status, mime, body, cookie, None)
+}
+fn send_response(
+    req: Request,
+    status: u16,
+    mime: &str,
+    body: impl Into<Vec<u8>>,
+    cookie: Option<&str>,
+    location: Option<&str>,
+) {
+    let mut response = Response::from_data(body).with_status_code(status);
+    if let Some(to) = location {
+        response.add_header(Header::from_bytes("Location", to).expect("fixed invite redirect"));
+    }
     for (k, v) in [
         ("Content-Type", mime),
         ("Content-Security-Policy", CSP),
+        (
+            "Permissions-Policy",
+            "publickey-credentials-create=(self), publickey-credentials-get=(self)",
+        ),
         ("X-Content-Type-Options", "nosniff"),
         ("Referrer-Policy", "no-referrer"),
         ("Cache-Control", "no-store"),
     ] {
         response.add_header(Header::from_bytes(k, v).expect("fixed header"));
     }
+    if status == 200 && req.url() == "/api/chat_attachment" {
+        response.add_header(
+            Header::from_bytes(
+                "Content-Disposition",
+                "attachment; filename=\"attachment.json\"",
+            )
+            .expect("fixed header"),
+        );
+    }
     if let Some(v) = cookie {
         response.add_header(Header::from_bytes("Set-Cookie", v).expect("hex cookie"));
     }
-    let _ = req.respond(response);
+    // tiny_http has a small pool of connection readers. A browser can open
+    // more simultaneous connections than there are free readers and keep the
+    // first batch idle while waiting for the rest. The library discards the
+    // Connection header, so use its nonpersistent, Content-Length framing on
+    // loopback. This does not alter Hub transactions or long-poll timeouts.
+    let head = req.method() == &Method::Head;
+    let mut writer = req.into_writer();
+    if response
+        .raw_print(&mut writer, tiny_http::HTTPVersion(1, 0), &[], head, None)
+        .is_ok()
+    {
+        let _ = writer.flush();
+    }
 }
 fn reject(req: Request, status: u16, code: &str) {
     respond(
         req,
         status,
         "application/json",
-        &json!({"error":{"code":code,"message":code}}).to_string(),
+        json!({"error":{"code":code,"message":code}}).to_string(),
         None,
     )
 }
 fn handle(mut req: Request, state: &Shared) {
-    if header(&req, "Host") != state.host {
+    // A fixed DNS RP for browsers; the existing bearer bridge still uses loopback IP.
+    let host = header(&req, "Host");
+    let browser = host == state.origin.trim_start_matches("http://");
+    if !browser && (host != state.bridge_host || req.method() != &Method::Post) {
         return reject(req, 403, "FORBIDDEN");
     }
+    let cookies = header(&req, "Cookie");
+    let cookie = |name: &str| {
+        cookies
+            .split(';')
+            .find_map(|p| p.trim().strip_prefix(name))
+            .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let session = cookie("rondclave=");
+    let flow = cookie("rondclave_sso=");
+    if req.method() == &Method::Get && req.url().split('?').next() == Some(oidc_host::CALLBACK) {
+        let next = req
+            .url()
+            .split_once('?')
+            .and_then(|(_, q)| oidc_host::callback(state, flow, session, q));
+        return send_response(
+            req,
+            303,
+            "text/plain",
+            Vec::new(),
+            None,
+            Some(next.as_deref().unwrap_or("/invite#error=sso")),
+        );
+    }
     let origin = header(&req, "Origin");
-    let same = origin == format!("http://{}", state.host);
+    let same = browser && origin == state.origin;
     if !origin.is_empty() && !same {
         return reject(req, 403, "FORBIDDEN");
     }
     if req.method() == &Method::Get {
-        let (mime, body) = match req.url() {
-            "/" | "/ui" => (
+        let (mime, body): (&str, &[u8]) = match req.url() {
+            "/" | "/ui" | "/setup" | "/invite" => (
                 "text/html; charset=utf-8",
-                include_str!("../web/index.html"),
+                include_bytes!("../web/index.html"),
+            ),
+            "/access.js" => (
+                "text/javascript; charset=utf-8",
+                include_bytes!("../web/access.js"),
             ),
             "/app.js" => (
                 "text/javascript; charset=utf-8",
-                include_str!("../web/app.js"),
+                include_bytes!("../web/app.js"),
             ),
-            "/style.css" => ("text/css; charset=utf-8", include_str!("../web/style.css")),
+            "/theme.js" => (
+                "text/javascript; charset=utf-8",
+                include_bytes!("../web/theme.js"),
+            ),
+            "/media.js" => (
+                "text/javascript; charset=utf-8",
+                include_bytes!("../web/media.js"),
+            ),
+            "/media.css" => (
+                "text/css; charset=utf-8",
+                include_bytes!("../web/media.css"),
+            ),
+            "/markdown.js" => (
+                "text/javascript; charset=utf-8",
+                concat!(
+                    "/*\n",
+                    include_str!("../web/vendor/marked-LICENSE.txt"),
+                    "\n*/\n",
+                    include_str!("../web/vendor/marked-18.4.1.umd.js"),
+                    "\n;\n",
+                    include_str!("../web/markdown.js")
+                )
+                .as_bytes(),
+            ),
+            "/style.css" => (
+                "text/css; charset=utf-8",
+                include_bytes!("../web/style.css"),
+            ),
+            "/manifest.webmanifest" => (
+                "application/manifest+json",
+                include_bytes!("../web/manifest.webmanifest"),
+            ),
+            "/logo.svg" => ("image/svg+xml", include_bytes!("../web/logo.svg")),
+            "/favicon.svg" => ("image/svg+xml", include_bytes!("../web/favicon.svg")),
+            "/favicon-32.png" => ("image/png", include_bytes!("../web/favicon-32.png")),
+            "/apple-touch-icon.png" => ("image/png", include_bytes!("../web/apple-touch-icon.png")),
+            "/icon-192.png" => ("image/png", include_bytes!("../web/icon-192.png")),
+            "/icon-512.png" => ("image/png", include_bytes!("../web/icon-512.png")),
+            "/icon-maskable.png" => ("image/png", include_bytes!("../web/icon-maskable.png")),
             _ => return reject(req, 404, "NOT_FOUND"),
         };
         return respond(req, 200, mime, body, None);
     }
     let path = req.url().to_string();
-    let Some(op) = path.strip_prefix("/api/") else {
-        return reject(req, 404, "NOT_FOUND");
+    let (op, ceremony) = match path.as_str() {
+        "/auth/begin" => ("begin", true),
+        "/auth/finish" => ("finish", true),
+        "/auth/sso/start" => ("start", true),
+        "/auth/sso/providers" => ("providers", true),
+        other => match other.strip_prefix("/api/") {
+            Some(op)
+                if !op.starts_with("auth_")
+                    && !op.starts_with("sso_")
+                    && op != "admin_setup"
+                    && op != "login" =>
+            {
+                (op, false)
+            }
+            _ => return reject(req, 404, "NOT_FOUND"),
+        },
     };
     let content = header(&req, "Content-Type");
     if req.method() != &Method::Post || content.split(';').next() != Some("application/json") {
         return reject(req, 400, "INVALID_INPUT");
     }
     let auth = header(&req, "Authorization");
-    let cookies = header(&req, "Cookie");
     // An explicitly supplied credential must not silently fall back to the
     // browser session if it is malformed or duplicated.
     let auth = if req.headers().iter().any(|h| h.field.equiv("Authorization")) {
+        if ceremony {
+            return reject(req, 401, "UNAUTHORIZED");
+        }
         let Some(token) = auth.strip_prefix("Bearer ") else {
             return reject(req, 401, "UNAUTHORIZED");
         };
@@ -265,31 +416,74 @@ fn handle(mut req: Request, state: &Shared) {
         {
             return reject(req, 401, "UNAUTHORIZED");
         }
-        Auth::Agent(token)
+        Some(Auth::Agent(token))
     } else if !same {
         return reject(req, 403, "FORBIDDEN");
-    } else if op == "login" {
-        Auth::Login("loopback")
-    } else if let Some(token) = cookies
-        .split(';')
-        .find_map(|p| p.trim().strip_prefix("rondclave="))
-    {
-        Auth::Session(token)
+    } else if ceremony {
+        None
+    } else if let Some(token) = session {
+        Some(Auth::Session(token))
     } else {
         return reject(req, 401, "UNAUTHORIZED");
+    };
+    let max = match op {
+        "chat_send" => MAX_SEND,
+        "chat_set_avatar" => 192 * 1024,
+        _ => MAX_BODY,
     };
     let mut bytes = vec![];
     if req
         .as_reader()
-        .take(MAX_BODY as u64 + 1)
+        .take(max as u64 + 1)
         .read_to_end(&mut bytes)
         .is_err()
-        || bytes.len() > MAX_BODY
+        || bytes.len() > max
     {
         return reject(req, 413, "TOO_LONG");
     }
     let Ok(args) = serde_json::from_slice::<V>(&bytes) else {
         return reject(req, 400, "INVALID_INPUT");
+    };
+    let Some(auth) = auth else {
+        if matches!(op, "providers" | "start") {
+            let (reply, cookie) = oidc_host::start(state, session, op, &args)
+                .unwrap_or_else(|e| (Reply::error(e), None));
+            return respond(
+                req,
+                reply.status,
+                "application/json",
+                reply.data.to_string(),
+                cookie.as_deref(),
+            );
+        }
+        let mut reply =
+            passkey_host::handle(state, session, flow, op, &args).unwrap_or_else(Reply::error);
+        if reply.wake {
+            state.wake.notify_all();
+        }
+        let mut cookie = reply
+            .data
+            .as_object_mut()
+            .and_then(|data| data.remove("session"))
+            .and_then(|value| {
+                value.as_str().map(|token| {
+                    format!("rondclave={token}; Path=/; Max-Age=43200; HttpOnly; SameSite=Strict")
+                })
+            });
+        if op == "finish"
+            && reply.status == 200
+            && reply.data["status"] == "pending"
+            && reply.data["method"] == "sso"
+        {
+            cookie = Some("rondclave_sso=; Path=/auth; Max-Age=0; HttpOnly; SameSite=Lax".into());
+        }
+        return respond(
+            req,
+            reply.status,
+            "application/json",
+            reply.data.to_string(),
+            cookie.as_deref(),
+        );
     };
     let start = Instant::now();
     let mut hub = match state.hub.lock() {
@@ -331,28 +525,17 @@ fn handle(mut req: Request, state: &Shared) {
         state.wake.notify_all()
     }
     drop(hub);
-    let cookie = match op {
-        "login" if reply.status == 200 => {
-            let token = reply.data["session"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            reply.data = json!({"ok":true});
-            Some(format!(
-                "rondclave={token}; Path=/; Max-Age=43200; HttpOnly; SameSite=Strict"
-            ))
-        }
-        "logout" if reply.status == 200 => {
-            Some("rondclave=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict".to_owned())
-        }
-        _ => None,
-    };
+    if op == "admin_access" && args["pending_only"] == true && reply.status == 200 {
+        oidc_host::label_requests(&mut reply.data);
+    }
+    let cookie = (op == "logout" && reply.status == 200)
+        .then_some("rondclave=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
     respond(
         req,
         reply.status,
         "application/json",
-        &reply.data.to_string(),
-        cookie.as_deref(),
+        reply.data.to_string(),
+        cookie,
     )
 }
 fn bridge(base: &str, id: &str, token: &str) -> App<()> {
@@ -394,13 +577,13 @@ fn bridge(base: &str, id: &str, token: &str) -> App<()> {
         let mut line = vec![];
         if input
             .by_ref()
-            .take((MAX_BODY + 1) as u64)
+            .take((MAX_SEND + 1) as u64)
             .read_until(b'\n', &mut line)?
             == 0
         {
             break;
         }
-        if line.len() > MAX_BODY {
+        if line.len() > MAX_SEND {
             // Keep framing after an oversized call. Never buffer the remainder.
             if line.last() != Some(&b'\n') {
                 input.skip_until(b'\n')?;

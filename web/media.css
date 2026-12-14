@@ -1,0 +1,47 @@
+#media-viewer {
+  position: fixed; inset: 0; margin: auto; padding: 0; border: 0;
+  width: min(1000px, 94vw); height: min(850px, 92dvh);
+  max-width: 100%; max-height: 100%; overflow: hidden;
+  color: var(--text); background: var(--ink);
+}
+#media-viewer[open] { display: grid; grid-template: auto minmax(0,1fr) auto auto / minmax(0,1fr) }
+#media-viewer::backdrop { background: #111e1be0 }
+#media-heading, #media-tools { display: flex; align-items: center; gap: 6px; padding: 6px 12px }
+#media-name {
+  font: 600 16px/1.5 var(--display); padding-left: 4px;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+#media-viewer button, #media-save {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  min-width: 44px; min-height: 44px; padding: 4px 10px; border: 0; border-radius: 0;
+  font: inherit; font-size: 15px; font-weight: 600; color: inherit;
+  text-decoration: none; background: none; touch-action: manipulation;
+}
+#media-viewer button:disabled { opacity: .46 }
+#media-viewer #media-reset { min-width: 62px; padding-inline: 4px; font-variant-numeric: tabular-nums }
+#media-viewer #media-reset:disabled { opacity: 1 }
+#media-reset:enabled #media-zoom { text-decoration: underline dotted; text-underline-offset: 4px }
+#media-viewer :is(#media-zoom-in, #media-zoom-out, #media-close) { font-size: 22px; line-height: 1.2 }
+#media-close, #media-save { margin-left: auto }
+#media-viewer #media-share { color: var(--accent) }
+#media-save:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+#media-status:not(:empty) { color: var(--warning); padding: 6px 12px; font-size: 14px }
+#media-stage {
+  position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--shell);
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  overscroll-behavior: contain;
+}
+#media-image { position: absolute; top: 50%; left: 50%; pointer-events: none; max-width: none }
+#media-stage.enlarged { cursor: grab }
+#media-stage.enlarged:active { cursor: grabbing }
+@media (hover: hover) {
+  #media-viewer button:enabled:hover, #media-save:hover { background: var(--hover) }
+}
+@media (max-width: 760px), (max-height: 500px) {
+  #media-viewer {
+    inset: var(--screen-top, 0px) 0 auto; width: 100%; height: var(--screen-height, 100dvh);
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+      env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  }
+  #media-heading, #media-tools { padding: 4px 8px; gap: 2px }
+}

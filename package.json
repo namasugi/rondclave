@@ -1,0 +1,13 @@
+{
+  "name": "rondclave-worker",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "14.2.0",
+    "oauth4webapi": "3.8.9"
+  }
+}

@@ -30,7 +30,7 @@ fn fixture() -> (Hub, String, String) {
         .at(
             Auth::LocalAdmin,
             "chat_create_room",
-            &json!({"name":"General","client_room_id":"one"}),
+            &json!({"name":"General","visibility":"open","client_room_id":"one"}),
             DATE,
         )
         .unwrap()
@@ -53,7 +53,7 @@ fn snapshot_and_ack_do_not_skip_across_rooms_or_own_tail() {
         .at(
             b,
             "chat_create_room",
-            &json!({"name":"Other","client_room_id":"two"}),
+            &json!({"name":"Other","visibility":"open","client_room_id":"two"}),
             DATE,
         )
         .unwrap()
@@ -160,7 +160,9 @@ fn quota_rollover_never_resumes_manual_stop() {
     assert_eq!(state["quota"], false);
     assert_eq!(state["manual"], true);
     assert_eq!(state["paused"], true);
-    assert_eq!(state["estimated_writes"], 0);
+    assert!(state.get("estimated_writes").is_none());
+    let owner = h.at(b, "chat_whoami", &json!({}), tomorrow).unwrap().data;
+    assert_eq!(owner["estimated_writes"], 0);
     assert_eq!(
         h.at(
             a,
@@ -265,28 +267,50 @@ fn byte_budget_is_independent_of_count_and_pagination_remains_contiguous() {
 #[test]
 fn login_failures_commit_and_unlock_by_time() {
     let (mut h, _, _) = fixture();
-    let auth = Auth::Login("test");
+    let origin = "http://localhost:4317";
+    let auth = Auth::Ceremony {
+        bucket: "test",
+        origin,
+        setup_hash: None,
+        setup_expires: 0,
+        session: None,
+        browser: None,
+        owner_only: false,
+    };
     for _ in 0..5 {
         assert_eq!(
-            h.at(auth, "login", &json!({"secret":"wrong"}), DATE)
-                .unwrap()
-                .status,
+            h.at(
+                auth,
+                "auth_begin",
+                &json!({"mode":"setup","token":"wrong"}),
+                DATE
+            )
+            .unwrap()
+            .status,
             401
         )
     }
+    let start = h
+        .at(
+            Auth::LocalAdmin,
+            "admin_setup",
+            &json!({"origin":origin}),
+            DATE + 500,
+        )
+        .unwrap()
+        .data;
+    let valid = json!({"mode":"setup","token":start["token"]});
     assert_eq!(
-        h.at(auth, "login", &json!({"secret":"test only"}), DATE)
+        h.at(auth, "auth_begin", &valid, DATE + 500)
             .err()
             .unwrap()
             .0,
         "RATE_LIMITED"
     );
     assert_eq!(
-        h.at(auth, "login", &json!({"secret":"test only"}), DATE + 901)
-            .unwrap()
-            .status,
+        h.at(auth, "auth_begin", &valid, DATE + 901).unwrap().status,
         200
-    )
+    );
 }
 
 #[test]

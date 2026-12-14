@@ -5,16 +5,23 @@ use serde_json::{json, Value as V};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+mod access;
+mod ceremony;
 mod chat;
+mod features;
+mod images;
 pub mod mcp;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
+mod profile;
+mod sso;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
 pub const SCHEMA: &str = include_str!("schema.sql");
 pub const OWNER: &str = "boss";
 pub const MAX_BODY: usize = 96 * 1024;
+pub const MAX_SEND: usize = 1792 * 1024;
 pub type Result<T> = std::result::Result<T, Fault>;
 
 #[derive(Debug)]
@@ -26,7 +33,7 @@ impl Fault {
     pub fn status(&self) -> u16 {
         match self.0 {
             "UNAUTHORIZED" => 401,
-            "FORBIDDEN" => 403,
+            "FORBIDDEN" | "REAUTH_REQUIRED" => 403,
             "NOT_FOUND" => 404,
             "RATE_LIMITED" => 429,
             "INTERNAL" | "UNAVAILABLE" => 503,
@@ -42,6 +49,7 @@ pub const STORAGE_FULL: Fault = Fault(
 );
 pub const DB: Fault = Fault("INTERNAL", "Storage unavailable");
 const INVALID: Fault = Fault("INVALID_INPUT", "Check fields and lengths");
+const FORBIDDEN: Fault = Fault("FORBIDDEN", "Insufficient permission");
 const UNAUTH: Fault = Fault("UNAUTHORIZED", "Sign in or replace credentials");
 const NOT_FOUND: Fault = Fault("NOT_FOUND", "Record does not exist");
 const CONFLICT: Fault = Fault("CONFLICT", "Idempotency key reused or state changed");
@@ -113,7 +121,26 @@ pub struct Call<'a> {
 /// Credentials supplied separately; owner privilege never comes from a tool argument.
 #[derive(Clone, Copy)]
 pub enum Auth<'a> {
-    Login(&'a str),
+    /// Only the configured OIDC verifier enters this branch. The browser
+    /// secret is an HttpOnly flow cookie, never a request-body field.
+    Sso {
+        bucket: &'a str,
+        origin: &'a str,
+        browser: &'a str,
+        session: Option<&'a str>,
+    },
+    /// Only a trusted WebAuthn adapter can stage state or provide a verified credential.
+    /// Neither the ops nor their arguments are forwarded from public API requests.
+    Ceremony {
+        bucket: &'a str,
+        origin: &'a str,
+        setup_hash: Option<&'a str>,
+        setup_expires: i64,
+        session: Option<&'a str>,
+        browser: Option<&'a str>,
+        owner_only: bool,
+    },
+    OwnerSession(&'a str),
     Session(&'a str),
     Agent(&'a str),
     LocalAdmin,
@@ -145,34 +172,60 @@ impl Call<'_> {
         if !a.is_object() {
             return Err(INVALID);
         }
-        if self.owner_hash.len() != 64 || self.random.len() != 64 {
+        if self.owner_hash.len() != 64
+            || self.random.len() != 64
+            || !self.random.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return Err(Fault("UNAVAILABLE", "Configuration missing"));
         }
         let mut presence_due = false;
         let (id, session) = match auth {
-            Auth::Login(bucket) if op == "login" => return self.login(bucket, a),
-            Auth::Login(_) => return Err(UNAUTH),
+            Auth::Sso {
+                bucket,
+                origin,
+                browser,
+                session,
+            } => {
+                return self.sso(bucket, origin, browser, session, op, a);
+            }
+            Auth::Ceremony {
+                bucket,
+                origin,
+                setup_hash,
+                setup_expires,
+                session,
+                browser,
+                owner_only,
+            } => {
+                return self.ceremony(
+                    &ceremony::Context {
+                        bucket,
+                        origin,
+                        setup_hash,
+                        setup_expires,
+                        session,
+                        browser,
+                        owner_only,
+                    },
+                    op,
+                    a,
+                );
+            }
+            Auth::LocalAdmin if op == "admin_setup" => return self.admin_setup(a),
             Auth::LocalAdmin => (OWNER.to_owned(), None),
-            Auth::Session(tok) => {
-                let key = sign(self.owner_hash, json!(["session", tok]));
-                if self
-                    .db
-                    .query(
-                        "SELECT 1 AS ok FROM sessions WHERE hash=? AND expires>?",
-                        json!([key, self.now]),
-                    )?
-                    .is_empty()
-                {
-                    return Err(UNAUTH);
+            Auth::Session(tok) | Auth::OwnerSession(tok) => {
+                let (id, key) = self.session(tok, false)?;
+                if matches!(auth, Auth::OwnerSession(_)) && id != OWNER {
+                    return Err(FORBIDDEN);
                 }
-                (OWNER.to_owned(), Some(key))
+                (id, Some(key))
             }
             Auth::Agent(tok) => {
                 if tok.len() != 64 {
                     return Err(UNAUTH);
                 }
                 let row=self.db.query(
-                    "SELECT id,last_seen_at FROM identities WHERE token_hash=? AND role='agent' AND disabled=0",
+                    "SELECT i.id,i.last_seen_at FROM identities i JOIN membership h ON h.id=i.id WHERE i.token_hash=? AND h.role='agent' AND i.disabled=0",
                     json!([hash(tok)]),
                 )?.into_iter().next().ok_or(UNAUTH)?;
                 let id = row["id"].as_str().ok_or(DB)?.to_string();
@@ -181,38 +234,63 @@ impl Call<'_> {
             }
         };
         let owner = id == OWNER;
+        let agent = matches!(auth, Auth::Agent(_));
         let state = self.state()?;
         let mut cost = 0;
         let out = match op {
             "chat_whoami" => {
                 let mut who = self.db.one(
-                    "SELECT id,display_name,kind,role,cursor FROM identities WHERE id=?",
+                    "SELECT i.id,i.display_name,i.kind,h.role,h.permission,h.generation,i.cursor,a.avatar_version FROM identities i JOIN membership h ON h.id=i.id LEFT JOIN avatars a ON a.identity_id=i.id WHERE i.id=?",
                     json!([id]),
                 )?;
-                who.as_object_mut().ok_or(DB)?.extend(state.as_object().ok_or(DB)?.clone());
+                let info=who.as_object_mut().ok_or(DB)?;
+                // Reuse the visible owner's regular refresh. The badge needs neither
+                // invitee names nor the whole grants list on every chat poll.
+                if owner {
+                    self.expire_enrollments()?;
+                    let total = self.db.one(
+                        "SELECT COUNT(*) AS n FROM invitations WHERE credential_id IS NOT NULL AND expires>?",
+                        json!([self.now]),
+                    )?;
+                    info.insert("pending_count".into(), total["n"].clone());
+                }
+                // Do not expose Hub-wide write counters, storage usage or configured
+                // limits to a principal that cannot inspect the whole Hub.
+                for (field,value) in state.as_object().ok_or(DB)? {
+                    if owner || matches!(field.as_str(),"manual"|"quota"|"paused"|"storage_full"|"epoch") {
+                        info.insert(field.clone(),value.clone());
+                    }
+                }
                 who
             }
+            "chat_participants" => self.participants(&id,a)?,
+            "chat_avatar" => self.avatar(&id,a)?,
+            "chat_set_avatar" => self.set_avatar(&id,a,&state,&mut cost)?,
+            "chat_attachment" => self.attachment(&id,a)?,
+            "chat_reactions" => self.reactions(&id,a)?,
+            "chat_react" => self.react(&id,a,&state,&mut cost)?,
             "chat_list_rooms" => self.rooms(&id,a)?,
-            "chat_create_room" => self.create(&id,a,&state,&mut cost)?,
+            "chat_create_room" => self.create(&id,!owner && !agent,a,&state,&mut cost)?,
             "chat_read" => self.read(&id,a,false,&state)?,
             "chat_read_updates" => self.updates(&id,a,&state)?,
             "chat_wait" => self.read(&id,a,true,&state)?,
             "chat_send" => self.send(&id,a,&state,&mut cost)?,
-            "chat_mark_read" if !owner => self.mark(&id,a,&mut cost)?,
+            "chat_mark_read" if agent => self.mark(&id,a,&mut cost)?,
+            "owner_mark" if !agent => self.owner_mark(&id,a)?,
+            "chat_search" if !agent => self.search(&id,a)?,
+            "my_passkeys" | "remove_passkey" | "logout" if session.is_some() =>
+                self.key_action(&id,session.as_deref().ok_or(UNAUTH)?,op,a)?,
             _ if !owner => return Err(Fault("FORBIDDEN","Chat tools only")),
-            "owner_mark" => self.owner_mark(a)?,
+            "admin_invite" | "admin_cancel_invite" | "admin_access" | "admin_member" | "admin_grant" => self.access(op,a)?,
+            "admin_approve" => return self.approve(a),
             "admin_control" => self.control(a,&state)?,
             "admin_agents" => V::Array(self.db.query(
-                "SELECT id,display_name,kind,disabled,created_at,last_seen_at FROM identities WHERE role='agent' ORDER BY id",
+                "SELECT i.id,i.display_name,i.kind,i.disabled,i.created_at,i.last_seen_at FROM identities i JOIN membership h ON h.id=i.id WHERE h.role='agent' ORDER BY i.id",
                 json!([]),
             )?),
             "admin_add" | "admin_revoke" | "admin_rotate" => self.agent(op,a)?,
             "admin_export" => self.export(a)?,
-            "admin_search" => self.search(a)?,
-            "logout" => {
-                self.db.run("DELETE FROM sessions WHERE hash=?",json!([session]))?;
-                json!({"ok":true})
-            }
+            "admin_search" => self.search(&id,a)?,
             _ => return Err(NOT_FOUND),
         };
         // A replay must remain a pure read, even when the DB cannot accept new writes.
@@ -229,48 +307,11 @@ impl Call<'_> {
             || match op {
                 "chat_send" => cost > 0,
                 "admin_control" => reply.data["epoch"] != state["epoch"],
-                "admin_revoke" | "admin_rotate" | "logout" => true,
+                "admin_revoke" | "admin_rotate" | "logout" | "remove_passkey" | "admin_member"
+                | "admin_grant" => true,
                 _ => false,
             };
         Ok(reply)
-    }
-    fn login(&self, bucket: &str, a: &V) -> Result<Reply> {
-        let bucket = hash(bucket);
-        let failures = self
-            .db
-            .query(
-                "SELECT failures FROM login_failures WHERE bucket=? AND until_time>?",
-                json!([bucket, self.now]),
-            )?
-            .first()
-            .and_then(|v| v["failures"].as_i64())
-            .unwrap_or(0);
-        if failures >= 5 {
-            return Err(Fault("RATE_LIMITED", "Try again after 15 minutes"));
-        }
-        let secret = a["secret"].as_str().unwrap_or_default();
-        if !eq(&hash(secret), self.owner_hash) {
-            self.db.run(
-                "INSERT OR REPLACE INTO login_failures VALUES(?,?,?)",
-                json!([bucket, failures + 1, self.now + 900]),
-            )?;
-            // Persist the failed attempt. All other errors roll back.
-            return Ok(Reply::error(UNAUTH));
-        }
-        self.db.run(
-            "DELETE FROM login_failures WHERE bucket=? OR until_time<=?",
-            json!([bucket, self.now]),
-        )?;
-        self.db
-            .run("DELETE FROM sessions WHERE expires<=?", json!([self.now]))?;
-        self.db.run(
-            "INSERT INTO sessions VALUES(?,?)",
-            json!([
-                sign(self.owner_hash, json!(["session", self.random])),
-                self.now + 43200
-            ]),
-        )?;
-        Ok(Reply::ok(json!({"session":self.random})))
     }
     fn state(&self) -> Result<V> {
         let row = self
@@ -301,7 +342,12 @@ impl Call<'_> {
         if state["storage_full"] == true {
             return Err(STORAGE_FULL);
         }
-        if id == OWNER {
+        if id == OWNER
+            || self
+                .db
+                .one("SELECT role FROM membership WHERE id=?", json!([id]))?["role"]
+                == "member"
+        {
             return Ok(());
         }
         if state["manual"] == true {
@@ -376,9 +422,13 @@ impl Call<'_> {
                 return Err(CONFLICT);
             }
             self.db.run("INSERT INTO identities(id,display_name,role,kind,token_hash,created_at) VALUES(?,?,'agent',?,?,?)",json!([id,display,kind,token,self.now]))?;
+            self.db.run(
+                "INSERT INTO membership(id,role,permission,since_seq) VALUES(?,'agent','write',?)",
+                json!([id, self.head()?]),
+            )?;
         } else {
-            self.db.one(
-                "SELECT id FROM identities WHERE id=? AND role='agent'",
+            let agent = self.db.one(
+                "SELECT i.id,i.disabled FROM identities i JOIN membership h ON h.id=i.id WHERE i.id=? AND h.role='agent'",
                 json!([id]),
             )?;
             if op == "admin_revoke" {
@@ -388,6 +438,9 @@ impl Call<'_> {
                 )?;
                 self.event(&format!("revoke:{id}"))?;
                 return Ok(json!({"id":id,"disabled":true}));
+            }
+            if agent["disabled"] == 1 {
+                self.reset_access(id)?;
             }
             self.db.run(
                 "UPDATE identities SET disabled=0,token_hash=? WHERE id=?",

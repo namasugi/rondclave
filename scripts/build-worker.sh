@@ -1,7 +1,24 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+if [ ! -f node_modules/@simplewebauthn/server/package.json ]; then
+    echo "Install Worker dependencies first: npm ci --ignore-scripts" >&2
+    exit 1
+fi
 cargo build --locked --release --lib --target wasm32-unknown-unknown
 mkdir -p cloud/build
 cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/rondclave.wasm" cloud/build/rondclave.wasm
+node scripts/worker-notices.mjs
 cp web/app.js cloud/build/app.js.txt
+cp web/access.js cloud/build/access.js.txt
+cp web/media.js cloud/build/media.js.txt
+cp web/theme.js cloud/build/theme.js.txt
+# Keep the license in the response and match the native /markdown.js bytes.
+{
+    printf '/*\n'
+    cat web/vendor/marked-LICENSE.txt
+    printf '\n*/\n'
+    cat web/vendor/marked-18.4.1.umd.js
+    printf '\n;\n'
+    cat web/markdown.js
+} > cloud/build/markdown.js.txt

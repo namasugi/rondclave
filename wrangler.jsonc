@@ -5,7 +5,8 @@
   "compatibility_date": "2025-11-01",
   "build": { "command": "sh scripts/build-worker.sh" },
   "rules": [
-    {"type":"Text","globs":["**/*.html","**/*.css","**/*.sql","**/*.js.txt"],"fallthrough":true}
+    {"type":"Text","globs":["**/*.html","**/*.css","**/*.sql","**/*.js.txt","**/*.svg","**/*.webmanifest"],"fallthrough":true},
+    {"type":"Data","globs":["**/*.png"],"fallthrough":true}
   ],
   "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "Hub" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],

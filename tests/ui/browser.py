@@ -7,7 +7,6 @@ All injected network failures are limited to this disposable browser context.
 """
 
 import json
-import os
 from pathlib import Path
 import sys
 
@@ -16,26 +15,20 @@ from playwright.sync_api import expect, sync_playwright
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import e2e  # noqa: E402
+from ui.passkey_fixture import owner_page, setup_owner  # noqa: E402
 
 
-def exercise(page, password):
+def exercise(page, setup_token):
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.set_default_timeout(7000)
     get = page.locator
     click = page.click
-    page.goto(e2e.origin + "/ui", wait_until="networkidle")
 
     def login():
-        page.fill("#secret", password)
-        click("#login-button")
+        click("#passkey-login")
         expect(get("#app")).to_be_visible()
         expect(get("#rooms")).not_to_be_empty()
-
-    def lose_ack(route):
-        # Let the real server commit before simulating a lost response.
-        assert route.fetch().status == 200
-        route.abort()
 
     def malformed(route):
         route.fulfill(status=200, json={})
@@ -46,6 +39,27 @@ def exercise(page, password):
     def throttled(route):
         route.fulfill(status=429, json={"error": {"code": "RATE_LIMITED"}})
 
+    def hold_reply(operation, trigger):
+        # Let the real request finish, but delay delivery to the caller. Keeping
+        # a one-shot Playwright Route open across clicks can race its teardown.
+        gate = page.evaluate_handle("""path => {
+            const original = window.fetch;
+            const gate = {};
+            const release = new Promise(resolve => { gate.release = resolve; });
+            window.fetch = async (...args) => {
+                if (args[0] !== path) return original(...args);
+                window.fetch = original;
+                const response = await original(...args);
+                gate.status = response.status;
+                await release;
+                return response;
+            };
+            return gate;
+        }""", "/api/" + operation)
+        click(trigger)
+        page.wait_for_function("gate => gate.status === 200", arg=gate)
+        return gate
+
     def viewports():
         for width in (320, 360, 375, 390, 430, 1240):
             page.set_viewport_size({"width": width, "height": 780})
@@ -54,7 +68,8 @@ def exercise(page, password):
             assert get("#status").evaluate("x => x.clientHeight < 30")
         page.set_viewport_size({"width": 390, "height": 780})
 
-    login()
+    session = setup_owner(page, e2e.origin, setup_token)
+    expect(get("#rooms")).not_to_be_empty()
     viewports()
     page.route("**/api/admin_control", malformed, times=1)
     click("#control")
@@ -66,7 +81,7 @@ def exercise(page, password):
     click("#control")
     expect(get("#status")).to_have_text("未確認")
     expect(get("#control")).to_have_text("AIを停止")
-    page.route("**/api/admin_control", lose_ack, times=1)
+    page.route("**/api/admin_control", e2e.lose_ack, times=1)
     click("#control")
     expect(get("#status")).to_have_text("停止中")
     expect(get("#control-note")).to_be_hidden()
@@ -78,8 +93,10 @@ def exercise(page, password):
             retries.append(request.post_data_json)
 
     page.on("request", observe)
-    page.route("**/api/chat_create_room", lose_ack, times=1)
+    page.route("**/api/chat_create_room", e2e.lose_ack, times=1)
     click("#add-room")
+    expect(get("#room-visibility")).to_have_value("private")
+    page.select_option("#room-visibility", "open")
     page.fill("#room-name", "履歴テスト")
     page.fill("#topic", "<span>部屋の説明</span>")
     click("#submit-room")
@@ -88,8 +105,9 @@ def exercise(page, password):
     click("#submit-room")
     expect(get("#body")).to_be_visible()
     assert retries[0] == retries[1] and retries[0]["client_room_id"]
+    assert retries[0]["visibility"] == "open"
     expect(get("#description span")).to_have_count(0)
-    page.route("**/api/chat_send", lose_ack, times=1)
+    page.route("**/api/chat_send", e2e.lose_ack, times=1)
     page.fill("#body", "オーナーは停止中も投稿可")
     click("#send")
     expect(get("#send-error")).to_be_visible()
@@ -119,19 +137,16 @@ def exercise(page, password):
     expect(get("article")).to_have_count(2)
 
     # A late, stale poll must not change the confirmed resume.
-    held = []
-    page.route("**/api/chat_whoami", lambda route: held.append(route), times=1)
-    with page.expect_request("**/api/chat_whoami"):
-        click("#refresh")
-    old = held[0].fetch()
+    expect(get("#status")).to_have_text("停止中")
+    held = hold_reply("chat_whoami", "#refresh")
     click("#control")
     expect(get("#status")).to_have_text("投稿可")
-    held[0].fulfill(response=old)
+    held.evaluate("gate => gate.release()")
     expect(get("#refresh")).to_be_enabled()
     expect(get("#status")).to_have_text("投稿可")
 
     def storage(route):
-        state = route.fetch().json()
+        state = e2e.routed_post(route)
         state.update(paused=True, storage_full=True, storage_bytes=900, storage_limit=900)
         route.fulfill(status=200, json=state)
 
@@ -179,7 +194,9 @@ def exercise(page, password):
         click("#older")
         expect(get("article").first).to_have_id("msg-" + str(first))
         assert get("article").count() <= 150
-    expect(get("#msg-3 .text")).to_have_text(sample)
+    # Markdown may use block boundaries or <br> nodes rather than literal LF.
+    # Compare the browser's visible lines, including the escaped HTML text.
+    expect(get("#msg-3 .text")).to_have_text(sample, use_inner_text=True)
     expect(get("#messages img, #messages em")).to_have_count(0)
     expect(get(".count")).to_have_text("300")
     for last in (200, 250, 300, 302):
@@ -195,13 +212,10 @@ def exercise(page, password):
     page.fill("#query", "本文")
     click("#find .primary")
     expect(get(".hit")).to_have_count(1)
-    held.clear()
-    page.route("**/api/chat_read", lambda r: held.append(r), times=1)
-    with page.expect_request("**/api/chat_read"):
-        click(".hit")
+    held = hold_reply("chat_read", ".hit")
     click("#refresh")
     expect(get("#refresh")).to_be_enabled()
-    held[0].continue_()
+    held.evaluate("gate => gate.release()")
     expect(get("#msg-3.focused")).to_be_attached()
     click("#latest")
     expect(get("#msg-302")).to_be_attached()
@@ -210,7 +224,7 @@ def exercise(page, password):
     with page.expect_download() as event:
         click("#export")
     data = Path(event.value.path()).read_text(encoding="utf-8")
-    assert password not in data and token not in data
+    assert all(value not in data for value in (setup_token, session["value"], token))
     rows = [json.loads(line) for line in data.splitlines()]
     assert [r["data"]["seq"] for r in rows if r["type"] == "message"] == list(range(1, 303))
     with page.expect_download() as event:
@@ -236,16 +250,8 @@ def exercise(page, password):
 
 if __name__ == "__main__":
     cloud = "--cloud" in sys.argv
-    with e2e.server(cloud) as secret, sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            executable_path=os.environ.get("RONDCLAVE_CHROMIUM"),
-            args=["--disable-gpu", "--disable-software-rasterizer"],
-        )
-        try:
-            exercise(browser.new_page(
-                viewport={"width": 390, "height": 780},
-                is_mobile=True, has_touch=True, locale="ja-JP",
-            ), secret)
-            print(("worker/local" if cloud else "native") + ": owner browser PASS · Chromium " + browser.version)
-        finally:
-            browser.close()
+    with e2e.server(cloud) as setup_token, sync_playwright() as playwright, \
+            owner_page(playwright, cloud) as page:
+        exercise(page, setup_token)
+        print(("worker/local" if cloud else "native") + ": owner browser PASS · Chromium " +
+              page.context.browser.version)

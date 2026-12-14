@@ -51,7 +51,22 @@ fn run(bytes: &[u8]) -> Result<Reply> {
     let auth = match req["auth"].as_str() {
         Some("session") => Auth::Session(token),
         Some("agent") => Auth::Agent(token),
-        Some("login") => Auth::Login(token),
+        Some("owner_session") => Auth::OwnerSession(token),
+        Some("sso") if req["owner_only"] == false => Auth::Sso {
+            bucket: token,
+            origin: text(&req, "origin", 300)?,
+            session: req["session"].as_str(),
+            browser: req["browser"].as_str().ok_or(UNAUTH)?,
+        },
+        Some("ceremony") => Auth::Ceremony {
+            bucket: token,
+            origin: text(&req, "origin", 300)?,
+            setup_hash: req["setup_hash"].as_str(),
+            setup_expires: number(&req["setup_expires"])?,
+            session: req["session"].as_str(),
+            browser: req["browser"].as_str(),
+            owner_only: req["owner_only"].as_bool().ok_or(INVALID)?,
+        },
         _ => return Err(UNAUTH),
     };
     let db = Sql {

@@ -1,2 +1,9 @@
-# Generate a fresh random secret, e.g. openssl rand -hex 32
-OWNER_SECRET=""
+# Field reference only. Do not copy this file.
+# Generate a new .dev.vars with:
+#   rclv setup --origin https://localhost:8787 --out .dev.vars
+# Append a fresh signing secret for a NEW local Worker only. See docs/design.md.
+# Never put the setup link, passkey or recovery code in this file.
+RCLV_ORIGIN=https://localhost:8787
+RCLV_SETUP_HASH=
+RCLV_SETUP_EXPIRES=
+OWNER_SECRET=

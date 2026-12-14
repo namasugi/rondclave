@@ -1,8 +1,22 @@
 use super::*;
 
-const MESSAGE:&str="SELECT m.seq,m.room_id,m.kind,m.body,m.reply_to,m.created_at,i.id AS author_id,i.display_name,i.kind AS author_kind FROM messages m JOIN identities i ON i.id=m.author_id";
-const ROOM: &str = "SELECT id,name,topic,created_by,created_at,archived FROM rooms";
-const BYTE_LIMIT: usize = 120 * 1024;
+use super::features::{list_json, Extra};
+
+// No join to attachment_data here. Body bytes are read only on explicit fetch.
+const MESSAGE: &str = "SELECT m.seq,m.room_id,m.kind,m.body,m.reply_to,m.created_at,
+    i.id AS author_id,i.display_name,i.kind AS author_kind,
+    x.quote_of,x.mentions_json,x.files_json,r.reactions_json,
+    ref.seq AS ref_seq,substr(ref.body,1,241) AS ref_body,
+    ref.author_id AS ref_id,writer.display_name AS ref_name
+    FROM messages m JOIN identities i ON i.id=m.author_id
+    JOIN room_access acl ON acl.viewer=? AND acl.room_id=m.room_id AND m.seq>acl.since_seq
+    LEFT JOIN message_features x ON x.seq=m.seq
+    LEFT JOIN message_reactions r ON r.seq=m.seq
+    LEFT JOIN messages ref ON ref.seq=COALESCE(m.reply_to,x.quote_of) AND ref.room_id=m.room_id AND ref.seq>acl.since_seq
+    LEFT JOIN identities writer ON writer.id=ref.author_id";
+const ROOM: &str = "SELECT r.id,r.name,r.topic,r.created_by,r.created_at,r.archived,COALESCE(p.visibility,'private') AS visibility
+    FROM rooms r LEFT JOIN room_policy p ON p.room_id=r.id";
+pub(super) const BYTE_LIMIT: usize = 120 * 1024;
 
 fn limit(a: &V, default: i64, max: i64) -> Result<i64> {
     if a["limit"].is_null() {
@@ -22,11 +36,24 @@ fn optional(v: &V, default: i64) -> Result<i64> {
     }
 }
 fn message(v: &V) -> Result<V> {
-    Ok(
-        json!({"seq":v["seq"],"room_id":v["room_id"],"kind":v["kind"],"body":v["body"],"reply_to":v["reply_to"],
+    let reference = if v["ref_seq"].is_null() {
+        V::Null
+    } else {
+        let mut chars = v["ref_body"].as_str().ok_or(DB)?.chars();
+        let body = chars.by_ref().take(240).collect::<String>();
+        json!({"seq":v["ref_seq"],"author":{"id":v["ref_id"],"display_name":v["ref_name"]},
+            "body":body,"truncated":chars.next().is_some()})
+    };
+    Ok(json!({
+        "seq":v["seq"],"room_id":v["room_id"],"kind":v["kind"],"body":v["body"],
+        "reply_to":if reference.is_null() {V::Null} else {v["reply_to"].clone()},
+        "quote_of":if reference.is_null() {V::Null} else {v["quote_of"].clone()},"reference":reference,
+        "mentions":list_json(&v["mentions_json"])?,
+        "attachments":list_json(&v["files_json"])?,
+        "reactions":list_json(&v["reactions_json"])?,
         "created_at":iso(number(&v["created_at"])?)?,
-        "author":{"id":v["author_id"],"display_name":v["display_name"],"kind":v["author_kind"]}}),
-    )
+        "author":{"id":v["author_id"],"display_name":v["display_name"],"kind":v["author_kind"]}
+    }))
 }
 /// The byte cap applies to the serialized message array. Do not first hydrate all
 /// 201 maximum-length messages across the Wasm boundary. Each query resumes at a
@@ -64,7 +91,16 @@ fn page(
 }
 
 impl Call<'_> {
-    fn head(&self) -> Result<i64> {
+    /// Test the final serialized representation before a reaction can turn
+    /// a previously readable message into a page too large to return.
+    pub(super) fn reaction_fits(&self, seq: i64, reaction_bytes: usize) -> Result<bool> {
+        let q = format!("{MESSAGE} WHERE m.seq=?");
+        let mut row = self.db.one(&q, json!([OWNER, seq]))?;
+        row["reactions_json"] = V::Null;
+        // The empty [] in the skeleton and the outer page brackets cancel.
+        Ok(message(&row)?.to_string().len() + reaction_bytes <= BYTE_LIMIT)
+    }
+    pub(super) fn head(&self) -> Result<i64> {
         number(
             &self
                 .db
@@ -78,22 +114,44 @@ impl Call<'_> {
                 .one("SELECT cursor FROM identities WHERE id=?", json!([id]))?["cursor"],
         )
     }
+    fn visible_head(&self, id: &str, cursor: i64) -> Result<i64> {
+        // Hidden rooms must not advance an otherwise idle agent's cursor.
+        let max = self.db.one(
+            "SELECT COALESCE(MAX((SELECT MAX(m.seq) FROM messages m
+             WHERE m.room_id=a.room_id AND m.seq>a.since_seq)),0) AS head
+             FROM room_access a WHERE a.viewer=?",
+            json!([id]),
+        )?;
+        Ok(cursor.max(number(&max["head"])?))
+    }
     pub(super) fn rooms(&self, id: &str, _a: &V) -> Result<V> {
         let cursor = self.cursor(id)?;
         let mut rows = self.db.query(
-            "SELECT r.id,r.name,r.topic,r.created_by,r.archived,r.created_at,
-            COALESCE((SELECT MAX(seq) FROM messages WHERE room_id=r.id),0) AS last_seq,
-            (SELECT COUNT(*) FROM messages WHERE room_id=r.id AND author_id<>?
-             AND seq>CASE WHEN ?='boss' THEN COALESCE(o.last_seq,0) ELSE ? END) AS unread
-            FROM rooms r LEFT JOIN owner_read o ON o.room_id=r.id ORDER BY last_seq DESC,r.id",
-            json!([id, id, cursor]),
+            "SELECT r.id,r.name,r.topic,r.created_by,r.archived,r.created_at,a.visibility,a.permission='write' AS can_write,
+            COALESCE((SELECT MAX(seq) FROM messages WHERE room_id=r.id AND seq>a.since_seq),0) AS last_seq,
+            (SELECT COUNT(*) FROM messages WHERE room_id=r.id AND author_id<>a.viewer AND seq>a.since_seq
+             AND seq>CASE a.role WHEN 'owner' THEN COALESCE(o.last_seq,0)
+             WHEN 'member' THEN COALESCE(u.last_seq,0) ELSE ? END) AS unread
+            FROM rooms r JOIN room_access a ON a.room_id=r.id
+            LEFT JOIN owner_read o ON o.room_id=r.id
+            LEFT JOIN member_read u ON u.room_id=r.id AND u.id=a.viewer
+            WHERE a.viewer=? ORDER BY last_seq DESC,r.id",
+            json!([cursor,id]),
         )?;
         for r in &mut rows {
             r["archived"] = json!(r["archived"] == 1);
+            r["can_write"] = json!(r["can_write"] == 1 && r["archived"] == false);
         }
         Ok(V::Array(rows))
     }
-    pub(super) fn create(&self, id: &str, a: &V, state: &V, cost: &mut i64) -> Result<V> {
+    pub(super) fn create(
+        &self,
+        id: &str,
+        member: bool,
+        a: &V,
+        state: &V,
+        cost: &mut i64,
+    ) -> Result<V> {
         let key = text(a, "client_room_id", 128)?;
         let name = text(a, "name", 80)?;
         let topic = if a["topic"].is_null() || a["topic"] == "" {
@@ -101,10 +159,21 @@ impl Call<'_> {
         } else {
             text(a, "topic", 500)?
         };
-        let q = format!("{ROOM} WHERE created_by=? AND client_room_id=?");
-        if let Some(old) = self.db.query(&q, json!([id, key]))?.first() {
-            return if old["name"] == name && old["topic"] == topic {
-                Ok(old.clone())
+        let visibility = match a.get("visibility").map(V::as_str) {
+            None | Some(Some("private")) => "private",
+            Some(Some("open")) => "open",
+            _ => return Err(INVALID),
+        };
+        let q = format!("{ROOM} WHERE r.created_by=? AND r.client_room_id=?");
+        if let Some(mut old) = self.db.query(&q, json!([id, key]))?.into_iter().next() {
+            let grant = self.room_access(id, old["id"].as_str().ok_or(DB)?, false)?;
+            return if old["name"] == name
+                && old["topic"] == topic
+                && old["visibility"] == visibility
+            {
+                old["can_write"] = json!(grant["permission"] == "write" && old["archived"] == 0);
+                old["archived"] = json!(old["archived"] == 1);
+                Ok(old)
             } else {
                 Err(CONFLICT)
             };
@@ -112,17 +181,63 @@ impl Call<'_> {
         self.check_write(id, a, state)?;
         let room = &self.random[..32];
         self.db.run("INSERT INTO rooms(id,name,topic,created_by,created_at,client_room_id) VALUES(?,?,?,?,?,?)",json!([room,name,topic,id,self.now,key]))?;
-        *cost = 3;
-        self.db.one(&q, json!([id, key]))
+        self.db.run(
+            "INSERT INTO room_policy(room_id,visibility) VALUES(?,?)",
+            json!([room, visibility]),
+        )?;
+        *cost = 5;
+        // Members get a revocable posting seat in their own new room, even
+        // with a read-only hub default. Never re-grant this seat on a retry.
+        if member || (visibility == "private" && id != OWNER) {
+            self.db.run(
+                "INSERT INTO room_grants(room_id,id,permission,since_seq) VALUES(?,?,'write',?)",
+                json!([room, id, self.head()?]),
+            )?;
+            *cost += 3;
+        }
+        let mut row = self.db.one(&q, json!([id, key]))?;
+        row["can_write"] = json!(true);
+        row["archived"] = json!(false);
+        Ok(row)
     }
     pub(super) fn send(&self, id: &str, a: &V, state: &V, cost: &mut i64) -> Result<V> {
         let room = text(a, "room_id", 64)?;
-        let body = text(a, "body", 8000)?;
+        self.room_access(id, room, true)?;
         let key = text(a, "client_msg_id", 128)?;
-        let reply = &a["reply_to"];
+        let extra = Extra::parse(a)?;
+        let reply = if a["reply_to"].is_null() {
+            None
+        } else {
+            Some(number(&a["reply_to"])?)
+        };
+        let allow_empty = extra.quote.is_some() || !extra.metadata.is_empty();
+        let body = match a.get("body") {
+            None if allow_empty => "",
+            Some(V::String(s))
+                if allow_empty && s.trim().is_empty() && s.chars().count() <= 8000 =>
+            {
+                ""
+            }
+            _ => text(a, "body", 8000)?,
+        };
         let q = format!("{MESSAGE} WHERE m.author_id=? AND m.client_msg_id=?");
-        if let Some(old) = self.db.query(&q, json!([id, key]))?.first() {
-            return if old["room_id"] == room && old["body"] == body && old["reply_to"] == *reply {
+        let same = |old: &V| -> Result<bool> {
+            Ok(old["room_id"] == room
+                && old["body"] == body
+                && old["reply_to"] == json!(reply)
+                && extra.matches(old)?)
+        };
+        if !self
+            .db
+            .query(
+                "SELECT 1 FROM messages WHERE author_id=? AND client_msg_id=?",
+                json!([id, key]),
+            )?
+            .is_empty()
+        {
+            let prior = self.db.query(&q, json!([id, id, key]))?;
+            let old = prior.first().ok_or(CONFLICT)?;
+            return if same(old)? {
                 message(old)
             } else {
                 Err(CONFLICT)
@@ -133,18 +248,43 @@ impl Call<'_> {
             "SELECT id FROM rooms WHERE id=? AND archived=0",
             json!([room]),
         )?;
-        if !reply.is_null() {
+        if let Some(target) = reply.or(extra.quote) {
             self.db.one(
-                "SELECT seq FROM messages WHERE seq=? AND room_id=?",
-                json!([number(reply)?, room]),
+                "SELECT m.seq FROM messages m JOIN room_access r ON r.room_id=m.room_id
+                 AND m.seq>r.since_seq WHERE r.viewer=? AND m.seq=? AND m.room_id=?",
+                json!([id, target, room]),
             )?;
         }
-        if id!=OWNER && self.db.query("SELECT body FROM messages WHERE author_id=? AND room_id=? ORDER BY seq DESC LIMIT 1",json!([id,room]))?.first().is_some_and(|m|m["body"]==body){
-            return Err(Fault("INVALID_INPUT","Repeated post"))
+        extra.check_mentions(self.db, room)?;
+        if id != OWNER {
+            let last = format!(
+                "{MESSAGE} WHERE m.author_id=? AND m.room_id=? ORDER BY m.seq DESC LIMIT 1"
+            );
+            if let Some(old) = self.db.query(&last, json!([id, id, room]))?.first() {
+                if same(old)? {
+                    return Err(Fault("INVALID_INPUT", "Repeated post"));
+                }
+            }
         }
-        self.db.run("INSERT INTO messages(room_id,author_id,body,reply_to,client_msg_id,created_at) VALUES(?,?,?,?,?,?)",json!([room,id,body,reply,key,self.now]))?;
+        self.db.run(
+            "INSERT INTO messages(room_id,author_id,body,reply_to,client_msg_id,created_at) VALUES(?,?,?,?,?,?)",
+            json!([room,id,body,reply,key,self.now]))?;
         *cost = 5;
-        message(&self.db.one(&q, json!([id, key]))?)
+        if !extra.metadata.is_empty() || extra.quote.is_some() || !extra.mentions.is_empty() {
+            // Append and all sidecars share one transaction; a failed insert leaves no orphan.
+            let seq = number(
+                &self.db.one(
+                    "SELECT seq FROM messages WHERE author_id=? AND client_msg_id=?",
+                    json!([id, key]),
+                )?["seq"],
+            )?;
+            extra.save(self, seq, cost)?;
+        }
+        let sent = message(&self.db.one(&q, json!([id, id, key]))?)?;
+        if sent.to_string().len() + 2 > BYTE_LIMIT {
+            return Err(Fault("TOO_LONG", "Message metadata too large"));
+        }
+        Ok(sent)
     }
     pub(super) fn read(&self, id: &str, a: &V, wait: bool, state: &V) -> Result<V> {
         let n = limit(a, 50, 100)?;
@@ -162,7 +302,7 @@ impl Call<'_> {
             }
         }
         if let Some(r) = room {
-            self.db.one("SELECT id FROM rooms WHERE id=?", json!([r]))?;
+            self.room_access(id, r, false)?;
         }
         let forward = !a["after_seq"].is_null();
         if (forward && !a["before_seq"].is_null()) || (wait && !forward) {
@@ -184,9 +324,9 @@ impl Call<'_> {
         let exclude = if wait { id } else { "" };
         let (mut items, more) = page(edge, n, |boundary, count| {
             let args = if let Some(r) = room {
-                json!([r, boundary, exclude, count])
+                json!([id, r, boundary, exclude, count])
             } else {
-                json!([boundary, exclude, count])
+                json!([id, boundary, exclude, count])
             };
             self.db.query(&q, args)
         })?;
@@ -204,10 +344,18 @@ impl Call<'_> {
         // in-flight receipts even if the new token has the same logical identity.
         let key = self
             .db
-            .one("SELECT token_hash FROM identities WHERE id=?", json!([id]))?;
+            .one("SELECT i.token_hash,h.generation FROM identities i JOIN membership h ON h.id=i.id WHERE i.id=?", json!([id]))?;
         let mac = sign(
             self.owner_hash,
-            json!(["receipt-v2", id, key["token_hash"], base, to, through]),
+            json!([
+                "receipt-v3",
+                id,
+                key["token_hash"],
+                key["generation"],
+                base,
+                to,
+                through
+            ]),
         );
         Ok(json!({"base":base,"to":to,"through":through,"mac":mac}))
     }
@@ -224,7 +372,7 @@ impl Call<'_> {
         let n = limit(a, 100, 200)?;
         let cursor = self.cursor(id)?;
         let since = optional(&a["since_seq"], cursor)?;
-        let head = self.head()?;
+        let head = self.visible_head(id, cursor)?;
         let through = optional(&a["through_seq"], head)?;
         if through > head || since > through {
             return Err(INVALID);
@@ -241,7 +389,7 @@ impl Call<'_> {
             "{MESSAGE} WHERE m.seq>? AND m.seq<=? AND m.author_id<>? ORDER BY m.seq LIMIT ?"
         );
         let (items, more) = page(since, n, |edge, count| {
-            self.db.query(&q, json!([edge, through, id, count]))
+            self.db.query(&q, json!([id, edge, through, id, count]))
         })?;
         let next = if more {
             number(&items.last().ok_or(DB)?["seq"])?
@@ -264,7 +412,7 @@ impl Call<'_> {
         if to <= cursor {
             return Ok(json!({"cursor":cursor}));
         }
-        if base != cursor || to > self.head()? {
+        if base != cursor || to > self.visible_head(id, cursor)? {
             return Err(CONFLICT);
         }
         self.db.run(
@@ -274,25 +422,34 @@ impl Call<'_> {
         *cost = 1;
         Ok(json!({"cursor":to}))
     }
-    pub(super) fn owner_mark(&self, a: &V) -> Result<V> {
+    pub(super) fn owner_mark(&self, id: &str, a: &V) -> Result<V> {
         let room = text(a, "room_id", 64)?;
         let seq = number(&a["up_to_seq"])?;
+        self.message_access(id, seq, false)?;
         self.db.one(
             "SELECT seq FROM messages WHERE room_id=? AND seq=?",
             json!([room, seq]),
         )?;
+        if id != OWNER {
+            self.db.run("INSERT INTO member_read(id,room_id,last_seq) VALUES(?,?,?)
+                ON CONFLICT(id,room_id) DO UPDATE SET last_seq=excluded.last_seq WHERE excluded.last_seq>member_read.last_seq",json!([id,room,seq]))?;
+            return self.db.one(
+                "SELECT last_seq FROM member_read WHERE id=? AND room_id=?",
+                json!([id, room]),
+            );
+        }
         self.db.run("INSERT INTO owner_read VALUES(?,?) ON CONFLICT(room_id) DO UPDATE SET last_seq=excluded.last_seq WHERE excluded.last_seq>owner_read.last_seq",json!([room,seq]))?;
         self.db.one(
             "SELECT last_seq FROM owner_read WHERE room_id=?",
             json!([room]),
         )
     }
-    pub(super) fn search(&self, a: &V) -> Result<V> {
+    pub(super) fn search(&self, id: &str, a: &V) -> Result<V> {
         let query = text(a, "query", 100)?;
         let q =
             format!("{MESSAGE} WHERE m.seq<? AND instr(m.body,?)>0 ORDER BY m.seq DESC LIMIT ?");
         let (items, more) = page(9_007_199_254_740_991, 50, |edge, count| {
-            self.db.query(&q, json!([edge, query, count]))
+            self.db.query(&q, json!([id, edge, query, count]))
         })?;
         Ok(json!({"messages":items,"has_more":more}))
     }
@@ -305,7 +462,7 @@ impl Call<'_> {
         }
         let q = format!("{MESSAGE} WHERE m.seq>? AND m.seq<=? ORDER BY m.seq LIMIT ?");
         let (items, more) = page(after, 200, |edge, count| {
-            self.db.query(&q, json!([edge, through, count]))
+            self.db.query(&q, json!([OWNER, edge, through, count]))
         })?;
         let next = if more {
             number(&items.last().ok_or(DB)?["seq"])?
@@ -317,7 +474,7 @@ impl Call<'_> {
         if after == 0 {
             out["rooms"] = json!(self.db.query(ROOM, json!([]))?);
             out["identities"] = json!(self.db.query(
-                "SELECT id,display_name,kind,role,disabled,created_at FROM identities",
+                "SELECT i.id,i.display_name,i.kind,h.role,i.disabled,i.created_at FROM identities i JOIN membership h ON h.id=i.id",
                 json!([])
             )?);
             out["events"] = json!(self

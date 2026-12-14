@@ -1,0 +1,237 @@
+//! Authorize a resource before inspecting its contents or returning a replay.
+//! The same room_access relation gates room lists, message scans and sidecars.
+use super::*;
+
+fn permission(a: &V, allow_none: bool) -> Result<&str> {
+    match a["permission"].as_str() {
+        Some(p @ ("read" | "write")) => Ok(p),
+        Some("none") if allow_none => Ok("none"),
+        _ => Err(INVALID),
+    }
+}
+
+impl Call<'_> {
+    pub(super) fn room_access(&self, id: &str, room: &str, write: bool) -> Result<V> {
+        let row = self.db.one(
+            "SELECT permission,since_seq,visibility FROM room_access WHERE viewer=? AND room_id=?",
+            json!([id, room]),
+        )?;
+        if write && row["permission"] != "write" {
+            return Err(FORBIDDEN);
+        }
+        Ok(row)
+    }
+
+    pub(super) fn message_access(&self, id: &str, seq: i64, write: bool) -> Result<()> {
+        let row = self.db.one(
+            "SELECT a.permission FROM messages m JOIN room_access a
+             ON a.room_id=m.room_id AND m.seq>a.since_seq WHERE a.viewer=? AND m.seq=?",
+            json!([id, seq]),
+        )?;
+        if write && row["permission"] != "write" {
+            return Err(FORBIDDEN);
+        }
+        Ok(())
+    }
+
+    // Outside a room only expose oneself, the owner and people with shared access.
+    pub(super) fn participants(&self, id: &str, a: &V) -> Result<V> {
+        let cols = "SELECT i.id,i.display_name,h.role,i.kind,av.avatar_version
+                    FROM identities i JOIN membership h ON h.id=i.id
+                    LEFT JOIN avatars av ON av.identity_id=i.id";
+        let rows = if a["room_id"].is_null() {
+            let sql = format!(
+                "{cols} WHERE i.disabled=0 AND
+                (?='boss' OR i.id IN ('boss',?) OR EXISTS (
+                    SELECT 1 FROM room_access mine JOIN room_access theirs
+                    ON theirs.room_id=mine.room_id WHERE mine.viewer=? AND theirs.viewer=i.id
+                )) ORDER BY i.id"
+            );
+            self.db.query(&sql, json!([id, id, id]))?
+        } else {
+            let room = text(a, "room_id", 64)?;
+            self.room_access(id, room, false)?;
+            let sql = format!(
+                "{cols} JOIN room_access r ON r.viewer=i.id WHERE r.room_id=? ORDER BY i.id"
+            );
+            self.db.query(&sql, json!([room]))?
+        };
+        Ok(V::Array(rows))
+    }
+
+    pub(super) fn reset_access(&self, id: &str) -> Result<()> {
+        self.db.run(
+            "UPDATE membership SET since_seq=?,generation=generation+1 WHERE id=?",
+            json!([self.head()?, id]),
+        )?;
+        self.db
+            .run("UPDATE identities SET cursor=0 WHERE id=?", json!([id]))?;
+        self.db
+            .run("DELETE FROM room_grants WHERE id=?", json!([id]))?;
+        self.db
+            .run("DELETE FROM member_read WHERE id=?", json!([id]))
+    }
+
+    // Only the owner can reach these mutations. Grant changes are serialized with posts.
+    pub(super) fn access(&self, op: &str, a: &V) -> Result<V> {
+        self.expire_enrollments()?;
+        match op {
+            "admin_access" if a["pending_only"] == true => {
+                return Ok(json!({"invites":self.pending_requests()?}))
+            }
+            "admin_access" => {
+                return Ok(json!({
+                    "invites": self.db.query(
+                        "SELECT id,permission,expires,display_name,
+                     CASE WHEN credential_id IS NULL THEN 'issued' ELSE 'pending' END AS status
+                     FROM invitations WHERE expires>? ORDER BY expires,id",json!([self.now]))?,
+                    "members": self.db.query(
+                        "SELECT i.id,i.display_name,h.permission FROM membership h JOIN identities i ON i.id=h.id
+                         WHERE h.role='member' AND i.disabled=0 ORDER BY i.id",json!([]))?,
+                    "grants": self.db.query(
+                        "SELECT g.room_id,g.id,g.permission FROM room_grants g JOIN identities i ON i.id=g.id
+                         WHERE i.disabled=0 ORDER BY g.room_id,g.id",json!([]))?,
+                }))
+            }
+            "admin_invite" => {
+                let p = permission(a, false)?;
+                let id = hash(&format!("invitation-id:{}", self.random));
+                let expires = self.now + 86400;
+                self.db.run(
+                    "INSERT INTO invitations(id,token_hash,permission,expires) VALUES(?,?,?,?)",
+                    json!([id, hash(self.random), p, expires]),
+                )?;
+                self.event("invite")?;
+                return Ok(json!({"id":id,"token":self.random,"expires":expires}));
+            }
+            "admin_cancel_invite" => {
+                let id = text(a, "id", 64)?;
+                // A stale link on the participants screen must not reject a newly
+                // submitted request. Check and remove in the same transaction.
+                if let Some(status) = a.get("status") {
+                    let claimed = match status.as_str() {
+                        Some("issued") => 0,
+                        Some("pending") => 1,
+                        _ => return Err(INVALID),
+                    };
+                    self.db.one(
+                        "SELECT id FROM invitations WHERE id=? AND expires>? AND (credential_id IS NOT NULL)=?",
+                        json!([id, self.now, claimed]),
+                    )?;
+                }
+                self.db
+                    .run("DELETE FROM invitations WHERE id=?", json!([id]))?;
+                self.event("cancel_invite")?;
+            }
+            "admin_member" => {
+                let id = text(a, "id", 48)?;
+                let p = permission(a, true)?;
+                self.db.one("SELECT i.id FROM membership h JOIN identities i ON i.id=h.id WHERE i.id=? AND h.role='member' AND i.disabled=0",json!([id]))?;
+                if p == "none" {
+                    self.db
+                        .run("DELETE FROM passkeys WHERE identity_id=?", json!([id]))?;
+                    self.db
+                        .run("UPDATE identities SET disabled=1 WHERE id=?", json!([id]))?;
+                    self.reset_access(id)?;
+                } else {
+                    self.db.run(
+                        "UPDATE membership SET permission=?,generation=generation+1 WHERE id=?",
+                        json!([p, id]),
+                    )?;
+                }
+                self.event(&format!("member:{id}:{p}"))?;
+            }
+            "admin_grant" => {
+                let id = text(a, "id", 48)?;
+                let room = text(a, "room_id", 64)?;
+                let p = permission(a, true)?;
+                self.db.one(
+                    "SELECT i.id FROM membership h JOIN identities i ON i.id=h.id
+                    WHERE h.role<>'owner' AND i.id=? AND i.disabled=0",
+                    json!([id]),
+                )?;
+                self.room_access(OWNER, room, false)?;
+                // read<->write keeps the visible period. A gap always starts a new one.
+                let existing = self.db.query(
+                    "SELECT since_seq FROM room_access WHERE viewer=? AND room_id=?",
+                    json!([id, room]),
+                )?;
+                let since = match existing.first() {
+                    Some(row) if p != "none" => number(&row["since_seq"])?,
+                    _ => self.head()?,
+                };
+                self.db.run("INSERT INTO room_grants(room_id,id,permission,since_seq) VALUES(?,?,?,?)
+                    ON CONFLICT(room_id,id) DO UPDATE SET permission=excluded.permission,since_seq=excluded.since_seq",
+                    json!([room,id,p,since]))?;
+                self.db.run(
+                    "UPDATE membership SET generation=generation+1 WHERE id=?",
+                    json!([id]),
+                )?;
+                self.event(&format!("grant:{room}:{id}:{p}"))?;
+            }
+            _ => return Err(NOT_FOUND),
+        }
+        Ok(json!({"ok":true}))
+    }
+
+    pub(super) fn approve(&self, a: &V) -> Result<Reply> {
+        let invite = text(a, "id", 64)?;
+        let pending=self.db.one(
+            "SELECT i.permission,i.display_name,i.user_id,i.credential_id,i.credential,i.confirmation_hash,i.failures,
+                    p.binding FROM invitations i LEFT JOIN sso_pending p
+                    ON p.invite_id=i.id AND p.credential_id=i.credential_id
+             WHERE i.id=? AND i.expires>? AND i.credential_id IS NOT NULL",
+            json!([invite,self.now]))?;
+        if pending["confirmation_hash"].is_null() {
+            // A missing code alone is never enough. Only a completed, verified
+            // OIDC + WebAuthn registration can supply this bound evidence.
+            if !pending["binding"].is_string()
+                || a["method"] != "sso"
+                || a.get("confirmation").is_some()
+            {
+                return Err(INVALID);
+            }
+        } else {
+            if !pending["binding"].is_null() || (!a["method"].is_null() && a["method"] != "code") {
+                return Err(INVALID);
+            }
+            let confirmation = text(a, "confirmation", 6)?;
+            let expected = sign(
+                self.owner_hash,
+                json!(["confirmation", invite, confirmation]),
+            );
+            if !eq(&expected, pending["confirmation_hash"].as_str().ok_or(DB)?) {
+                if number(&pending["failures"])? >= 4 {
+                    self.db
+                        .run("DELETE FROM invitations WHERE id=?", json!([invite]))?;
+                } else {
+                    self.db.run(
+                        "UPDATE invitations SET failures=failures+1 WHERE id=?",
+                        json!([invite]),
+                    )?;
+                }
+                // No other changes on a mismatch. Commit the attempt counter.
+                return Ok(Reply::error(Fault(
+                    "INVALID_INPUT",
+                    "Check the confirmation number",
+                )));
+            }
+        }
+        let id = format!("m_{}", &self.random[..24]);
+        // No bearer token is ever issued to this legacy author row.
+        self.db.run("INSERT INTO identities(id,display_name,role,kind,created_at) VALUES(?,?,'agent','human',?)",
+            json!([id,pending["display_name"],self.now]))?;
+        self.db.run(
+            "INSERT INTO membership(id,role,permission,since_seq) VALUES(?,'member',?,?)",
+            json!([id, pending["permission"], self.head()?]),
+        )?;
+        self.db.run("INSERT INTO passkeys(id,identity_id,user_id,credential,stamp,created_at) VALUES(?,?,?,?,?,?)",
+            json!([pending["credential_id"],id,pending["user_id"],pending["credential"],hash(self.random),self.now]))?;
+        self.db
+            .run("DELETE FROM invitations WHERE id=?", json!([invite]))?;
+        self.event(&format!("approve:{id}"))?;
+        Ok(Reply::ok(
+            json!({"id":id,"display_name":pending["display_name"],"permission":pending["permission"]}),
+        ))
+    }
+}

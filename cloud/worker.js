@@ -2,10 +2,25 @@
 // No user-supplied SQL, identity, clock, epoch or quota policy enters the host ABI.
 import { DurableObject } from "cloudflare:workers";
 import module from "./build/rondclave.wasm";
+import { ceremony, validOrigin } from "./passkeys.js";
+import { callbackPath, callbackResult, handleSSO, labelRequests } from "./oidc.js";
+import access from "./build/access.js.txt";
 import schema from "../src/schema.sql";
 import html from "../web/index.html";
 import js from "./build/app.js.txt";
+import markdown from "./build/markdown.js.txt";
+import media from "./build/media.js.txt";
+import theme from "./build/theme.js.txt";
+import mediaCss from "../web/media.css";
 import css from "../web/style.css";
+import manifest from "../web/manifest.webmanifest";
+import logo from "../web/logo.svg";
+import favicon from "../web/favicon.svg";
+import favicon32 from "../web/favicon-32.png";
+import appleIcon from "../web/apple-touch-icon.png";
+import icon192 from "../web/icon-192.png";
+import icon512 from "../web/icon-512.png";
+import maskableIcon from "../web/icon-maskable.png";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -13,7 +28,8 @@ const hex = b => Array.from(new Uint8Array(b), n => n.toString(16).padStart(2, "
 const random = () => hex(crypto.getRandomValues(new Uint8Array(32)));
 const digest = async s => hex(await crypto.subtle.digest("SHA-256", encoder.encode(s)));
 const headers = {
-  "Content-Security-Policy": "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "Permissions-Policy": "publickey-credentials-create=(self), publickey-credentials-get=(self)",
   "Cache-Control": "no-store",
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
@@ -21,12 +37,29 @@ const headers = {
 const isFull = e => String(e?.message || "").includes("SQLITE_FULL");
 const fail = (status, code) => Response.json({ error: { code, message: code } }, { status, headers });
 const assets = new Map([
-  ["/", [html, "text/html"]], ["/ui", [html, "text/html"]],
-  ["/style.css", [css, "text/css"]], ["/app.js", [js, "text/javascript"]],
+  ["/", [html, "text/html; charset=utf-8"]],
+  ["/ui", [html, "text/html; charset=utf-8"]],
+  ["/setup", [html, "text/html; charset=utf-8"]],
+  ["/invite", [html, "text/html; charset=utf-8"]],
+  ["/access.js", [access, "text/javascript; charset=utf-8"]],
+  ["/style.css", [css, "text/css; charset=utf-8"]],
+  ["/app.js", [js, "text/javascript; charset=utf-8"]],
+  ["/media.js", [media, "text/javascript; charset=utf-8"]],
+  ["/theme.js", [theme, "text/javascript; charset=utf-8"]],
+  ["/media.css", [mediaCss, "text/css; charset=utf-8"]],
+  ["/markdown.js", [markdown, "text/javascript; charset=utf-8"]],
+  ["/manifest.webmanifest", [manifest, "application/manifest+json"]],
+  ["/logo.svg", [logo, "image/svg+xml"]],
+  ["/favicon.svg", [favicon, "image/svg+xml"]],
+  ["/favicon-32.png", [favicon32, "image/png"]],
+  ["/apple-touch-icon.png", [appleIcon, "image/png"]],
+  ["/icon-192.png", [icon192, "image/png"]],
+  ["/icon-512.png", [icon512, "image/png"]],
+  ["/icon-maskable.png", [maskableIcon, "image/png"]],
 ]);
 
-async function boundedJSON(req) {
-  const max = 96 * 1024;
+async function boundedJSON(req, op) {
+  const max = (op === "chat_send" ? 1792 : op === "chat_set_avatar" ? 192 : 96) * 1024;
   if (!req.body) throw new Error();
   if (Number(req.headers.get("Content-Length")) > max) throw new RangeError();
   const reader = req.body.getReader();
@@ -45,11 +78,14 @@ async function boundedJSON(req) {
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+    if (!validOrigin(env.RCLV_ORIGIN)) return fail(503, "UNAVAILABLE");
+    if (url.origin !== env.RCLV_ORIGIN) return fail(403, "FORBIDDEN");
     const origin = req.headers.get("Origin");
-    if (origin && origin !== url.origin) return fail(403, "FORBIDDEN");
+    const callback = req.method === "GET" && url.pathname === callbackPath;
+    if (!callback && origin && origin !== url.origin) return fail(403, "FORBIDDEN");
     const asset = assets.get(url.pathname);
     if (req.method === "GET" && asset) {
-      return new Response(asset[0], { headers: { ...headers, "Content-Type": asset[1] + "; charset=utf-8" } });
+      return new Response(asset[0], { headers: { ...headers, "Content-Type": asset[1] } });
     }
     // During restore, first close all APIs, then reopen just the owner plane.
     // Unknown maintenance values must never accidentally reopen agent access.
@@ -57,36 +93,46 @@ export default {
     if (typeof env.OWNER_SECRET !== "string" || env.OWNER_SECRET.trim().length < 32 ||
         !["0", "owner-only"].includes(maintenance)) return fail(503, "UNAVAILABLE");
     // No public remote MCP or implicit OAuth fallback.
-    if (req.method !== "POST" || !/^\/api\/[a-z_]{1,64}$/.test(url.pathname)) return fail(404, "NOT_FOUND");
-    if (req.headers.get("Content-Type")?.split(";")[0] !== "application/json") return fail(400, "INVALID_INPUT");
-    const op = url.pathname.slice(5);
+    const isCeremony = url.pathname === "/auth/begin" || url.pathname === "/auth/finish";
+    const isSSO = callback || url.pathname === "/auth/sso/providers" || url.pathname === "/auth/sso/start";
+    if (!callback && (req.method !== "POST" || (!isCeremony && !isSSO && !/^\/api\/[a-z_]{1,64}$/.test(url.pathname)))) return fail(404, "NOT_FOUND");
+    if (!callback && req.headers.get("Content-Type")?.split(";")[0] !== "application/json") return fail(400, "INVALID_INPUT");
+    const op = url.pathname.slice(url.pathname.lastIndexOf("/") + 1);
+    if (op === "login" || op === "admin_setup" || op.startsWith("auth_") || op.startsWith("sso_")) return fail(404, "NOT_FOUND");
+    if (isSSO && maintenance !== "0") return fail(503, "UNAVAILABLE");
     const bearer = req.headers.get("Authorization");
-    let auth, token;
+    let auth, token, session, browser;
     if (bearer !== null) {
+      if (isCeremony || isSSO) return fail(401, "UNAUTHORIZED");
       if (maintenance === "owner-only") return fail(503, "UNAVAILABLE");
       if (!/^Bearer [a-f0-9]{64}$/.test(bearer)) return fail(401, "UNAUTHORIZED");
       auth = "agent";
       token = bearer.slice(7);
     } else {
-      if (origin !== url.origin) return fail(403, "FORBIDDEN");
-      if (op === "login") {
-        auth = "login";
+      if (!callback && origin !== url.origin) return fail(403, "FORBIDDEN");
+      const cookies = req.headers.get("Cookie") || "";
+      session = /(?:^|;\s*)__Host-rondclave=([a-f0-9]{64})(?:;|$)/.exec(cookies)?.[1];
+      if (isCeremony || isSSO) {
+        auth = isSSO ? "sso" : "ceremony";
         token = req.headers.get("CF-Connecting-IP") || "unknown";
+        browser = /(?:^|;\s*)__Host-rondclave-sso=([a-f0-9]{64})(?:;|$)/.exec(cookies)?.[1];
+        if (isSSO && op === "start") browser = random();
+        if (isSSO && !browser) browser = "";
       } else {
-        auth = "session";
-        token = /(?:^|;\s*)__Host-rondclave=([a-f0-9]{64})(?:;|$)/.exec(req.headers.get("Cookie") || "")?.[1];
+        auth = maintenance === "owner-only" ? "owner_session" : "session";
+        token = session;
         if (!token) return fail(401, "UNAUTHORIZED");
       }
     }
     let args;
-    try { args = await boundedJSON(req); }
+    try { args = callback ? { query: url.search } : await boundedJSON(req, op); }
     catch (e) { return e instanceof RangeError ? fail(413, "TOO_LONG") : fail(400, "INVALID_INPUT"); }
     try {
       const stub = env.HUB.get(env.HUB.idFromName("main"), { locationHint: env.RONDCLAVE_LOCATION_HINT || "apac-ne" });
       return await stub.fetch("https://hub.internal/", {
-        method: "POST", body: JSON.stringify({ op, args, auth, token }),
+        method: "POST", redirect: "manual", body: JSON.stringify({ op, args, auth, token, browser, session: isCeremony || isSSO ? session : undefined }),
       });
-    } catch { return fail(503, "UNAVAILABLE"); }
+    } catch { return callback ? callbackResult(headers) : fail(503, "UNAVAILABLE"); }
   },
 };
 
@@ -160,7 +206,23 @@ export class Hub extends DurableObject {
     input.owner_hash = await this.owner;
     const { op, args } = input;
     const started = Date.now();
-    let reply = this.transact(input);
+    let reply;
+    input.origin = this.env.RCLV_ORIGIN;
+    input.owner_only = this.env.MAINTENANCE === "owner-only";
+    const step = (op, args) => this.transact({ ...input, op, args });
+    if (input.auth === "sso") {
+      // Parsing exceptions can include configuration secrets. Keep them local.
+      try { return await handleSSO(this.env, input, step, headers, random); }
+      catch { return op === "callback" ? callbackResult(headers) : fail(503, "UNAVAILABLE"); }
+    }
+    if (input.auth === "ceremony") {
+      const expires = Number(this.env.RCLV_SETUP_EXPIRES);
+      input.setup_hash = /^[a-f0-9]{64}$/.test(this.env.RCLV_SETUP_HASH) ? this.env.RCLV_SETUP_HASH : null;
+      input.setup_expires = Number.isSafeInteger(expires) && expires > 0 ? expires : 0;
+      reply = await ceremony(input, step);
+    } else {
+      reply = this.transact(input);
+    }
     if (op === "chat_wait" && reply.status === 200) {
       const deadline = started + Math.min(20, args?.timeout_s ?? 20) * 1000;
       const epoch = reply.data.epoch;
@@ -177,10 +239,19 @@ export class Hub extends DurableObject {
     } else if (reply.wake) {
       for (const wake of this.waiters) wake();
     }
+    if (op === "admin_access" && args?.pending_only === true && reply.status === 200) {
+      labelRequests(this.env, reply.data.invites);
+    }
     const h = { ...headers };
-    if (op === "login" && reply.status === 200) {
+    if (op === "chat_attachment" && reply.status === 200) {
+      h["Content-Disposition"] = 'attachment; filename="attachment.json"';
+    }
+    if (input.auth === "ceremony" && op === "finish" && reply.status === 200 && reply.data.session) {
       h["Set-Cookie"] = "__Host-rondclave=" + reply.data.session + "; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Strict";
-      reply.data = { ok: true };
+      delete reply.data.session;
+    } else if (input.auth === "ceremony" && op === "finish" && reply.status === 200 &&
+               reply.data.status === "pending" && reply.data.method === "sso") {
+      h["Set-Cookie"] = "__Host-rondclave-sso=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax";
     } else if (op === "logout" && reply.status === 200) {
       h["Set-Cookie"] = "__Host-rondclave=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict";
     }

@@ -1,0 +1,71 @@
+"""Disposable owner sessions created only through the real WebAuthn UI."""
+
+from contextlib import contextmanager
+import os
+
+from playwright.sync_api import expect
+
+
+def add_authenticator(page):
+    """Attach an in-memory, user-verifying passkey to a Chromium page."""
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("WebAuthn.enable")
+    result = cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+        "protocol": "ctap2", "transport": "internal", "hasResidentKey": True,
+        "hasUserVerification": True, "isUserVerified": True,
+        "automaticPresenceSimulation": True,
+    }})
+    return cdp, result["authenticatorId"]
+
+
+def chromium(playwright):
+    return playwright.chromium.launch(
+        executable_path=os.environ.get("RONDCLAVE_CHROMIUM"),
+        args=["--disable-gpu", "--disable-software-rasterizer"],
+    )
+
+
+@contextmanager
+def owner_page(playwright, cloud):
+    browser = chromium(playwright)
+    try:
+        page = browser.new_page(viewport={"width": 390, "height": 780}, is_mobile=True,
+                                has_touch=True, locale="ja-JP", ignore_https_errors=cloud)
+        add_authenticator(page)
+        yield page
+    finally:
+        browser.close()
+
+
+def _authenticate(page, origin, button):
+    with page.expect_response(origin + "/auth/finish") as finish:
+        page.locator(button).click()
+    assert finish.value.status == 200, finish.value.status
+    assert "session" not in finish.value.json()
+    # Read only cookies for this fixture. Never print, persist or return the recovery code.
+    name = "__Host-rondclave" if origin.startswith("https://") else "rondclave"
+    cookies = [c for c in page.context.cookies(origin) if c["name"] == name]
+    assert len(cookies) == 1
+    session = cookies[0]
+    assert session["httpOnly"] and session["sameSite"] == "Strict" and session["path"] == "/"
+    assert session["secure"] == origin.startswith("https://")
+    return session
+
+
+def setup_owner(page, origin, token):
+    page.goto(origin + "/setup#" + token)
+    session = _authenticate(page, origin, "#passkey-setup")
+    code = page.locator("#recovery-code")
+    expect(code).to_be_visible()
+    assert code.input_value()
+    page.locator("#recovery-saved").click()
+    expect(page.locator("#app")).to_be_visible()
+    return session
+
+
+def login_owner(page, origin):
+    page.context.clear_cookies()
+    page.goto(origin + "/ui")
+    session = _authenticate(page, origin, "#passkey-login")
+    expect(page.locator("#app")).to_be_visible()
+    return session

@@ -33,12 +33,17 @@ fn storage_error(err: rusqlite::Error) -> Fault {
     }
 }
 pub fn open(path: &Path) -> Result<Connection> {
-    let conn = Connection::open(path).map_err(storage_error)?;
+    let mut conn = Connection::open(path).map_err(storage_error)?;
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(storage_error)?;
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")
         .map_err(storage_error)?;
-    conn.execute_batch(SCHEMA).map_err(storage_error)?;
+    // Treat additive schema changes as one upgrade on both native and DO hosts.
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage_error)?;
+    tx.execute_batch(SCHEMA).map_err(storage_error)?;
+    tx.commit().map_err(storage_error)?;
     Ok(conn)
 }
 impl Store for Connection {
@@ -90,6 +95,7 @@ impl Hub {
         let entropy = random()?;
         let behavior = match op {
             "chat_whoami" | "chat_read" | "chat_read_updates" | "chat_wait" | "chat_list_rooms"
+            | "chat_avatar" | "chat_attachment" | "chat_participants" | "chat_reactions"
             | "admin_agents" | "admin_search" | "admin_export" => TransactionBehavior::Deferred,
             _ => TransactionBehavior::Immediate,
         };
