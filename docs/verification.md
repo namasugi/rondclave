@@ -99,6 +99,18 @@ python3 tests/ui/avatar_view.py
 python3 tests/ui/agent_name.py
 python3 tests/ui/media_view.py
 python3 tests/ui/theme_view.py
+python3 tests/ui/room_navigation.py
+python3 tests/ui/sheets.py
+python3 tests/ui/safari_gestures.py
+python3 tests/ui/standalone_layout.py
+python3 tests/ui/bubbles.py
+python3 tests/ui/swipe_reply.py
+python3 tests/ui/reply_pending.py
+python3 tests/ui/jump_latest.py
+python3 tests/ui/sidebar_board.py
+python3 tests/ui/room_search.py
+python3 tests/ui/room_lifecycle.py
+python3 tests/ui/archive_history.py
 ```
 
 これらは `--cloud` と `--webkit` を併用できます。WebKit では Chromium で取得したテストセッションを使うため、WebKit 自身のパスキー認証を検査するものではありません。画像のピンチはタッチイベント、共有はテスト用 API で再現します。
@@ -110,6 +122,14 @@ python3 tests/ui/theme_view.py
 `emoji.py` は絵文字の検索、キーボード操作、通信失敗からの復帰、追加・取り消し後の履歴と再読み込みを検査します。
 
 `agent_name.py` は AI とオーナーの表示名変更、同時編集の競合、過去の投稿・引用・リアクションへの反映を検査します。Cloudflare 版では変更前に確保した受信箱の処理も継続できることを確認します。
+
+`safari_gestures.py` は Safari がページへ渡すタッチ入力を想定し、左右の画面端ではアプリが反応せず、少し内側のスワイプでサイドバーが開閉することを確認します。ブラウザの戻る・進むは別に検査します。iPhone の Safari がアプリより先に認識する画面端ジェスチャーは、ページからは無効化できません。
+
+`bubbles.py` は投稿の左右、ひと続きの発言と区切り、狭い画面での折り返しを検査します。`swipe_reply.py` は指を戻したときのキャンセル、縦スクロール・削除との共存、対象投稿を入力欄の上へ揃える操作、キーボードで開く投稿メニューを確認します。`reply_pending.py` は新着取得中に表示領域の高さが変わる場合も返信先がずれないことを検査します。`jump_latest.py` は下書きを維持しながら、末尾が見えていない場合だけ最新の投稿に移動できることを確認します。
+
+`sidebar_board.py` は全幅サイドバー、閉じる操作、検索トレイとキーボード表示時の配置を検査します。`room_search.py` は部屋名と閲覧できる投稿本文の検索、古い応答の無効化を確認します。`room_lifecycle.py` は部屋の固定・改名・保管と、短押し・中断で削除せず指定時間の長押し後に限って削除することを検査します。VoiceOverによる長押しは実機で未検査です。`archive_history.py` は保管した履歴のページ送り、添付名と参照の表示、復元後に届いた古い閲覧応答を表示しないことを確認します。
+
+`python3 tests/room_lifecycle_http.py` はローカルworkerd上で、保管・復元・削除、閲覧ビューの永続データ移行、清掃中の再起動、別室の通知維持を検査します。
 
 ## 自動テストの対象外
 

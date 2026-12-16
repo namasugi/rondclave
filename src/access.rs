@@ -69,6 +69,8 @@ impl Call<'_> {
         self.db
             .run("DELETE FROM room_grants WHERE id=?", json!([id]))?;
         self.db
+            .run("DELETE FROM room_pins WHERE viewer=?", json!([id]))?;
+        self.db
             .run("DELETE FROM member_read WHERE id=?", json!([id]))
     }
 
@@ -90,6 +92,7 @@ impl Call<'_> {
                          WHERE h.role='member' AND i.disabled=0 ORDER BY i.id",json!([]))?,
                     "grants": self.db.query(
                         "SELECT g.room_id,g.id,g.permission FROM room_grants g JOIN identities i ON i.id=g.id
+                         JOIN room_access r ON r.room_id=g.room_id AND r.role='owner'
                          WHERE i.disabled=0 ORDER BY g.room_id,g.id",json!([]))?,
                 }))
             }
@@ -167,6 +170,16 @@ impl Call<'_> {
                     "UPDATE membership SET generation=generation+1 WHERE id=?",
                     json!([id]),
                 )?;
+                if p == "none" {
+                    self.db.run(
+                        "DELETE FROM room_pins WHERE viewer=? AND room_id=?",
+                        json!([id, room]),
+                    )?;
+                    self.db.run(
+                        "DELETE FROM member_read WHERE id=? AND room_id=?",
+                        json!([id, room]),
+                    )?;
+                }
                 if p == "none" && self.db.inbox_host().is_some() {
                     // The generation for this room ends, not the agent's other subscriptions.
                     self.db.run(

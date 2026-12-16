@@ -17,6 +17,7 @@ pub mod mcp;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
 mod profile;
+mod rooms;
 mod sso;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
@@ -280,6 +281,7 @@ impl Call<'_> {
         let owner = id == OWNER;
         let state = self.state()?;
         let mut cost = 0;
+        let mut room_change = None;
         let out = match op {
             "chat_whoami" => {
                 let mut who = self.db.one(
@@ -317,7 +319,8 @@ impl Call<'_> {
             "chat_attachment" => self.attachment(&id,a)?,
             "chat_reactions" => self.reactions(&id,a)?,
             "chat_react" => self.react(&id,a,&state,&mut cost)?,
-            "chat_list_rooms" => self.rooms(&id,a)?,
+            "chat_list_rooms" => self.rooms(&id,a,agent)?,
+            "chat_pin_room" if !agent => self.pin_room(&id,a,&state,&mut cost)?,
             "chat_create_room" => self.create(&id,!owner && !agent,a,&state,&mut cost)?,
             "chat_read" => self.read(&id,a,false,&state)?,
             "chat_read_updates" => self.updates(&id,a,&state)?,
@@ -346,6 +349,12 @@ impl Call<'_> {
             )?),
             "admin_add" | "admin_revoke" | "admin_rotate" => self.agent(op,a)?,
             "admin_rename" => self.set_agent_name(&id,a,&state,&mut cost)?,
+            "admin_archived_rooms" => self.archived_rooms(a)?,
+            "admin_read_archived_room" => self.read_archived_room(a)?,
+            "admin_rename_room" | "admin_archive_room" | "admin_delete_room" => {
+                room_change = self.manage_room(op,a,&state,&mut cost)?;
+                json!({"ok":true})
+            }
             "admin_export" => self.export(a)?,
             "admin_search" => self.search(&id,a)?,
             _ => return Err(NOT_FOUND),
@@ -374,6 +383,8 @@ impl Call<'_> {
             "chat_create_room" if cost > 0 => {
                 Some(Change::Room(text(&reply.data, "id", 64)?.into()))
             }
+            "chat_pin_room" if cost > 0 => Some(Change::Audience(vec![id])),
+            "admin_rename_room" | "admin_archive_room" | "admin_delete_room" => room_change,
             "chat_set_avatar" | "chat_set_name" if cost > 0 => Some(Change::Profile(id)),
             "admin_rename" if cost > 0 => Some(Change::Profile(text(a, "id", 48)?.into())),
             "admin_grant" | "admin_member" => Some(Change::Access(text(a, "id", 48)?.into())),
@@ -387,9 +398,8 @@ impl Call<'_> {
         };
         reply.wake = quota_changed
             || match op {
-                "chat_send" | "chat_delete" | "inbox_finish" | "inbox_close" | "admin_inbox" => {
-                    cost > 0
-                }
+                "chat_send" | "chat_delete" | "inbox_finish" | "inbox_close" | "admin_inbox"
+                | "admin_archive_room" | "admin_delete_room" => cost > 0,
                 "admin_control" => reply.data["epoch"] != state["epoch"],
                 "admin_revoke" | "admin_rotate" | "logout" | "remove_passkey" | "admin_member"
                 | "admin_grant" => true,

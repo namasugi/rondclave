@@ -25,6 +25,20 @@ fn version(mime: &str, encoded: &str) -> Result<String> {
     Ok(hex(&Sha256::digest(&data)))
 }
 
+pub(super) fn label(name: &str) -> Result<&str> {
+    if name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        || name.chars().all(|c| {
+            c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}')
+        })
+    {
+        return Err(INVALID);
+    }
+    let name = name.trim();
+    Ok(name)
+}
+
 impl Call<'_> {
     pub(super) fn set_agent_name(
         &self,
@@ -43,14 +57,7 @@ impl Call<'_> {
         }
         let id = if owner { text(a, "id", 48)? } else { actor };
         let name = text(a, "display_name", 80)?;
-        if name.chars().any(|c| {
-            c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        }) || name.chars().all(|c| {
-            c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}')
-        }) {
-            return Err(INVALID);
-        }
-        let name = name.trim();
+        let name = label(name)?;
         let expected = a
             .get("expected_display_name")
             .map(|_| text(a, "expected_display_name", 80))

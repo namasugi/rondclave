@@ -6,6 +6,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, run  # noqa: E402
+from ui.passkey_fixture import sidebar_tap  # noqa: E402
 
 
 def exercise(page, session):
@@ -43,7 +44,7 @@ def exercise(page, session):
     page.context.add_cookies([session])
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
     page.set_viewport_size({"width": 320, "height": 568})
-    get(".room-link").tap()
+    sidebar_tap(page, ".room-link")
     assert open_menu() == initial and not loads
     # A failed index request does not disable the existing shortcuts.
     page.route("**/emoji-search-18.json", lambda route: route.abort(), times=1)
@@ -110,7 +111,7 @@ def exercise(page, session):
     latest.remove("🍣")
     latest.insert(0, "🍣")
     page.reload(wait_until="networkidle")
-    get(".room-link").tap()
+    sidebar_tap(page, ".room-link")
     assert open_menu() == latest
     assert len(loads) == 2
     assert page.evaluate("RondclaveEmoji.recent('other')") == []

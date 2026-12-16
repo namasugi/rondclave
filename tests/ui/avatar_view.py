@@ -8,6 +8,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, layout, run  # noqa: E402
+from ui.passkey_fixture import close_sidebar, manage_people, sidebar_tap  # noqa: E402
 
 
 def exercise(page, session):
@@ -53,7 +54,7 @@ def exercise(page, session):
     page.context.add_cookies([session])
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
     page.set_viewport_size({"width": 320, "height": 568})
-    page.tap('[data-open="settings"]')
+    sidebar_tap(page, '[data-open="settings"]')
     choose()
     get("#avatar-cancel").tap()
     assert not writes and e2e.post("chat_whoami")["avatar_version"] is None
@@ -66,12 +67,10 @@ def exercise(page, session):
     assert e2e.post("chat_whoami", agent=agent)["avatar_version"] is None
     expect(get("#avatar-clear")).to_be_enabled()
     assert get("#settings .content").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
-    get("#settings .back").tap()
-    page.tap('[data-open="agents"]')
+    manage_people(page)
     expect(get("#roster")).to_contain_text("@artist")
     expect(get('#agents input[type="file"], #agents [id^="avatar-"]')).to_have_count(0)
-    get("#agents .back").tap()
-    get(".room-link").tap()
+    sidebar_tap(page, ".room-link")
     loaded("#messages " + avatar("boss"))
     expect(get("#messages " + avatar("artist"))).to_have_count(0)
 
@@ -81,7 +80,8 @@ def exercise(page, session):
         "mime": "image/png", "data_base64": base64.b64encode(icon).decode(), "epoch": epoch
     }, agent=agent)
     assert other["id"] == "artist" and other["avatar_version"] != result["avatar_version"]
-    page.tap("#refresh")
+    sidebar_tap(page, "#refresh")
+    close_sidebar(page)
     check_subjects()
     page.tap("#peek-mobile")
     for section in ("#room-participants", "#speakers"):
@@ -98,22 +98,23 @@ def exercise(page, session):
 
     # A fresh page gets the current portraits, not a cached per-message copy.
     page.reload(wait_until="networkidle")
-    get(".room-link").tap()
+    sidebar_tap(page, ".room-link")
     check_subjects()
     layout(page, 1320, 820)
+    sidebar_tap(page, "#sidebar-manage")
     loaded("#identity " + avatar("boss"))
-    page.tap('[data-open="settings"]')
     page.once("dialog", lambda dialog: dialog.accept())
     with page.expect_response("**/api/chat_set_avatar") as event:
         get("#avatar-clear").tap()
     assert event.value.ok and event.value.json()["avatar_version"] is None
     assert e2e.post("chat_whoami", agent=agent)["avatar_version"] == other["avatar_version"]
     assert writes == [{"mime", "data_base64"}, {"clear"}]
-    get(".room-link").tap()
+    sidebar_tap(page, ".room-link")
     loaded("#messages " + avatar("artist"))
     expect(get("#messages " + avatar("boss"))).to_have_count(0)
     e2e.post("chat_set_avatar", {"clear": True, "epoch": epoch}, agent=agent)
-    page.tap("#refresh")
+    sidebar_tap(page, "#refresh")
+    close_sidebar(page)
     expect(get("#messages .avatar img")).to_have_count(0)
     expect(get("#messages article")).to_have_count(2)
     assert not errors, errors

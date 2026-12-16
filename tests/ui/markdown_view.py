@@ -7,6 +7,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, layout, run  # noqa: E402
+from ui.passkey_fixture import sidebar_tap  # noqa: E402
 
 
 def exercise(page, session):
@@ -61,7 +62,7 @@ def exercise(page, session):
     }, agent=agent)
     page.context.add_cookies([session])
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
-    page.tap(".room-link")
+    sidebar_tap(page, ".room-link")
     rendered = page.locator(f"#msg-{post['seq']} .text.markdown")
     expect(rendered.locator("h2")).to_have_text("配信準備 / Release notes")
     expect(rendered.locator("strong")).to_have_text("確認事項")

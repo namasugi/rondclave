@@ -40,7 +40,7 @@
 @media (max-width: 760px), (max-height: 500px) {
   #media-viewer {
     inset: var(--screen-top, 0px) 0 auto; width: 100%; height: var(--screen-height, 100dvh);
-    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    padding: var(--safe-top) env(safe-area-inset-right, 0px)
       env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
   }
   #media-heading, #media-tools { padding: 4px 8px; gap: 2px }

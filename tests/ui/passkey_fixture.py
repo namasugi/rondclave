@@ -69,3 +69,33 @@ def login_owner(page, origin):
     session = _authenticate(page, origin, "#passkey-login")
     expect(page.locator("#app")).to_be_visible()
     return session
+
+
+def open_sidebar(page, method="tap"):
+    """Use the same sidebar whether it is docked or a touch drawer."""
+    if page.evaluate("matchMedia('(max-width: 760px)').matches"):
+        drawer = page.locator("#room-drawer")
+        if not drawer.is_visible():
+            getattr(page.locator("#open-drawer"), method)()
+        expect(drawer).to_be_visible()
+        page.locator("#sidebar").evaluate("""async el =>
+            Promise.allSettled(el.getAnimations().map(a => a.finished))""")
+    expect(page.locator("#sidebar")).to_be_visible()
+
+
+def close_sidebar(page):
+    drawer = page.locator("#room-drawer")
+    if drawer.is_visible():
+        page.keyboard.press("Escape")
+        expect(drawer).to_be_hidden()
+
+
+def sidebar_tap(page, selector, method="tap"):
+    open_sidebar(page, method)
+    control = page.locator(selector) if isinstance(selector, str) else selector
+    getattr(control, method)()
+
+
+def manage_people(page, method="tap"):
+    sidebar_tap(page, "#sidebar-manage", method)
+    getattr(page.locator("#manage-people"), method)()

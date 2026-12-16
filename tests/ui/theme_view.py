@@ -7,6 +7,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, layout, run  # noqa: E402
+from ui.passkey_fixture import close_sidebar, open_sidebar, sidebar_tap  # noqa: E402
 
 
 def luminance(rgb):
@@ -95,8 +96,10 @@ def exercise(page, session):
         appearance(mode, resolved)
         assert theme.evaluate("el => el.getBoundingClientRect().height >= 44")
         assert get("#settings .content").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
-        contrast(page, ["#theme", "#avatar-pick", "#pause-info", "#control",
-                        "#navigation [aria-current]", "#navigation [aria-current] .icon"])
+        contrast(page, ["#theme", "#avatar-pick", "#pause-info", "#identity-role"])
+        open_sidebar(page)
+        contrast(page, ["#control", "#sidebar-manage", "#add-room", ".room-link .room-name"])
+        close_sidebar(page)
 
     room = e2e.post("chat_create_room", {"name": "外観", "client_room_id": "theme"})["id"]
     e2e.post("chat_send", {"room_id": room, "client_msg_id": "note",
@@ -112,12 +115,15 @@ def exercise(page, session):
     contrast(page, ["#passkey-login"])
     page.context.add_cookies([session])
     page.reload()
-    expect(get(".room-link")).to_be_visible()
-    touch_targets(page, ["#bell", "#refresh", "#control", "#add-room", "#navigation button"])
+    expect(get("#welcome h1")).to_have_accessible_name("Rondclave")
+    expect(get("#sidebar")).to_be_hidden()
+    touch_targets(page, ["#open-drawer"])
     page.emulate_media(reduced_motion="reduce")
-    page.tap('[data-open="settings"]')
-    assert get("#navigation [aria-current] .icon").evaluate("""el =>
+    sidebar_tap(page, "#sidebar-search-toggle")
+    touch_targets(page, ["#bell", "#refresh", "#control", "#drawer-fold", "#sidebar-tools button"])
+    assert get("#sidebar-search").evaluate("""el =>
         getComputedStyle(el).animationName === 'none' && !el.getAnimations().length""")
+    sidebar_tap(page, '[data-open="settings"]')
     page.emulate_media(reduced_motion="no-preference")
     choose("dark", "dark")
     page.reload()
@@ -125,14 +131,14 @@ def exercise(page, session):
     device("dark")
     device("light")
     appearance("dark", "dark")
-    page.tap('[data-open="settings"]')
+    sidebar_tap(page, '[data-open="settings"]')
     choose("light", "light")
     device("dark")
     appearance("light", "light")
     choose("system", "dark")
     page.reload()
     appearance("system", "dark")
-    page.tap(".room-link")
+    sidebar_tap(page, ".room-link")
     expect(get(".markdown a")).to_be_visible()
     expect(get("#send")).to_be_disabled()
     expect(get("#mention")).to_have_accessible_name("メンション")
@@ -144,7 +150,7 @@ def exercise(page, session):
         appearance("system", mode)
         for width, height in ((1320, 820), (320, 568)):
             layout(page, width, height)
-            touch_targets(page, ["#attach", "#mention", "#send", ".reply", ".more"])
+            touch_targets(page, ["#attach", "#mention", "#send", ".more"])
             contrast(page, [".markdown p", ".markdown a", ".markdown code", ".meta time",
                             "#status", "#control", "#body", "#send", "#attach", "#mention"])
         expect(get("#body")).to_have_value("残す下書き")

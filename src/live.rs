@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 pub enum Change {
     Room(String),
+    Audience(Vec<String>),
     Message(i64),
     Profile(String),
     Access(String),
@@ -58,6 +59,7 @@ impl Call<'_> {
             };
         }
         let visible = match change {
+            Change::Audience(viewers) => viewers.iter().any(|v| v == id),
             Change::Room(room) => self.room_access(id, room, false).is_ok(),
             // Reactions to posts before an invitation are not visible either.
             Change::Message(seq) => self.message_access(id, *seq, false).is_ok(),

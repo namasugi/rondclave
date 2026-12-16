@@ -6,6 +6,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, layout, run  # noqa: E402
+from ui.passkey_fixture import close_sidebar, open_sidebar, sidebar_tap  # noqa: E402
 
 
 def exercise(page, session):
@@ -30,7 +31,18 @@ def exercise(page, session):
     home = get(".room-link").filter(has_text="談話室")
     mine = get("#messages .text").filter(has_text="自分のメッセージ")
     other = get("#messages .text").filter(has_text="他の人のメッセージ")
-    home.tap()
+    expect(get("#welcome h1")).to_have_accessible_name("Rondclave")
+    expect(panel).to_be_hidden()
+    expect(get("#room .back, #close-drawer")).to_have_count(0)
+    get("#open-drawer").focus()
+    page.keyboard.press("Enter")
+    expect(drawer).to_be_visible()
+    expect(get("#room-drawer #home")).to_be_visible()
+    expect(get("#room-drawer #control")).to_be_visible()
+    expect(get("#drawer-fold")).to_have_accessible_name("サイドバーを閉じる")
+    close_sidebar(page)
+    expect(get("#open-drawer")).to_be_focused()
+    sidebar_tap(page, home)
     expect(other).to_be_visible()
     page.fill("#body", "未送信の下書き")
     get("#body").blur()
@@ -68,7 +80,10 @@ def exercise(page, session):
                 return r.left < -10 && r.right > 30;
             }""")
             assert drawer.evaluate("el => el.matches(':modal')")
-            assert get("main").bounding_box()["x"] == 0
+            # The conversation stays mounted beneath the board and shifts
+            # only slightly as the top panel follows the finger.
+            x_under = get("main").bounding_box()["x"]
+            assert 0 < x_under < 28, x_under
         touch("Cancel" if cancel else "End", (x + dx, y + dy))
         panel.evaluate("""async el => {
             await new Promise(requestAnimationFrame);
@@ -81,11 +96,12 @@ def exercise(page, session):
         expect(get("#body")).to_have_value("未送信の下書き")
         expect(drawer).to_be_hidden()
         expect(panel).to_be_hidden()
+        expect(get("#replying")).to_be_hidden()
         assert get("main").bounding_box()["x"] == 0
 
-    swipe(mine, dx=55)
+    swipe(mine, dx=29)
     still_here()
-    swipe(other, preview=True, cancel=True)
+    swipe(get("#title"), preview=True, cancel=True)
     still_here()
     swipe(get("#body"))
     still_here()
@@ -122,11 +138,13 @@ def exercise(page, session):
     expect(get("#room-info")).to_be_visible()
     page.click("#close-info")
     expect(get("#room-info")).to_be_hidden()
-    page.click("#bell")
+    sidebar_tap(page, "#bell", method="click")
     swipe(get("#inbox-grip"))
     expect(get("#notifications")).to_be_visible()
     page.click("#close-inbox")
     expect(get("#notifications")).to_be_hidden()
+    expect(get("#bell")).to_be_focused()
+    close_sidebar(page)
     still_here()
     assert page.evaluate("""async () => {
         for (let i=0; i<60 && history.state?.rclvInbox; i++) await new Promise(requestAnimationFrame);
@@ -136,10 +154,10 @@ def exercise(page, session):
     other.scroll_into_view_if_needed()
     position = get("#feed").evaluate("el => el.scrollTop")
     original = other.element_handle()
-    swipe(other, preview=True)
-    expect(get("#close-drawer")).to_be_focused()
+    swipe(get("#title"), preview=True)
+    expect(get("#sidebar .sidebar-head")).to_be_focused()
     expect(home).to_have_attribute("aria-current", "page")
-    assert 230 < panel.bounding_box()["width"] < 350
+    assert abs(panel.bounding_box()["width"] - page.evaluate("innerWidth")) < 1
     swipe(home, dx=-44)
     expect(drawer).to_be_visible()
     swipe(home, dx=-122, cancel=True)
@@ -153,10 +171,7 @@ def exercise(page, session):
     page.keyboard.press("Escape")
     still_here()
     page.tap("#open-drawer")
-    page.tap("#close-drawer")
-    still_here()
-    page.tap("#open-drawer")
-    page.touchscreen.tap(380, 280)
+    get("#drawer-fold").tap()
     still_here()
     assert abs(get("#feed").evaluate("el => el.scrollTop") - position) <= 1
     assert original.evaluate("el => el.isConnected")
@@ -173,16 +188,18 @@ def exercise(page, session):
     swipe(get("#feed"))
     home.tap()
     still_here()
-    swipe(other)
+    swipe(get("#title"))
     layout(page, 1280, 800)  # Rotation restores the standard sidebar.
     expect(drawer).to_be_hidden()
     expect(get("#split > #sidebar")).to_be_visible()
-    swipe(other)
+    swipe(get("#title"))
     expect(drawer).to_be_hidden()
     expect(split).to_have_attribute("data-page", "room")
     layout(page, 390, 780)
-    page.tap("#room .back")
+    sidebar_tap(page, "#home")
     expect(split).to_have_attribute("data-page", "welcome")
+    expect(get("#welcome h1")).to_have_accessible_name("Rondclave")
+    expect(get("main .room-link, main .back")).to_have_count(0)
     assert page.url == e2e.origin + "/ui"
     assert not errors, errors
 

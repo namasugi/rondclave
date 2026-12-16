@@ -30,7 +30,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import e2e  # noqa: E402
 from ui.auth_access import authenticate, create_room, device, fits, post, signed_in, tap  # noqa: E402
-from ui.passkey_fixture import chromium, setup_owner  # noqa: E402
+from ui.passkey_fixture import chromium, setup_owner, sidebar_tap  # noqa: E402
 
 ADDRESS = "shared@example.invalid"
 
@@ -224,7 +224,7 @@ def inbox(owner):
     signed_in(owner, "owner")
     expect(owner.locator("#pending-count")).to_have_text("1")
     assert ADDRESS not in owner.locator("body").text_content()
-    inbox = tap(owner, "#bell", "admin_access")
+    inbox = tap(owner, "#bell", "admin_access", sidebar=True)
     expect(owner.locator("#pending-invites article")).to_have_count(1)
     fits(owner)
     assert len(inbox["invites"]) == 1
@@ -322,7 +322,7 @@ def cancel_approval(owner):
     review.set_default_timeout(9000)
     review.goto(e2e.origin + "/ui")
     signed_in(review, "owner")
-    tap(review, "#bell", "admin_access")
+    tap(review, "#bell", "admin_access", sidebar=True)
     expect(review.locator(".sso-email")).to_have_text(ADDRESS)
     decisions = []
 
@@ -353,7 +353,8 @@ def withdraw(owner, guest, issuer):
     owner.bring_to_front()
     owner.reload()
     signed_in(owner, "owner")
-    tap(owner, '[data-open="agents"]', "admin_access")
+    sidebar_tap(owner, "#sidebar-manage")
+    tap(owner, "#manage-people", "admin_access")
     tap(owner, ".cancel-invite", "admin_cancel_invite")
     guest.fill("#join-name", "取り消し後")
     with guest.expect_response("**/auth/begin") as attempted:
@@ -382,7 +383,7 @@ def approve(owner, guest, issuer, info, lobby, private):
     assert not post(guest, "chat_read", room_id=lobby)["messages"]
     post(guest, "chat_read", room_id=private, status=404)
 
-    guest.tap('[data-open="settings"]')
+    sidebar_tap(guest, '[data-open="settings"]')
     tap(guest, "#logout", "logout")
     expect(guest.locator("#passkey-login")).to_be_visible()
     expect(guest.locator("#entry-method")).to_be_hidden()

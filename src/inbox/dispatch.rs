@@ -28,6 +28,9 @@ impl Call<'_> {
     /// Private ABI for one alarm, never routed by public operation names.
     pub fn inbox_dispatch(&self, op: &str, a: &V) -> Result<Reply> {
         let host = self.db.inbox_host().ok_or(FORBIDDEN)?;
+        if op == "purge" {
+            return self.purge_pending();
+        }
         let state = self.state()?;
         if !host.dispatch_available || state["paused"] == true {
             return Ok(Reply::ok(V::Null));

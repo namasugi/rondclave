@@ -1000,3 +1000,6 @@ fn live_recipient_policy_survives_rehydration_but_not_expiry_or_logout() {
         Signal::Refresh
     );
 }
+
+#[path = "access/room_lifecycle.rs"]
+mod room_lifecycle;

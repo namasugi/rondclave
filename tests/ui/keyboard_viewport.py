@@ -10,6 +10,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, run  # noqa: E402
+from ui.passkey_fixture import sidebar_tap  # noqa: E402
 
 
 def exercise(page, session):
@@ -17,14 +18,17 @@ def exercise(page, session):
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     room = e2e.post("chat_create_room", {"name": "入力確認", "client_room_id": "typing"})["id"]
-    for n in range(15):
+    # Same-author bubbles use less height. Seed genuine off-screen history
+    # so 100px is safely above the bottom even before the keyboard opens.
+    posts = 28
+    for n in range(posts):
         e2e.post("chat_send", {"room_id": room, "body": f"投稿 {n}", "client_msg_id": f"post-{n}"})
     page.context.add_cookies([session])
     page.set_viewport_size({"width": 390, "height": 797})
     page.clock.install()
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
-    page.locator(".room-link").tap()
-    expect(page.locator("#messages article")).to_have_count(15)
+    sidebar_tap(page, ".room-link")
+    expect(page.locator("#messages article")).to_have_count(posts)
     field, feed, hide = map(page.locator, ("#body", "#feed", "#hide-keys"))
     page.clock.pause_at(page.evaluate("Date.now() / 1000 + 1"))
 
@@ -79,7 +83,7 @@ def exercise(page, session):
     field.dispatch_event("compositionend")
     expect(field).to_be_focused()
     expect(field).to_have_value("変換中")
-    expect(page.locator("#messages article")).to_have_count(15)
+    expect(page.locator("#messages article")).to_have_count(posts)
     report(797)
     check(0, 797, 160)
     expect(hide).to_be_hidden()
@@ -96,6 +100,7 @@ def exercise(page, session):
         f.scrollTop = 100;
         await paint();
     }""")
+    assert feed.evaluate("f => Math.abs(f.scrollTop - 100) <= 1 && f.scrollHeight - f.clientHeight - f.scrollTop >= 32")
     page.clock.pause_at(page.evaluate("Date.now() / 1000 + 1"))
     field.tap()
     report(417)

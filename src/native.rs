@@ -42,6 +42,20 @@ pub fn open(path: &Path) -> Result<Connection> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage_error)?;
+    // CREATE VIEW IF NOT EXISTS alone leaves the pre-archive access policy
+    // in place on an existing installation. Upgrade it once, atomically.
+    if tx
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name='room_lifecycle' AND type='table'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(storage_error)?
+        == 0
+    {
+        tx.execute_batch("DROP VIEW IF EXISTS room_access")
+            .map_err(storage_error)?;
+    }
     tx.execute_batch(SCHEMA).map_err(storage_error)?;
     tx.commit().map_err(storage_error)?;
     Ok(conn)
@@ -94,9 +108,20 @@ impl Hub {
     pub fn at(&mut self, auth: Auth, op: &str, args: &V, now: i64) -> Result<Reply> {
         let entropy = random()?;
         let behavior = match op {
-            "chat_whoami" | "chat_read" | "chat_read_updates" | "chat_wait" | "chat_list_rooms"
-            | "chat_avatar" | "chat_attachment" | "chat_participants" | "chat_reactions"
-            | "admin_agents" | "admin_search" | "admin_export" => TransactionBehavior::Deferred,
+            "chat_whoami"
+            | "chat_read"
+            | "chat_read_updates"
+            | "chat_wait"
+            | "chat_list_rooms"
+            | "chat_avatar"
+            | "chat_attachment"
+            | "chat_participants"
+            | "chat_reactions"
+            | "admin_agents"
+            | "admin_search"
+            | "admin_export"
+            | "admin_archived_rooms"
+            | "admin_read_archived_room" => TransactionBehavior::Deferred,
             _ => TransactionBehavior::Immediate,
         };
         let tx = self

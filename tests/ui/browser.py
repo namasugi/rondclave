@@ -15,7 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import e2e  # noqa: E402
-from ui.passkey_fixture import owner_page, setup_owner  # noqa: E402
+from ui.passkey_fixture import close_sidebar, manage_people, open_sidebar, owner_page, setup_owner, sidebar_tap  # noqa: E402
 
 
 def exercise(page, setup_token):
@@ -23,7 +23,16 @@ def exercise(page, setup_token):
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.set_default_timeout(7000)
     get = page.locator
-    click = page.click
+    drawer = get("#room-drawer")
+
+    def click(selector):
+        if selector in ("#control", "#refresh", "#add-room", "#home", ".room-link", "#sidebar-search-toggle") or selector.startswith("[data-open="):
+            was_open = drawer.is_visible()
+            sidebar_tap(page, selector, method="click")
+            if selector == "#refresh" and not was_open:
+                close_sidebar(page)
+        else:
+            page.click(selector)
 
     def login():
         click("#passkey-login")
@@ -61,12 +70,18 @@ def exercise(page, setup_token):
         return gate
 
     def viewports():
+        was_open = drawer.is_visible()
         for width in (320, 360, 375, 390, 430, 1240):
             page.set_viewport_size({"width": width, "height": 780})
+            open_sidebar(page, method="click")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            assert get("#control").evaluate("x => x.getBoundingClientRect().right <= innerWidth")
+            assert get("#control").evaluate("""x =>
+                x.getBoundingClientRect().right <= x.closest('#sidebar').getBoundingClientRect().right""")
             assert get("#status").evaluate("x => x.clientHeight < 30")
         page.set_viewport_size({"width": 390, "height": 780})
+        open_sidebar(page, method="click")
+        if not was_open:
+            close_sidebar(page)
 
     session = setup_owner(page, e2e.origin, setup_token)
     expect(get("#rooms")).not_to_be_empty()
@@ -112,7 +127,8 @@ def exercise(page, setup_token):
     click("#send")
     expect(get("#send-error")).to_be_visible()
     expect(get("#body")).not_to_be_editable()
-    click("#room .back")
+    click("#home")
+    expect(get("#welcome")).to_be_visible()
     expect(get(".room-link")).to_have_count(1)
     click(".room-link")
     expect(get("#send")).to_have_text("再試行")
@@ -128,7 +144,8 @@ def exercise(page, setup_token):
 
     # The send committed, only the subsequent display refresh failed.
     page.route("**/api/chat_read", offline, times=1)
-    click("#msg-1 .reply")
+    click("#msg-1 .more")
+    click("#msg-1 .reply-action")
     page.fill("#body", "返信")
     click("#send")
     expect(get("#alert")).to_contain_text("送信済み")
@@ -144,6 +161,7 @@ def exercise(page, setup_token):
     held.evaluate("gate => gate.release()")
     expect(get("#refresh")).to_be_enabled()
     expect(get("#status")).to_have_text("投稿可")
+    close_sidebar(page)
 
     def storage(route):
         state = e2e.routed_post(route)
@@ -158,8 +176,7 @@ def exercise(page, setup_token):
     viewports()
     click("#refresh")
     expect(get("#send")).to_be_enabled()
-    click("#room .back")
-    click('[data-open="agents"]')
+    manage_people(page, method="click")
     page.fill("#agent-id", "ui-demo")
     page.fill("#agent-name", "<em>テスト</em>")
     click("#add-agent .primary")
@@ -176,7 +193,8 @@ def exercise(page, setup_token):
     room = agent_call("chat_list_rooms")[0]
     epoch = agent_call("chat_whoami")["epoch"]
     sample = '本文\n<img src="placeholder" alt="文字列">'
-    click("#agents .back")
+    click("#home")
+    expect(get("#welcome")).to_be_visible()
     for i in range(300):
         if i == 1:
             click("#refresh")
@@ -207,19 +225,17 @@ def exercise(page, setup_token):
     expect(get(".count")).to_have_count(0)
 
     # Refresh during a pending search jump must retain that exact target.
-    click("#room .back")
-    click('[data-open="search"]')
-    page.fill("#query", "本文")
-    click("#find .primary")
-    expect(get(".hit")).to_have_count(1)
-    held = hold_reply("chat_read", ".hit")
+    click("#sidebar-search-toggle")
+    page.fill("#filter", "本文")
+    get("#filter").press("Enter")
+    expect(get(".sidebar-hit")).to_have_count(1)
+    held = hold_reply("chat_read", ".sidebar-hit")
     click("#refresh")
     expect(get("#refresh")).to_be_enabled()
     held.evaluate("gate => gate.release()")
     expect(get("#msg-3.focused")).to_be_attached()
     click("#latest")
     expect(get("#msg-302")).to_be_attached()
-    click("#room .back")
     click('[data-open="settings"]')
     with page.expect_download() as event:
         click("#export")
@@ -236,12 +252,11 @@ def exercise(page, setup_token):
     page.context.clear_cookies()
     click("#refresh")
     expect(get("#gate")).to_be_visible()
-    expect(get("#messages, #results, #roster").filter(has_text="本文")).to_have_count(0)
+    expect(get("#messages, #sidebar-results, #roster").filter(has_text="本文")).to_have_count(0)
     assert not get("#body").input_value()
     login()
     click(".room-link")
     expect(get("#body")).to_have_value("")
-    click("#room .back")
     click('[data-open="settings"]')
     click("#logout")
     expect(get("#gate")).to_be_visible()

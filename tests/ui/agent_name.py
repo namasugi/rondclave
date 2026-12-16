@@ -6,6 +6,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, run  # noqa: E402
+from ui.passkey_fixture import manage_people, sidebar_tap  # noqa: E402
 
 
 def exercise(page, session):
@@ -30,7 +31,7 @@ def exercise(page, session):
     page.context.add_cookies([session])
     page.set_viewport_size({"width": 320, "height": 620})
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
-    page.tap('[data-open="agents"]')
+    manage_people(page)
     line = get('#roster [data-agent-id="pilot"]')
     edit = line.get_by_role("button", name="@pilot の名前を編集")
     save = line.get_by_role("button", name="保存")
@@ -80,14 +81,14 @@ def exercise(page, session):
         assert post("admin_inbox", {"id": "pilot"}) == settings
         lease = {k: claim[k] for k in ("batch_id", "claim_id")}
         assert post("inbox_page", lease, token)["messages"][0]["seq"] == second
-    page.tap("#agents .back")
-    get(".room-link").tap()
+    sidebar_tap(page, ".room-link")
     original = get(f"#msg-{first}")
     reply = get(f"#msg-{second}")
     expect(original.locator(".meta strong")).to_have_text(name)
     expect(reply.locator(".quote")).to_contain_text(name)
     expect(reply.locator(".reaction")).to_have_attribute("title", name + " (@pilot)")
-    original.locator(".reply").tap()
+    original.locator(".more").tap()
+    original.locator(".reply-action").tap()
     get("#body").fill("残しておきたい下書き")
     post("chat_set_name", {"display_name": "新しい名前", "expected_display_name": name, "epoch": 0}, token)
     expect(original.locator(".meta strong")).to_have_text("新しい名前")
@@ -100,7 +101,7 @@ def exercise(page, session):
     expect(get("#room-participants")).to_contain_text("新しい名前")
     page.tap("#close-info")
     page.set_viewport_size({"width": 1320, "height": 820})
-    page.tap('[data-open="agents"]')
+    manage_people(page)
     edit.tap()
     field.fill("再編集")
     field.press("Enter")

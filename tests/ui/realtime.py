@@ -10,7 +10,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import e2e  # noqa: E402
 from ui.auth_access import authenticate, device, post, signed_in  # noqa: E402
-from ui.passkey_fixture import chromium, setup_owner  # noqa: E402
+from ui.passkey_fixture import chromium, setup_owner, sidebar_tap  # noqa: E402
 
 
 # Observe the real browser transport, not just the filtered API responses.
@@ -57,7 +57,7 @@ def join(owner, guest):
     member = post(owner, "admin_approve", id=invitation["id"], confirmation=number.text_content())
     authenticate(guest, "#pending-login", "login")
     signed_in(guest, "member")
-    guest.wait_for_function("probe.opened > 0")
+    guest.wait_for_function("() => probe.opened > 0")
     return member["id"]
 
 
@@ -80,11 +80,11 @@ def run(cloud):
             page.add_init_script(PROBE)
         guest.clock.install()
         session = setup_owner(owner, e2e.origin, token)
-        owner.wait_for_function("probe.opened > 0")
+        owner.wait_for_function("() => probe.opened > 0")
         rejected_handshakes(cloud, session)
         lobby = post(owner, "chat_create_room", name="談話室", visibility="open", client_room_id="open")["id"]
         member = join(owner, guest)
-        guest.locator(".room-link").tap()
+        sidebar_tap(guest, ".room-link")
         expect(guest.locator("#read-only")).to_be_visible()
 
         def send(room, text):
@@ -105,12 +105,12 @@ def run(cloud):
         first = send(lobby, "公開範囲内")
         received(guest, start + 1)
         expect(guest.locator("#messages")).to_contain_text("公開範囲内")
-        guest.tap("#room .back")
+        sidebar_tap(guest, "#home")
         assert send(lobby, "公開範囲内")["seq"] == first["seq"]
         post(guest, "chat_send", room_id=lobby, body="拒否", client_msg_id="denied", status=403)
         grant("read")
         received(guest, start + 2)
-        guest.locator('.room-link[data-visibility="private"]').tap()
+        sidebar_tap(guest, '.room-link[data-visibility="private"]')
         expect(guest.locator("#messages")).to_contain_text("まだ投稿がありません")
         post(owner, "chat_react", seq=earlier["seq"], emoji="👍", active=True)
         allowed = send(private, "招待後")
@@ -135,7 +135,7 @@ def run(cloud):
         send(private, "退出後")
         send(lobby, "新着")
         received(guest, start + 1)
-        guest.locator(".room-link").tap()
+        sidebar_tap(guest, ".room-link")
         expect(guest.locator("#messages")).to_contain_text("新着")
 
         # The existing agent API publishes through the same commit path.

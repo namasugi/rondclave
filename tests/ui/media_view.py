@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, layout, paste, run  # noqa: E402
+from ui.passkey_fixture import sidebar_tap  # noqa: E402
 
 
 def gestures(page):
@@ -117,7 +118,7 @@ def exercise(page, session):
     assert not legacy["attachments"][0].get("thumbnail")
     page.context.add_cookies([session])
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
-    page.tap(".room-link")
+    sidebar_tap(page, ".room-link")
     layout(page, 320, 568)
     originals = [(e2e.ROOT / "web" / name).read_bytes() for name in ("icon-512.png", "icon-maskable.png")]
     with page.expect_file_chooser() as picker:
@@ -146,7 +147,7 @@ def exercise(page, session):
     # After a reload the list must obtain actual small images, not CSS-scaled originals.
     page.reload(wait_until="networkidle")
     reads.clear()
-    page.tap(".room-link")
+    sidebar_tap(page, ".room-link")
     tiles = get(f"#msg-{sent['seq']} .attachment")
     expect(tiles).to_have_count(2)
     for i in range(2):

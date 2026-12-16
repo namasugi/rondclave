@@ -6,6 +6,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, run  # noqa: E402
+from ui.passkey_fixture import close_sidebar, sidebar_tap  # noqa: E402
 
 
 def exercise(page, session):
@@ -61,7 +62,7 @@ def exercise(page, session):
             }""", [x, y, dx, dy, cancel])
 
     def opened():
-        bell.tap()
+        sidebar_tap(page, bell)
         expect(page.get_by_role("dialog", name="お知らせ")).to_be_visible()
         settled(card)
         expect(get("#close-inbox")).to_be_focused()
@@ -81,19 +82,20 @@ def exercise(page, session):
             for (let i=0; i<60 && history.state?.rclvInbox; i++) await new Promise(requestAnimationFrame);
             return !history.state?.rclvInbox;
         }""")
+        close_sidebar(page)
 
     # Hiding the inline create panel must not discard its unfinished draft.
-    get("#add-room").tap()
+    sidebar_tap(page, "#add-room")
     settled(get("#create"))
     get("#room-name").fill("あとで作る")
     drag("#create-grip", 142)
     expect(get("#create")).to_be_hidden()
-    get("#add-room").tap()
+    sidebar_tap(page, "#add-room")
     expect(get("#room-name")).to_have_value("あとで作る")
     get("#cancel-room").tap()
     expect(get("#create")).to_be_hidden()
 
-    get(".room-link").tap()
+    sidebar_tap(page, ".room-link")
     expect(get("#messages article")).to_have_count(16)
     field.fill("未送信")
     field.blur()

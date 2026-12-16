@@ -15,7 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import e2e  # noqa: E402
-from ui.passkey_fixture import chromium, owner_page, setup_owner  # noqa: E402
+from ui.passkey_fixture import chromium, close_sidebar, owner_page, setup_owner, sidebar_tap  # noqa: E402
 
 
 def layout(page, width, height):
@@ -29,9 +29,10 @@ def layout(page, width, height):
         }
         const send = rect('send')
         const hit = document.elementFromPoint(send.left + send.width / 2, send.top + send.height / 2)
-        return ['control','body','send'].every(fits) && document.getElementById('send').contains(hit) &&
+        const header = matchMedia('(max-width: 760px)').matches ? 'open-drawer' : 'control'
+        return [header,'body','send'].every(fits) && document.getElementById('send').contains(hit) &&
             document.documentElement.scrollWidth <= innerWidth &&
-            rect('feed').height > 0 && rect('control').bottom < rect('body').top
+            rect('feed').height > 0 && rect(header).bottom < rect('body').top
     }""")
 
 
@@ -70,7 +71,7 @@ def exercise(page, session):
     original = get("#msg-" + str(seq))
 
     def open_room(name="作業室"):
-        get(".room-link").filter(has_text=name).tap()
+        sidebar_tap(page, get(".room-link").filter(has_text=name))
         expect(field).to_be_visible()
         expect(get("#title")).to_have_text(name)
 
@@ -97,7 +98,8 @@ def exercise(page, session):
     assert paste(field)
 
     # Choose a real participant, not the @-part of an email address.
-    original.locator(".reply").tap()
+    original.locator(".more").tap()
+    original.locator(".reply-action").tap()
     field.fill("確認 @qa-e")
     get('#mention-options .mention-option[data-id="qa-echo"]').tap()
     expect(field).to_be_focused()
@@ -130,7 +132,8 @@ def exercise(page, session):
 
     def peer_react(active):
         e2e.post("chat_react", {"seq": seq, "emoji": "👍", "active": active, "epoch": epoch}, agent=token)
-        get("#refresh").tap()
+        sidebar_tap(page, "#refresh")
+        close_sidebar(page)
 
     peer_react(True)
     expect(chip).to_contain_text("2")
@@ -155,10 +158,8 @@ def exercise(page, session):
     picker.value.set_files(notes)
     files = get("#draft-files .file")
     expect(files).to_have_count(1)
-    get("#room .back").tap()
     open_room("別室")
     expect(files).to_have_count(0)
-    get("#room .back").tap()
     open_room()
     expect(files).to_have_count(1)
     files.locator(".remove-file").tap()
@@ -173,7 +174,8 @@ def exercise(page, session):
     get("#pick").set_input_files(notes)
     expect(files).to_have_count(2)
     # The send control and the first suggestion fit even with the tray open.
-    original.locator(".reply").tap()
+    original.locator(".more").tap()
+    original.locator(".reply-action").tap()
     field.fill("一行目\n二行目\n三行目\n@qa")
     expect(get("#mention-options")).to_be_visible()
     layout(page, 320, 350)
@@ -232,7 +234,7 @@ def exercise(page, session):
     expect(field).to_have_value("下書き")
     assert get("#feed").evaluate("el => el.scrollTop < 200")
     page.context.clear_cookies()
-    get("#refresh").tap()
+    sidebar_tap(page, "#refresh")
     expect(get("#gate")).to_be_visible()
     expect(files).to_have_count(0)
     expect(field).to_have_value("")

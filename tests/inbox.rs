@@ -839,3 +839,6 @@ fn narrowing_routes_preserves_unrouted_work_without_spending_a_slot_or_blocking_
         "claimed"
     );
 }
+
+#[path = "inbox/room_lifecycle.rs"]
+mod room_lifecycle;

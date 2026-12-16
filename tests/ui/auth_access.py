@@ -17,7 +17,9 @@ from playwright.sync_api import expect, sync_playwright
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import e2e  # noqa: E402
-from ui.passkey_fixture import add_authenticator, chromium  # noqa: E402
+from ui.passkey_fixture import (  # noqa: E402
+    add_authenticator, chromium, close_sidebar, manage_people, open_sidebar, sidebar_tap,
+)
 
 
 def device(browser, errors):
@@ -58,7 +60,9 @@ def post(page, operation, *, status=200, **data):
     return result.json()
 
 
-def tap(page, selector, operation, status=200):
+def tap(page, selector, operation, status=200, *, sidebar=False):
+    if sidebar:
+        open_sidebar(page)
     with page.expect_response(e2e.origin + "/api/" + operation) as event:
         page.locator(selector).tap()
     assert event.value.status == status, (operation, event.value.status)
@@ -113,7 +117,7 @@ def enroll_owner(owner, token):
     keys = post(owner, "my_passkeys")
     assert len(keys) == 1
     post(owner, "remove_passkey", status=409, id=keys[0]["id"])
-    owner.tap('[data-open="settings"]')
+    sidebar_tap(owner, '[data-open="settings"]')
     tap(owner, "#logout", "logout")
     post(owner, "chat_whoami", status=401)
     post(owner, "begin", mode="setup", token=token, status=401)
@@ -127,7 +131,7 @@ def rotate_passkey(owner, errors):
     alternate = tab(owner.context, errors)
     alternate.goto(e2e.origin + "/ui")
     signed_in(alternate, "owner")
-    alternate.tap('[data-open="settings"]')
+    sidebar_tap(alternate, '[data-open="settings"]')
     expect(alternate.locator(".key-row")).to_have_count(1)
     authenticate(alternate, "#passkey-add", "add")
     expect(alternate.locator(".key-row")).to_have_count(2)
@@ -148,14 +152,14 @@ def rotate_passkey(owner, errors):
 
 
 def create_room(owner, name, visibility):
-    owner.tap("#add-room")
+    sidebar_tap(owner, "#add-room")
     owner.fill("#room-name", name)
     expect(owner.locator("#room-visibility")).to_have_value("private")
     owner.select_option("#room-visibility", visibility)
     room = tap(owner, "#submit-room", "chat_create_room")
     assert room["visibility"] == visibility and room["can_write"]
     expect(owner.locator("#body")).to_be_visible()
-    owner.tap("#room .back")
+    sidebar_tap(owner, "#home")
     return room["id"]
 
 
@@ -166,9 +170,10 @@ def invite(owner, guest, declined, lobby):
     owner.reload()
     signed_in(owner, "owner")
     badge = owner.locator("#pending-count")
+    open_sidebar(owner)
     expect(owner.locator("#bell")).to_be_visible()
     expect(badge).to_be_hidden()
-    owner.tap('[data-open="agents"]')
+    manage_people(owner)
     expect(owner.locator("#invite-permission")).to_have_value("read")
     canceled = tap(owner, "#invite-create", "admin_invite")
     tap(owner, ".cancel-invite", "admin_cancel_invite")
@@ -188,7 +193,7 @@ def invite(owner, guest, declined, lobby):
     owner.tap("#dismiss-invite")
     expect(owner.locator(".cancel-invite")).to_have_count(2)
     expect(badge).to_be_hidden()
-    owner.tap("#agents .back")
+    sidebar_tap(owner, "#home")
     expect(owner.locator("#agents")).to_be_hidden()
     details = []
     owner.on("request", lambda r: details.append(r.post_data_json) if r.url.endswith("/api/admin_access") else None)
@@ -210,9 +215,10 @@ def invite(owner, guest, declined, lobby):
         owner.clock.fast_forward(31_000)
     expect(badge).to_have_text("1")
     assert not details
+    open_sidebar(owner)
     expect(owner.locator("#bell")).to_have_accessible_name("お知らせ・参加申請1件")
     expect(owner.locator(".approval-number")).to_have_count(0)
-    inbox = tap(owner, "#bell", "admin_access")
+    inbox = tap(owner, "#bell", "admin_access", sidebar=True)
     assert details[-1] == {"pending_only": True}
     assert list(inbox) == ["invites"] and len(inbox["invites"]) == 1
     assert inbox["invites"][0]["id"] == issued["id"] and "confirmation" not in inbox["invites"][0]
@@ -230,8 +236,14 @@ def invite(owner, guest, declined, lobby):
     owner.set_viewport_size({"width": 320, "height": 570})
     owner.emulate_media(color_scheme="dark")
     fits(owner)
-    assert owner.locator("#home").evaluate(
-        "el => el.querySelector('img').getBoundingClientRect().right <= document.querySelector('#bell').getBoundingClientRect().left")
+    assert owner.locator("#sidebar").evaluate("""panel => {
+        const bounds = panel.getBoundingClientRect();
+        return ['#home', '#bell', '#control'].every(id => {
+            const r = panel.querySelector(id).getBoundingClientRect();
+            return r.width >= 44 && r.height >= 44 && r.left >= bounds.left &&
+                r.right <= bounds.right + 1;
+        });
+    }""")
     rejected = owner.locator("#pending-invites article").filter(has_text="別の申請")
     with owner.expect_response("**/api/admin_cancel_invite") as result:
         rejected.locator(".reject-member").tap()
@@ -243,7 +255,8 @@ def invite(owner, guest, declined, lobby):
     owner.reload()
     signed_in(owner, "owner")
     expect(badge).to_have_text("1")
-    tap(owner, '[data-open="agents"]', "admin_access")
+    sidebar_tap(owner, "#sidebar-manage")
+    tap(owner, "#manage-people", "admin_access")
     expect(owner.locator("#review-invites")).to_be_visible()
     expect(owner.locator("#agents .approve-member, #agents .reject-member, #agents .cancel-invite")).to_have_count(0)
     tap(owner, "#review-invites", "admin_access")
@@ -270,8 +283,8 @@ def invite(owner, guest, declined, lobby):
     expect(badge).to_be_hidden()
     owner.tap("#close-inbox")
     expect(owner.locator("#notifications")).to_be_hidden()
-    expect(owner.locator("#bell")).to_have_accessible_name("お知らせ")
-    expect(owner.locator("#bell")).to_be_focused()
+    expect(owner.locator("#bell")).to_have_attribute("aria-label", "お知らせ")
+    expect(owner.locator("#open-drawer")).to_be_focused()
     expect(owner.locator(".member-permission")).to_be_visible()
     expect(owner.locator("#review-invites")).to_be_hidden()
     authenticate(guest, "#pending-login", "login")
@@ -293,7 +306,8 @@ def grant(owner, room, person, permission):
 
 def history(owner, guest, lobby, private, old):
     # Even metadata and references must use the same visibility window.
-    for selector in ("#control", "#manage-room", "#bell", "#pending-count", "#notifications", '[data-open="agents"]'):
+    open_sidebar(guest)
+    for selector in ("#control", "#manage-room", "#bell", "#pending-count", "#notifications", "#manage-people"):
         expect(guest.locator(selector)).to_be_hidden()
     assert "pending_count" not in post(guest, "chat_whoami")
     post(guest, "admin_access", pending_only=True, status=403)
@@ -323,7 +337,7 @@ def history(owner, guest, lobby, private, old):
     post(guest, "chat_react", seq=quote["seq"], emoji="👍", active=True, status=403)
     post(guest, "chat_send", room_id=lobby, body="閲覧のみ", client_msg_id="denied", status=403)
     expect(guest.locator(".room-link")).to_have_count(1)
-    guest.tap(".room-link")
+    sidebar_tap(guest, ".room-link")
     expect(guest.locator("#messages article")).to_have_count(1)
     expect(guest.locator("#messages")).to_contain_text(quote["body"])
     expect(guest.locator("#messages .quote")).to_have_count(0)
@@ -334,13 +348,14 @@ def history(owner, guest, lobby, private, old):
 
 def member_rooms(owner, guest, member, lobby, token):
     # A read-only default applies to others' open rooms, not new rooms of one's own.
-    guest.tap("#room .back")
+    sidebar_tap(guest, "#home")
     owner.select_option(".member-permission", "read")
     tap(owner, ".save-member", "admin_member")
-    tap(guest, "#refresh", "chat_list_rooms")
+    tap(guest, "#refresh", "chat_list_rooms", sidebar=True)
+    close_sidebar(guest)
     assert post(guest, "chat_whoami")["permission"] == "read"
     for visibility, title in (("open", "共同作業"), ("private", "個人メモ")):
-        guest.tap("#add-room")
+        sidebar_tap(guest, "#add-room")
         expect(guest.locator("#room-visibility")).to_have_value("private")
         guest.fill("#room-name", title)
         if visibility == "open":
@@ -358,7 +373,7 @@ def member_rooms(owner, guest, member, lobby, token):
         ai_rooms = e2e.post("chat_list_rooms", agent=token)
         assert (room in [r["id"] for r in ai_rooms]) == (visibility == "open")
         post(guest, "admin_grant", room_id=room, id="qa-ai", permission="write", status=403)
-        guest.tap("#room .back")
+        sidebar_tap(guest, "#home")
     post(guest, "chat_send", room_id=lobby, body="既定の権限", client_msg_id="still-read-only", status=403)
     assert not next(r for r in post(guest, "chat_list_rooms") if r["id"] == lobby)["can_write"]
     post(owner, "admin_grant", room_id=room, id=member, permission="read")
@@ -367,15 +382,18 @@ def member_rooms(owner, guest, member, lobby, token):
 
 def exercise(owner, guest, lobby, private, member, token):
     # A membership change and a room-specific exception are independent.
+    open_sidebar(guest)
     owner.select_option(".member-permission", "write")
     tap(owner, ".save-member", "admin_member")
-    guest.tap("#refresh")
+    # The role update creates a fresh visibility generation. Close over old
+    # window state before reopening the same room with the new permissions.
+    expect(guest.locator("#room-drawer")).to_be_hidden()
     expect(guest.locator("#body")).to_be_visible()
     guest.fill("#body", "参加後の書き込み")
     sent = tap(guest, "#send", "chat_send")
     assert sent["author"]["id"] == member
     expect(guest.locator("#msg-" + str(sent["seq"]))).to_be_visible()
-    guest.tap("#room .back")
+    sidebar_tap(guest, "#home")
     grant(owner, private, member, "read")
     assert not post(guest, "chat_read", room_id=private)["messages"]
     assert [r["id"] for r in e2e.post("chat_list_rooms", agent=token)] == [lobby]
@@ -384,14 +402,14 @@ def exercise(owner, guest, lobby, private, member, token):
                    attachments=[e2e.thumbnail_upload(8192, 4096)])
     image = allowed["attachments"][0]["id"]
     assert post(guest, "chat_attachment", id=image, variant="thumbnail")["previewable"]
-    guest.tap("#refresh")
-    guest.locator('.room-link[data-visibility="private"]').tap()
+    sidebar_tap(guest, "#refresh")
+    sidebar_tap(guest, '.room-link[data-visibility="private"]')
     expect(guest.locator("#messages article")).to_have_count(1)
     expect(guest.locator("#read-only")).to_be_visible()
     grant(owner, private, "qa-ai", "read")
     assert not e2e.post("chat_read", {"room_id": private}, agent=token)["messages"]
     grant(owner, private, member, "write")
-    guest.tap("#refresh")
+    expect(guest.locator("#body")).to_be_visible()
     guest.fill("#body", "参加者とAIの記録")
     sent = tap(guest, "#send", "chat_send")
     assert [m["seq"] for m in e2e.post("chat_read", {"room_id": private}, agent=token)["messages"]] == [sent["seq"]]
@@ -402,7 +420,7 @@ def exercise(owner, guest, lobby, private, member, token):
     assert e2e.post("chat_send", reply, agent=token)["author"]["id"] == "qa-ai"
     guest.fill("#body", "非公開の下書き")
     grant(owner, private, member, "none")
-    guest.tap("#refresh")
+    expect(guest.locator("#welcome")).to_be_visible()
     expect(guest.locator(".room-link")).to_have_count(1)
     expect(guest.locator("#messages article")).to_have_count(0)
     expect(guest.locator("#body")).to_have_value("")
@@ -414,8 +432,8 @@ def exercise(owner, guest, lobby, private, member, token):
     # Revocation and re-entry can both happen between UI refreshes. The room
     # ID stays the same, but neither old messages nor drafts may reappear.
     post(owner, "chat_send", room_id=private, body="再参加後", client_msg_id="second")
-    guest.tap("#refresh")
-    guest.locator('.room-link[data-visibility="private"]').tap()
+    sidebar_tap(guest, "#refresh")
+    sidebar_tap(guest, '.room-link[data-visibility="private"]')
     expect(guest.locator("#messages")).to_contain_text("再参加後")
     # Ensure both changes actually fall between snapshots. A live hint in
     # the middle correctly exits the room and tests a different sequence.
@@ -429,8 +447,10 @@ def exercise(owner, guest, lobby, private, member, token):
     grant(owner, private, "qa-ai", "none")
     e2e.post("chat_read", {"room_id": private}, agent=token, want=404)
     member_rooms(owner, guest, member, lobby, token)
+    open_sidebar(guest)
     tap(owner, ".revoke-member", "admin_member")
-    guest.tap("#refresh")
+    if guest.locator("#refresh").is_visible():
+        guest.tap("#refresh")
     expect(guest.locator("#gate")).to_be_visible()
     post(guest, "chat_list_rooms", status=401)
     authenticate(guest, "#passkey-login", "login", status=401)
@@ -443,7 +463,8 @@ def recover(owner, replacement, recovery):
     authenticate(replacement, "#passkey-recover", "recover")
     assert save_recovery(replacement) != recovery
     post(owner, "chat_whoami", status=401)
-    owner.tap("#refresh")
+    if not owner.locator("#gate").is_visible():
+        sidebar_tap(owner, "#refresh")
     expect(owner.locator("#gate")).to_be_visible()
     post(owner, "begin", mode="recover", token=recovery, status=401)
     authenticate(owner, "#passkey-login", "login", status=401)

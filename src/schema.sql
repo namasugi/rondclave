@@ -96,6 +96,22 @@ CREATE TABLE IF NOT EXISTS member_read (
   room_id TEXT NOT NULL REFERENCES rooms(id), last_seq INTEGER NOT NULL,
   PRIMARY KEY(id,room_id)
 );
+CREATE TABLE IF NOT EXISTS room_lifecycle (
+  room_id TEXT PRIMARY KEY REFERENCES rooms(id),
+  version INTEGER NOT NULL CHECK(version>0),
+  deleted INTEGER NOT NULL CHECK(deleted IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS room_pins (
+  viewer TEXT NOT NULL REFERENCES membership(id),
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  PRIMARY KEY(viewer,room_id)
+);
+CREATE INDEX IF NOT EXISTS room_pins_room ON room_pins(room_id);
+CREATE INDEX IF NOT EXISTS member_read_room ON member_read(room_id);
+CREATE TABLE IF NOT EXISTS room_purge (
+  room_id TEXT PRIMARY KEY REFERENCES room_lifecycle(room_id),
+  after_seq INTEGER NOT NULL CHECK(after_seq>=0)
+);
 -- One policy for all read/write paths, including remote references and blobs.
 -- A grant can narrow open access or authorize a private room.
 CREATE VIEW IF NOT EXISTS room_access AS
@@ -106,8 +122,10 @@ CREATE VIEW IF NOT EXISTS room_access AS
   FROM rooms r JOIN membership h ON 1=1 JOIN identities i ON i.id=h.id AND i.disabled=0
   LEFT JOIN room_policy p ON p.room_id=r.id
   LEFT JOIN room_grants g ON g.room_id=r.id AND g.id=h.id
-  WHERE h.role='owner' OR g.permission IN ('read','write')
-      OR (g.permission IS NULL AND p.visibility='open');
+  WHERE r.archived=0
+    AND NOT EXISTS (SELECT 1 FROM room_lifecycle v WHERE v.room_id=r.id AND v.deleted=1)
+    AND (h.role='owner' OR g.permission IN ('read','write')
+      OR (g.permission IS NULL AND p.visibility='open'));
 CREATE TABLE IF NOT EXISTS invitations (
   id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE,
   permission TEXT NOT NULL CHECK(permission IN ('read','write')),

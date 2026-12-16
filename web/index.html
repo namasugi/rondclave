@@ -8,7 +8,6 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Rondclave">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="referrer" content="no-referrer">
   <script src="/access.js"></script>
   <script src="/theme.js"></script>
@@ -43,8 +42,8 @@
     <symbol id="lock-icon" viewBox="0 0 24 24"><path d="M6 10 6 7c0-6 11-7 11 0v3M4 10l16-.5V21l-16 .5zM12 14v3"/></symbol>
     <symbol id="passkey-icon" viewBox="0 0 24 24"><path d="M10 13a5 5 0 1 1 3 3l-5 5H3v-4l3-1v-2zM16 8h.1"/></symbol>
     <symbol id="visit-icon" viewBox="0 0 24 24"><path d="M5 19 19 5M7 5h12v12"/></symbol>
-    <symbol id="room-icon" viewBox="0 0 24 24"><path d="M19 3v18M5 3v18M2 6h20M2 18h20"/></symbol>
-    <symbol id="rooms-icon" viewBox="0 0 24 24"><path d="M4 15C.5 11 2 4 11 3.6c6.8-.4 10 2.7 10 7.1 0 5.3-5.5 7.6-11.7 6.8L4 21l.6-5.3ZM7.5 9l9-.4M8 13l5.2-.3"/></symbol>
+    <symbol id="sidebar-icon" viewBox="0 0 24 24"><path d="M3.5 5 20.4 4.5 20.8 19 3.2 19.5Z M9 5l-.3 14M5.8 8.5l1 .1m-1.1 3.8 1.1-.1"/></symbol>
+    <symbol id="fold-icon" viewBox="0 0 24 24"><path d="M3.4 5.5 20.2 5l.5 13.7-17.5.8zM15.4 5.3l.3 13.6m-4.7-10-3.6 3.2 3.8 3.1"/></symbol>
     <symbol id="mention-icon" viewBox="0 0 24 24"><path d="M15.7 8.5c-2-1.8-5.7-1.5-7.1 2-2.1 5.4 3 7.8 5.6 3.2.9-1.5 1.3-3.6 1.7-5.7l-1.1 5.4c-.7 4.2 5.8 3.2 6.4-2.3C21.7 5.7 17 2 11.4 2.8 5 3.7 1 10 3.5 16c1.7 4.4 7.2 6.8 12.8 4"/></symbol>
     <symbol id="photo-icon" viewBox="0 0 24 24"><path d="M3.2 5.1 20.7 4l.4 14.7L3.4 20zM4 16l4.7-5 3.8 3.1 3.5-3.8 4.4 4.2"/><circle cx="14.1" cy="8.4" r="1" fill="currentColor" stroke="none"/></symbol>
     <symbol id="link-icon" viewBox="0 0 24 24"><path d="M10 8l4-4c4.7-4.2 10.4 2.5 6 7l-3 3M7 10l-3 3c-4.8 5.2 2 11 6.5 6.2l3.2-3.4M8.3 15.6l7.3-7.4"/></symbol>
@@ -60,7 +59,6 @@
     <symbol id="down-icon" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
     <symbol id="close-icon" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
     <symbol id="person-icon" viewBox="0 0 24 24"><path d="M8 8C8 2 17 1 16 7Q16 12 11 11.5 8 11 8 8Z"/><path d="M4 21Q4 13 11 13C16 12 20 16 20 20L5 21"/></symbol>
-    <symbol id="back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
     <symbol id="bell-icon" viewBox="0 0 24 24"><path d="M11 4V2M3 18c5-5 0-13 8-14 9-1 6 8 10 13L3 18Zm7 2c1 3 4 2 5 0"/></symbol>
     <symbol id="refresh-icon" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></symbol>
     <symbol id="search-icon" viewBox="0 0 24 24"><path d="M10 3c4.3-.4 7.5 3 7 7.2-.4 4-3.8 7.3-8 6.8C4.7 16.5 2.5 13 3 9.1A7.5 7.5 0 0 1 10 3Zm5 12 6 5.6"/></symbol>
@@ -130,69 +128,72 @@
     </div>
   </section>
   <div id="app" hidden>
-    <header id="top">
-      <button class="brand" id="home" aria-label="Rondclave 部屋一覧"><img src="/logo.svg" width="38" height="38" alt=""><svg class="wordmark" aria-hidden="true"><use href="#wordmark"/></svg><span class="sr-only">Rondclave</span></button>
-      <div id="context">
-        <svg class="icon" aria-hidden="true"><use href="#room-icon"/></svg>
-        <div><h1 id="desktop-title">部屋一覧</h1><p id="desktop-description"></p></div>
-      </div>
-      <div class="tools">
-        <button id="peek" class="plain" hidden aria-label="部屋の情報" aria-controls="room-info" aria-expanded="false"><svg class="icon"><use href="#people"/></svg></button>
-        <button id="bell" class="plain" data-owner aria-haspopup="dialog" aria-controls="notifications" aria-label="お知らせ" title="お知らせ">
-          <svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg>
-          <span id="pending-count" hidden aria-hidden="true"></span>
-        </button>
-        <button id="refresh" class="plain" aria-label="更新" title="更新"><svg class="icon"><use href="#refresh-icon"/></svg></button>
-        <span id="status" role="status"></span>
-        <button id="control" data-owner disabled>AIを停止</button>
-      </div>
-    </header>
-    <div class="notices">
-      <div id="control-note" role="alert" hidden></div>
-      <div id="alert" role="status" hidden></div>
-    </div>
     <div id="split">
-      <nav id="navigation" aria-label="メニュー">
-        <button data-open="welcome"><svg class="icon"><use href="#rooms-icon"/></svg>部屋</button>
-        <button data-open="search"><svg class="icon"><use href="#search-icon"/></svg>検索<kbd aria-hidden="true">⌘ K</kbd></button>
-        <button data-open="agents" data-owner><svg class="icon"><use href="#people"/></svg>参加者</button>
-        <button data-open="settings"><svg class="icon"><use href="#options"/></svg><span id="settings-label">管理</span></button>
-      </nav>
-      <aside id="sidebar" aria-label="部屋">
-        <div class="row room-label">
-          <h1>部屋 <span id="room-count"></span></h1>
-          <button id="add-room" class="mini" aria-label="部屋を作成" aria-controls="create" aria-expanded="false"><svg class="icon"><use href="#plus"/></svg>作成</button>
-          <button id="close-drawer" class="plain" aria-label="部屋一覧を閉じる"><svg class="icon"><use href="#close-icon"/></svg></button>
+      <aside id="sidebar" aria-label="サイドバー">
+        <header class="sidebar-head" tabindex="-1">
+          <div class="sidebar-top">
+            <button class="brand" id="home" aria-label="Rondclave ホーム"><img src="/logo.svg" width="36" height="36" alt=""><svg class="wordmark" aria-hidden="true"><use href="#wordmark"/></svg></button>
+            <button id="bell" class="plain" data-owner aria-haspopup="dialog" aria-controls="notifications" aria-label="お知らせ" title="お知らせ">
+              <svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg>
+              <span id="pending-count" hidden aria-hidden="true"></span>
+            </button>
+            <button id="refresh" class="plain" aria-label="更新" title="更新"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg></button>
+            <button id="drawer-fold" class="plain" type="button" aria-label="サイドバーを閉じる" title="サイドバーを閉じる"><svg class="icon" aria-hidden="true"><use href="#fold-icon"/></svg></button>
+          </div>
+          <div class="sidebar-status">
+            <span id="status" role="status"></span>
+            <button id="control" data-owner disabled>AIを停止</button>
+          </div>
+        </header>
+        <div class="sidebar-body">
+          <div class="row room-label">
+            <h2>部屋 <span id="room-count"></span></h2>
+          </div>
+          <form id="create" class="card" hidden>
+            <div class="grip" id="create-grip"><h2>新しい部屋</h2></div>
+            <label>名前<input id="room-name" maxlength="80" required autocomplete="off"></label>
+            <label>トピック（任意）<textarea id="topic" maxlength="500" rows="2"></textarea></label>
+            <label>参加範囲<select id="room-visibility">
+              <option value="private">プライベート</option>
+              <option value="open">オープン</option>
+            </select></label>
+            <p id="room-hint">最初は作成者とオーナーのみ。招待はオーナーが行います。</p>
+            <p id="create-error" class="danger" role="alert" hidden>作成結果が未確認です。同じ内容で再試行できます。</p>
+            <div class="row"><button type="button" id="cancel-room">キャンセル</button><button id="submit-room" class="primary">作成</button></div>
+          </form>
+          <div id="rooms" aria-label="部屋一覧"></div>
+          <div id="sidebar-results" aria-label="検索結果" hidden></div>
         </div>
-        <form id="create" class="card" hidden>
-          <div class="grip" id="create-grip"><h2>新しい部屋</h2></div>
-          <label>名前<input id="room-name" maxlength="80" required autocomplete="off"></label>
-          <label>トピック（任意）<textarea id="topic" maxlength="500" rows="2"></textarea></label>
-          <label>参加範囲<select id="room-visibility">
-            <option value="private">プライベート</option>
-            <option value="open">オープン</option>
-          </select></label>
-          <p id="room-hint">最初は作成者とオーナーのみ。招待はオーナーが行います。</p>
-          <p id="create-error" class="danger" role="alert" hidden>作成結果が未確認です。同じ内容で再試行できます。</p>
-          <div class="row"><button type="button" id="cancel-room">キャンセル</button><button id="submit-room" class="primary">作成</button></div>
-        </form>
-        <div id="rooms" aria-label="部屋一覧"></div>
+        <footer class="sidebar-footer">
+          <div id="sidebar-search" inert>
+            <form id="filter-form" role="search">
+              <input id="filter" type="search" aria-label="部屋名・メッセージを検索" placeholder="部屋名・メッセージ" maxlength="100" autocomplete="off" spellcheck="false" enterkeyhint="search">
+            </form>
+          </div>
+          <div id="sidebar-tools" role="group" aria-label="部屋一覧の操作">
+            <button id="sidebar-search-toggle" class="plain" type="button" aria-label="検索" title="検索（⌘ / Ctrl + K）" aria-keyshortcuts="Meta+K Control+K" aria-controls="sidebar-search" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#search-icon"/></svg></button>
+            <button id="sidebar-manage" class="plain" type="button" data-open="settings" aria-label="管理" title="管理"><svg class="icon" aria-hidden="true"><use href="#options"/></svg></button>
+            <button id="add-room" class="plain" type="button" aria-label="部屋を作成" title="部屋を作成" aria-controls="create" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg></button>
+          </div>
+        </footer>
       </aside>
-      <button id="identity" aria-label="自分の設定"><span class="avatar mine"><svg class="icon"><use href="#person-icon"/></svg></span><span class="who"><strong id="identity-name"></strong><bdi id="identity-id"></bdi></span><svg class="icon"><use href="#options"/></svg></button>
+      <div id="notices" class="notices">
+        <div id="control-note" role="alert" hidden></div>
+        <div id="alert" role="status" hidden></div>
+      </div>
       <main>
+        <button id="open-drawer" class="plain" aria-label="サイドバーを開く" title="サイドバーを開く" aria-controls="room-drawer" aria-haspopup="dialog" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#sidebar-icon"/></svg></button>
         <section id="welcome" class="center">
-          <img class="mark" src="/logo.svg" width="88" height="88" alt="">
-          <h2>部屋を選択</h2>
-          <button id="first-room" class="primary"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg>部屋を作成</button>
+          <h1 class="welcome-brand" tabindex="-1">
+            <img class="mark" src="/logo.svg" width="104" height="104" alt="">
+            <svg class="wordmark" aria-hidden="true"><use href="#wordmark"/></svg>
+            <span class="sr-only">Rondclave</span>
+          </h1>
         </section>
         <section id="room" hidden>
           <div class="pane-header">
-            <button class="back plain" aria-label="部屋一覧へ"><svg class="icon"><use href="#back"/></svg></button>
             <div class="room-info">
-              <h1><button id="open-drawer" aria-controls="room-drawer" aria-haspopup="dialog">
-                <span id="title"></span><span class="sr-only">部屋一覧を開く</span>
-                <svg class="icon" aria-hidden="true"><use href="#down-icon"/></svg>
-              </button></h1>
+              <h1 id="title" tabindex="-1"></h1>
               <p id="description"></p>
             </div>
             <button class="plain" id="peek-mobile" aria-label="部屋の情報" aria-controls="room-info" aria-expanded="false"><svg class="icon"><use href="#people"/></svg></button>
@@ -203,7 +204,7 @@
             <button id="newer" class="mini" hidden>次の会話を表示</button>
             <button id="read-all" class="mini" hidden>この部屋の未読をすべて既読にする</button>
           </div>
-          <button id="latest" class="mini" hidden><svg class="icon"><use href="#down-icon"/></svg>最新へ</button>
+          <button id="latest" class="mini" type="button" aria-label="最新のメッセージへ" aria-controls="feed" hidden><svg class="icon" aria-hidden="true"><use href="#down-icon"/></svg>最新へ</button>
           <div id="mention-options" role="listbox" aria-label="メンション候補" hidden></div>
           <p id="read-only" hidden>この部屋は閲覧のみです。</p>
           <form id="composer">
@@ -229,8 +230,7 @@
         </section>
         <section id="search" class="pane" hidden>
           <div class="pane-header">
-            <button class="back plain" aria-label="部屋一覧へ"><svg class="icon"><use href="#back"/></svg></button>
-            <h1>メッセージ検索</h1>
+            <h1 tabindex="-1">メッセージ検索</h1>
           </div>
           <div class="content">
             <form id="find" class="row">
@@ -243,8 +243,7 @@
         </section>
         <section id="agents" class="pane" hidden>
           <div class="pane-header">
-            <button class="back plain" aria-label="部屋一覧へ"><svg class="icon"><use href="#back"/></svg></button>
-            <h1>参加者</h1>
+            <h1 tabindex="-1">参加者</h1>
           </div>
           <div class="content">
             <section class="access-block">
@@ -335,10 +334,18 @@
         </section>
         <section id="settings" class="pane" hidden>
           <div class="pane-header">
-            <button class="back plain" aria-label="部屋一覧へ"><svg class="icon"><use href="#back"/></svg></button>
-            <h1 id="settings-title">管理</h1>
+            <h1 id="settings-title" tabindex="-1">管理</h1>
           </div>
           <div class="content">
+            <section class="card" aria-labelledby="account-title">
+              <h2 id="account-title">アカウント</h2>
+              <div id="identity">
+                <span class="avatar mine"><svg class="icon" aria-hidden="true"><use href="#person-icon"/></svg></span>
+                <span class="who"><strong id="identity-name"></strong><bdi id="identity-id"></bdi></span>
+                <span id="identity-role"></span>
+              </div>
+              <button id="manage-people" data-owner type="button"><svg class="icon" aria-hidden="true"><use href="#people"/></svg>参加者を管理</button>
+            </section>
             <label class="card" for="theme">外観
               <select id="theme">
                 <option value="system">端末に合わせる</option>
@@ -377,7 +384,7 @@
               <button id="markdown" aria-describedby="export-note" disabled><svg class="icon" aria-hidden="true"><use href="#download-icon"/></svg>この部屋を保存（Markdown）</button>
               <span id="md-progress" role="status"></span>
             </div>
-            <div class="card"><h2 id="owner"></h2><button id="logout"><svg class="icon" aria-hidden="true"><use href="#logout-icon"/></svg>ログアウト</button></div>
+            <div class="card"><button id="logout"><svg class="icon" aria-hidden="true"><use href="#logout-icon"/></svg>ログアウト</button></div>
           </div>
         </section>
       </main>
@@ -418,7 +425,7 @@
         </details>
       </aside>
     </div>
-    <dialog id="room-drawer" aria-label="部屋一覧">
+    <dialog id="room-drawer" aria-label="サイドバー">
       <div id="drawer-shade" aria-hidden="true"></div>
     </dialog>
     <dialog id="notifications" aria-labelledby="inbox-title">

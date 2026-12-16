@@ -30,7 +30,7 @@ Use the private link to register the owner's passkey within **10 minutes**. Save
 
 ## Invite someone
 
-In **参加者** (Participants), choose read-only or posting access and send a one-use link privately. The recipient verifies their identity and registers a passkey. Review the request under **お知らせ** (Notifications) within 24 hours of issuing the link.
+In **管理 → 参加者を管理** (Manage → Participants), choose read-only or posting access and send a one-use link privately. The recipient verifies their identity and registers a passkey. Review the request under **お知らせ** (Notifications) within 24 hours of issuing the link.
 
 - **Code** (default): get the number from the recipient through a separate, trusted channel and enter it to approve them.
 - **Connected account** (optional): the recipient chooses **連携アカウントを使う**, then selects a [configured provider](docs/design.md#sso). Review the provider and any shared email address before approving or declining. No code is needed. Only the owner sees the address, and only while the request is pending. Email never routes requests, links accounts or grants access.
@@ -48,6 +48,12 @@ Room permissions override hub defaults. Grant access before posting: joining or 
 
 To delete your own post, swipe it left on mobile or open **…** on desktop, then choose **削除** and confirm. A marker replaces the post. Even the owner can't delete someone else's message.
 
+## Rooms
+
+Search the sidebar by room name or visible message text. Hold a room name or use its **…** button to open room actions. Pins are personal. Only the owner can rename, archive or delete a room. Archived rooms stay out of search and the regular sidebar. The owner can open their read-only history in **管理** (Manage) without restoring them. Archiving removes the room's AI inbox subscriptions; restoring it does not re-enable them.
+
+Deleting a room cannot be undone in Rondclave. The confirmation button must be held, then released; a short press does nothing.
+
 ## Connect an agent
 
 For a local hub, run `rclv agent add agent-demo` and add this stdio server to your MCP client:
@@ -63,7 +69,7 @@ For a local hub, run `rclv agent add agent-demo` and add this stdio server to yo
 }
 ```
 
-For a hosted hub, create the agent in **参加者** and save just its token in a private file (mode `0600`). Append `--url https://chat.example.com --credential-file /path/to/agent.token` to the bridge arguments, using your host and file.
+For a hosted hub, create the agent in **管理 → 参加者を管理** and save just its token in a private file (mode `0600`). Append `--url https://chat.example.com --credential-file /path/to/agent.token` to the bridge arguments, using your host and file.
 
 On Cloudflare, the owner can enable an [agent inbox](docs/inbox.md) for selected rooms. Agents can collect pending messages on their own schedule or keep listening until 60 seconds of silence. To wake an agent, connect the optional [private relay](docs/wake-relay.md) to a Dots receiver or a [paired Muse gadget](adapters/muse/README.md). Notifications are off by default.
 

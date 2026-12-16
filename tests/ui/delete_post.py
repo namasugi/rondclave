@@ -8,6 +8,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, layout, run  # noqa: E402
+from ui.passkey_fixture import sidebar_tap  # noqa: E402
 
 
 def exercise(page, session):
@@ -53,7 +54,7 @@ def exercise(page, session):
     search = send("find", "検索に残さない言葉")
     page.context.add_cookies([session])
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
-    page.tap(".room-link")
+    sidebar_tap(page, ".room-link")
     layout(page, 320, 635)
 
     def row(seq):
@@ -83,7 +84,9 @@ def exercise(page, session):
           const b = node.getBoundingClientRect();
           return [edge ? innerWidth - 20 : b.left + b.width * .65, b.top + b.height / 2];
         }""", edge)
-        assert target.evaluate("(node, [x,y]) => node.contains(document.elementFromPoint(x,y))", [x, y])
+        assert target.evaluate("""(node, [x,y,edge]) =>
+            (edge ? node.closest('article') : node).contains(document.elementFromPoint(x,y))
+        """, [x, y, edge])
         if cdp:
             def dispatch(kind, points):
                 cdp.send("Input.dispatchTouchEvent", {"type": "touch" + kind, "touchPoints": points})
@@ -103,7 +106,9 @@ def exercise(page, session):
     action = get(".swipe-delete")
     expect(row(original)).to_have_count(0)
     expect(row(own).locator(".text")).to_be_visible()
-    drag(row(reply).locator(".text"))
+    # The opposite lane starts nearer the left edge. Keep this gesture in
+    # the app while exceeding the distance required for a deletion gesture.
+    drag(row(reply).locator(".text"), dx=-64)
     expect(action).to_have_count(0)
     row(reply).locator(".more").tap()
     expect(row(reply).locator(".quote-action")).to_be_visible()
@@ -146,7 +151,8 @@ def exercise(page, session):
 
     # A separate device removes a source without a new message/sequence.
     # The draft itself survives. Blob URLs, reactions and the excerpt do not.
-    row(photo).locator(".reply").tap()
+    row(photo).locator(".more").tap()
+    row(photo).locator(".reply-action").tap()
     page.fill("#body", "下書きの続き")
     preview = row(photo).locator(".thumbnail img")
     preview.scroll_into_view_if_needed()
@@ -190,13 +196,13 @@ def exercise(page, session):
     page.keyboard.press("Enter")
     expect(row(note).locator(".deleted-label")).to_be_visible()
     assert writes == [{"seq": own}, {"seq": own}, {"seq": note}] and len(dialogs) == 4
-    page.click('[data-open="search"]')
-    page.fill("#query", "検索に残さない")
-    page.click("#find .primary")
-    expect(get(".hit")).to_have_count(1)
+    sidebar_tap(page, "#sidebar-search-toggle", method="click")
+    page.fill("#filter", "検索に残さない")
+    get("#filter").press("Enter")
+    expect(get(".sidebar-hit")).to_have_count(1)
     e2e.post("chat_delete", {"seq": search})
-    expect(get(".hit")).to_have_count(0)
-    expect(get("#search-info")).to_contain_text("ありません")
+    expect(get(".sidebar-hit")).to_have_count(0)
+    expect(get(".sidebar-search-status")).to_contain_text("ありません")
     assert not errors, errors
 
 

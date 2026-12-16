@@ -18,7 +18,7 @@ const ROOM: &str = "SELECT r.id,r.name,r.topic,r.created_by,r.created_at,r.archi
     FROM rooms r LEFT JOIN room_policy p ON p.room_id=r.id";
 pub(super) const BYTE_LIMIT: usize = 120 * 1024;
 
-fn limit(a: &V, default: i64, max: i64) -> Result<i64> {
+pub(super) fn limit(a: &V, default: i64, max: i64) -> Result<i64> {
     if a["limit"].is_null() {
         return Ok(default);
     }
@@ -111,7 +111,7 @@ impl Call<'_> {
                 .one("SELECT COALESCE(MAX(seq),0) AS n FROM messages", json!([]))?["n"],
         )
     }
-    fn cursor(&self, id: &str) -> Result<i64> {
+    pub(super) fn cursor(&self, id: &str) -> Result<i64> {
         number(
             &self
                 .db
@@ -128,26 +128,6 @@ impl Call<'_> {
         )?;
         Ok(cursor.max(number(&max["head"])?))
     }
-    pub(super) fn rooms(&self, id: &str, _a: &V) -> Result<V> {
-        let cursor = self.cursor(id)?;
-        let mut rows = self.db.query(
-            "SELECT r.id,r.name,r.topic,r.created_by,r.archived,r.created_at,a.visibility,a.permission='write' AS can_write,
-            COALESCE((SELECT MAX(seq) FROM messages WHERE room_id=r.id AND seq>a.since_seq),0) AS last_seq,
-            (SELECT COUNT(*) FROM messages WHERE room_id=r.id AND author_id<>a.viewer AND kind<>'deleted' AND seq>a.since_seq
-             AND seq>CASE a.role WHEN 'owner' THEN COALESCE(o.last_seq,0)
-             WHEN 'member' THEN COALESCE(u.last_seq,0) ELSE ? END) AS unread
-            FROM rooms r JOIN room_access a ON a.room_id=r.id
-            LEFT JOIN owner_read o ON o.room_id=r.id
-            LEFT JOIN member_read u ON u.room_id=r.id AND u.id=a.viewer
-            WHERE a.viewer=? ORDER BY last_seq DESC,r.id",
-            json!([cursor,id]),
-        )?;
-        for r in &mut rows {
-            r["archived"] = json!(r["archived"] == 1);
-            r["can_write"] = json!(r["can_write"] == 1 && r["archived"] == false);
-        }
-        Ok(V::Array(rows))
-    }
     pub(super) fn create(
         &self,
         id: &str,
@@ -157,7 +137,7 @@ impl Call<'_> {
         cost: &mut i64,
     ) -> Result<V> {
         let key = text(a, "client_room_id", 128)?;
-        let name = text(a, "name", 80)?;
+        let name = profile::label(text(a, "name", 80)?)?;
         let topic = if a["topic"].is_null() || a["topic"] == "" {
             ""
         } else {
@@ -533,14 +513,21 @@ impl Call<'_> {
         let mut out =
             json!({"messages":items,"has_more":more,"next_after_seq":next,"through_seq":through});
         if after == 0 {
-            out["rooms"] = json!(self.db.query(ROOM, json!([]))?);
+            out["rooms"] = json!(self.db.query(
+                &format!("{ROOM} JOIN room_access a ON a.room_id=r.id AND a.viewer=?"),
+                json!([OWNER])
+            )?);
             out["identities"] = json!(self.db.query(
                 "SELECT i.id,i.display_name,i.kind,h.role,i.disabled,i.created_at FROM identities i JOIN membership h ON h.id=i.id",
                 json!([])
             )?);
-            out["events"] = json!(self
-                .db
-                .query("SELECT * FROM events ORDER BY id", json!([]))?);
+            out["events"] = json!(self.db.query(
+                "SELECT * FROM events WHERE substr(action,1,6)<>'grant:' OR EXISTS (
+                     SELECT 1 FROM room_access a WHERE a.viewer='boss'
+                     AND substr(action,7,length(a.room_id)+1)=a.room_id||':'
+                 ) ORDER BY id",
+                json!([])
+            )?);
         }
         Ok(out)
     }

@@ -9,7 +9,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import e2e  # noqa: E402
 from ui.auth_access import authenticate, device, post, signed_in  # noqa: E402
-from ui.passkey_fixture import chromium, setup_owner  # noqa: E402
+from ui.passkey_fixture import chromium, setup_owner, sidebar_tap  # noqa: E402
 
 
 def join(owner, reader):
@@ -51,7 +51,7 @@ def run(cloud):
 
         reader.set_viewport_size({"width": 320, "height": 568})
         reader.emulate_media(color_scheme="dark")
-        reader.tap('.room-link[data-visibility="private"]')
+        sidebar_tap(reader, '.room-link[data-visibility="private"]')
         expect(reader.locator("#read-only")).to_be_visible()
         reader.tap("#peek-mobile")
         panel = reader.locator("#room-info")
@@ -89,7 +89,7 @@ def run(cloud):
             post(owner, "admin_add", id=f"reader-{i}", display_name="長い名前の参加者" * 4)
         owner.bring_to_front()
         owner.set_viewport_size({"width": 1260, "height": 840})
-        owner.tap('.room-link[data-visibility="open"]')
+        sidebar_tap(owner, '.room-link[data-visibility="open"]')
         listing = owner.locator("#room-participants")
         expect(listing.locator("li")).to_have_count(19)
         expect(listing).not_to_contain_text("別のAI")
@@ -126,9 +126,9 @@ def run(cloud):
             return gate;
         }""")
         with owner.expect_response("**/api/chat_participants") as response:
-            owner.tap("#refresh")
+            sidebar_tap(owner, "#refresh")
         assert response.value.status == 200
-        owner.tap('.room-link[data-visibility="private"]')
+        sidebar_tap(owner, '.room-link[data-visibility="private"]')
         expect(listing.locator("li")).to_have_count(1)
         gate.evaluate("gate => gate.release()")
         owner.wait_for_load_state("networkidle")

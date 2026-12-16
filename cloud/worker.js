@@ -218,6 +218,10 @@ export class Hub extends DurableObject {
     this.waiters = new Set();
     this.run = bind(ctx.storage.sql);
     ctx.storage.transactionSync(() => {
+      // Migrate existing hubs once. Never expose the old permission view
+      // between its removal and the rest of this transaction.
+      if (!ctx.storage.sql.exec("PRAGMA table_info(room_lifecycle)").toArray().length)
+        ctx.storage.sql.exec("DROP VIEW IF EXISTS room_access");
       // Schema statements are static, contain no embedded semicolons.
       for (const ddl of [schema, inboxSchema])
         for (const stmt of ddl.split(";")) if (stmt.trim()) ctx.storage.sql.exec(stmt);
@@ -230,7 +234,11 @@ export class Hub extends DurableObject {
       env.OWNER_SECRET.trim().length >= 32 && validOrigin(env.RCLV_ORIGIN);
     this.armedFor = Infinity;
     this.recheckAlarm = false;
-    if (this.dispatchAvailable) ctx.blockConcurrencyWhile(async () => {
+    // The same durable alarm services local disposal even with no wake adapter.
+    this.purgeEnabled = (env.MAINTENANCE || "0") === "0";
+    this.purgeAt = this.purgeEnabled && ctx.storage.sql.exec("SELECT 1 FROM room_purge LIMIT 1").toArray().length
+      ? Date.now() : Infinity;
+    if (this.dispatchAvailable || Number.isFinite(this.purgeAt)) ctx.blockConcurrencyWhile(async () => {
       try {
         this.armedFor = await this.storage.getAlarm() ?? Infinity;
         // Reconcile a lost earlier reservation without replacing a firing alarm.
@@ -314,9 +322,11 @@ export class Hub extends DurableObject {
       try { this.#publish(reply.change, { owner_hash, owner_only: input.owner_only }); }
       catch { /* no privileged fallback broadcast */ }
     }
-    if (this.dispatchAvailable && reply.commit &&
-        (this.recheckAlarm || reply.wake || op === "inbox_claim" || op === "inbox_wait" ||
-         (input.auth === "inbox_mcp" && args.params?.name === "inbox_claim"))) {
+    const purging = reply.commit && op === "admin_delete_room" && this.purgeEnabled;
+    if (purging) this.purgeAt = Math.min(this.purgeAt, Date.now() + 100);
+    if (reply.commit && (purging || this.recheckAlarm ||
+        (this.dispatchAvailable && (reply.wake || op === "inbox_claim" || op === "inbox_wait" ||
+         (input.auth === "inbox_mcp" && args.params?.name === "inbox_claim"))))) {
       // Do not await between the SQL snapshot and waiter registration.
       this.ctx.waitUntil(this.#arm(owner_hash));
     }
@@ -385,7 +395,8 @@ export class Hub extends DurableObject {
     for (let attempt = 0; ; attempt++) {
       let due;
       try {
-        due = this.#dispatch(owner_hash, "schedule");
+        const inboxAt = this.dispatchAvailable ? this.#dispatch(owner_hash, "schedule") : null;
+        due = Math.min(this.purgeAt, inboxAt ?? Infinity);
         this.recheckAlarm = false;
         if (due === null || due >= this.armedFor) return;
         this.armedFor = due;
@@ -402,8 +413,13 @@ export class Hub extends DurableObject {
 
   async alarm() {
     this.armedFor = Infinity;
-    if (!this.dispatchAvailable) return;
+    if (!this.dispatchAvailable && !Number.isFinite(this.purgeAt)) return;
     const owner_hash = await this.owner;
+    if (this.purgeAt <= Date.now()) {
+      try { this.purgeAt = this.#dispatch(owner_hash, "purge") ?? Infinity; }
+      catch { this.purgeAt = Date.now() + 60_000; }
+    }
+    if (!this.dispatchAvailable) return this.#arm(owner_hash);
     // Bound work per alarm and re-arm from SQL. No external URL or user data
     // is accepted by this transport. An ambiguous delivery is left pullable.
     for (let i = 0; i < 8; ++i) {
