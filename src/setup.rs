@@ -73,6 +73,42 @@ pub fn worker(origin: &str, path: &str) -> App<()> {
     Ok(())
 }
 
+/// No network or owner secret. The connector gets a fresh capability, not
+/// the agent token. The Worker gets just its origin/agent-bound verifier.
+pub fn inbox_key(origin: &str, id: &str, file: &Path, out: &Path) -> App<()> {
+    use std::{fs::DirBuilder, os::unix::fs::DirBuilderExt};
+    worker_origin(origin)?;
+    if !(1..=48).contains(&id.len())
+        || id == rondclave::OWNER
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+    {
+        return Err("Expected an agent ID".into());
+    }
+    let token = super::read_token(file)?;
+    if token.bytes().any(|c| c.is_ascii_uppercase()) {
+        return Err("Expected a lowercase agent token".into());
+    }
+    let key = format!(
+        "ri1_{}",
+        native::random().map_err(|_| "OS random unavailable")?
+    );
+    let expires = native::now().map_err(|_| "Clock unavailable")? + rondclave::mcp::KEY_TTL;
+    let verifier = rondclave::mcp::inbox_verifier(origin, id, expires, &hash(&token), &key);
+    DirBuilder::new().mode(0o700).create(out)?;
+    super::secure(out, true)?;
+    write_token(&out.join("connector.token"), &key)?;
+    write_token(
+        &out.join(".env.inbox"),
+        &format!("RCLV_INBOX_MCP={verifier}"),
+    )?;
+    let date = time::OffsetDateTime::from_unix_timestamp(expires)?
+        .format(&time::format_description::well_known::Rfc3339)?;
+    eprintln!("Inbox key expires {date}. Worker: .env.inbox; connector only: connector.token.");
+    Ok(())
+}
+
 pub fn local(hub: &mut Hub, port: u16) -> App<()> {
     if port == 0 {
         return Err(USAGE.into());

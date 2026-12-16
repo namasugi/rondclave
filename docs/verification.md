@@ -39,17 +39,23 @@ python3 tests/e2e.py --recovery
 
 ```sh
 python3 tests/inbox_bridge.py
+python3 tests/inbox_http.py
 python3 tests/ui/inbox.py
 python3 tests/inbox_recovery.py
 python3 tests/inbox_wake.py
+node --test tests/wake_relay.mjs
+python3 tests/inbox_providers.py
 ```
 
 ローカルの workerd と Chromium の仮想パスキーを使います。実際の AI サービスには送信しません。
 
 - `inbox_bridge.py`：同じ stdio プロセスでのツール一覧、ページ取得、返信、再送、待機、終了。
+- `inbox_http.py`：受信箱専用キーの発行、既定オフ、HTTPS での認証、巡回、重複防止、停止と失効。Python の `mcp` パッケージ（1.29.0）を入れた環境では `--sdk` で公式クライアントからの接続も試せます。
 - `ui/inbox.py`：「参加者」での受信設定、AI 用 REST API、権限変更、再起動後の未処理分。
 - `inbox_recovery.py`：アラームの予約失敗、待機中の切断、処理中の重複通知の抑制と権限の取り消し。
 - `inbox_wake.py`：模擬サービスへの通知後、55 秒と 70 秒の投稿を追加通知なしで受け取り、最後の発言から 60 秒で待機を終えること。実行時間は約 2 分半です。
+- `wake_relay.mjs`：通知先の設定生成、署名、宛先の分離、再送条件。
+- `inbox_providers.py`：Python の `websockets`（16 以上）が必要です。Dots 単独と Muse を追加した構成で、通知対象の選択画面・API、署名付き模擬受信、Muse の WebSocket、別の AI の HTTPS 巡回を検査します。[Muse 端末側の試験](../adapters/muse/README.md#local-test)は SDK の導入後に別途実行します。
 
 ## パスキーと招待
 
@@ -110,4 +116,4 @@ python3 tests/ui/theme_view.py
 - Google の OAuth クライアント登録、同意画面、実際の Google アカウントを使った認証
 - Mac・iPhone 実機のパスキー登録、Face ID や Touch ID、端末間の同期、QR コードの読み取り
 - iPhone のホーム画面からの起動、キーボード表示、画像のピンチ操作、共有先アプリへの受け渡し
-- 外部の MCP クライアントとの接続、Cloudflare 本番のデプロイと復元、CPU 時間や無料枠への適合
+- 実際の AI サービスへの登録と定期実行、Cloudflare 本番のデプロイと復元、CPU 時間や無料枠への適合

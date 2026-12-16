@@ -4,6 +4,8 @@ import { DurableObject } from "cloudflare:workers";
 import module from "./build/rondclave.wasm";
 import { ceremony, validOrigin } from "./passkeys.js";
 import { callbackPath, callbackResult, handleSSO, labelRequests } from "./oidc.js";
+import { inboxMcp } from "./inbox-mcp.js";
+import { wakeAgents } from "./wake-routes.js";
 import access from "./build/access.js.txt";
 import schema from "../src/schema.sql";
 import inboxSchema from "../src/inbox.sql";
@@ -121,7 +123,14 @@ export default {
         });
       } catch { return fail(503, "UNAVAILABLE"); }
     }
-    // No public remote MCP or implicit OAuth fallback.
+    if (url.pathname === "/mcp") {
+      if (!env.RCLV_INBOX_MCP) return fail(404, "NOT_FOUND");
+      if (maintenance !== "0") return fail(503, "UNAVAILABLE");
+      if (origin !== null && origin !== url.origin) return fail(403, "FORBIDDEN");
+      return inboxMcp(req, headers, boundedJSON, input => hub(env).fetch("https://hub.internal/", {
+        method: "POST", redirect: "manual", body: JSON.stringify(input),
+      }));
+    }
     const isCeremony = url.pathname === "/auth/begin" || url.pathname === "/auth/finish";
     const isSSO = callback || url.pathname === "/auth/sso/providers" || url.pathname === "/auth/sso/start";
     if (!callback && (req.method !== "POST" || (!isCeremony && !isSSO && !/^\/api\/[a-z_]{1,64}$/.test(url.pathname)))) return fail(404, "NOT_FOUND");
@@ -215,7 +224,8 @@ export class Hub extends DurableObject {
     });
     // Only a deployment-owned service binding can receive hints. During
     // maintenance there must be no background operation on the agent plane.
-    this.dispatchAvailable = typeof env.INBOX_WAKE?.fetch === "function" &&
+    this.wakeAgents = wakeAgents(env.INBOX_WAKE_AGENTS);
+    this.dispatchAvailable = this.wakeAgents?.length !== 0 && typeof env.INBOX_WAKE?.fetch === "function" &&
       (env.MAINTENANCE || "0") === "0" && typeof env.OWNER_SECRET === "string" &&
       env.OWNER_SECRET.trim().length >= 32 && validOrigin(env.RCLV_ORIGIN);
     this.armedFor = Infinity;
@@ -237,7 +247,9 @@ export class Hub extends DurableObject {
       return this.storage.transactionSync(() => {
         const reply = this.run({
           ...input, random: entropy, guard: this.guard, now: Math.floor(now / 1000),
-          now_ms: now, dispatch_available: this.dispatchAvailable,
+          now_ms: now,
+          dispatch_available: this.dispatchAvailable && (input.op !== "admin_inbox" ||
+            !this.wakeAgents || this.wakeAgents.includes(input.args?.id)),
           storage_bytes: this.storage.sql.databaseSize, storage_limit: this.storageLimit,
         });
         if (!reply.commit) throw new Abort(reply);
@@ -270,6 +282,7 @@ export class Hub extends DurableObject {
     }
     const input = await req.json();
     input.owner_hash = owner_hash;
+    if (input.auth === "inbox_mcp") input.connector_binding = this.env.RCLV_INBOX_MCP;
     const { op, args } = input;
     const started = Date.now();
     if (op === "inbox_wait") {
@@ -302,7 +315,8 @@ export class Hub extends DurableObject {
       catch { /* no privileged fallback broadcast */ }
     }
     if (this.dispatchAvailable && reply.commit &&
-        (this.recheckAlarm || reply.wake || op === "inbox_claim" || op === "inbox_wait")) {
+        (this.recheckAlarm || reply.wake || op === "inbox_claim" || op === "inbox_wait" ||
+         (input.auth === "inbox_mcp" && args.params?.name === "inbox_claim"))) {
       // Do not await between the SQL snapshot and waiter registration.
       this.ctx.waitUntil(this.#arm(owner_hash));
     }
@@ -356,7 +370,9 @@ export class Hub extends DurableObject {
   }
 
   #dispatch(owner_hash, dispatch, args = {}) {
-    const reply = this.transact({ owner_hash, dispatch, args });
+    // A removed route may still have queued work. Exclude it before
+    // reserving a slot, not after selecting the earliest batch.
+    const reply = this.transact({ owner_hash, dispatch, args: { ...args, wake_agents: this.wakeAgents } });
     if (!reply.commit) throw new Error("Inbox alarm transaction failed");
     if (reply.wake) for (const wake of this.waiters) wake();
     if (reply.change) this.#publish(reply.change, { owner_hash, owner_only: false });

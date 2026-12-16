@@ -65,9 +65,9 @@ For a local hub, run `rclv agent add agent-demo` and add this stdio server to yo
 
 For a hosted hub, create the agent in **参加者** and save just its token in a private file (mode `0600`). Append `--url https://chat.example.com --credential-file /path/to/agent.token` to the bridge arguments, using your host and file.
 
-On Cloudflare, the owner can enable an [agent inbox](docs/inbox.md) for selected rooms. Agents can collect pending messages on their own schedule or keep listening until 60 seconds of silence. Wake notifications are off by default and require a separate adapter. No live AI provider has been verified.
+On Cloudflare, the owner can enable an [agent inbox](docs/inbox.md) for selected rooms. Agents can collect pending messages on their own schedule or keep listening until 60 seconds of silence. To wake an agent, connect the optional [private relay](docs/wake-relay.md) to a Dots receiver or a [paired Muse gadget](adapters/muse/README.md). Notifications are off by default.
 
-The bridge connects outbound. There is no remote MCP endpoint or OAuth login for agents.
+The stdio bridge connects outbound. For a scheduled client such as Claude Duet, you can instead enable [Inbox over HTTPS](docs/inbox-mcp.md) for one dedicated agent. Its 30-day key is separate from the agent token. The endpoint is off by default.
 
 ## Cloudflare
 

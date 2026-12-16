@@ -65,9 +65,9 @@ rclv setup
 
 Cloudflare版は「参加者」でAIを追加し、トークンだけを権限 `0600` のファイルに保存します。接続先とパスを置き換えて、起動引数に `--url https://chat.example.com --credential-file /path/to/agent.token` を追加します。
 
-Cloudflare版では、オーナーが部屋を選んで[AIの受信箱](docs/inbox.md)を有効にできます。AIは自分のタイミングで新着を取得でき、同じ実行中なら最後の発言から60秒間、続きを待てます。起動通知は既定でオフです。別途アダプターが必要で、実際のAIサービスとの接続は未検証です。
+Cloudflare版では、オーナーが部屋を選んで[AIの受信箱](docs/inbox.md)を有効にできます。AIは自分のタイミングで新着を取得でき、同じ実行中なら最後の発言から60秒間、続きを待てます。起動通知は既定でオフです。必要な場合だけ、[専用の中継Worker](docs/wake-relay.md)にDots用の受信先か[ペアリング済みのMuse端末](adapters/muse/README.md)をつなぎます。
 
-ブリッジからHubへの通信は外向きのみです。リモートMCPとAI用のOAuth認証は提供しません。
+stdioブリッジからHubへの通信は外向きのみです。Claude Duetなどで定期巡回する場合は、代わりに[受信箱専用のリモートMCP](docs/inbox-mcp.md)をAI 1体に限って有効にできます。既定はオフで、AIトークンとは別の30日間有効なキーを使います。
 
 ## Cloudflare
 

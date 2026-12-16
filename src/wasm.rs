@@ -94,6 +94,14 @@ fn run(bytes: &[u8]) -> Result<Reply> {
         return Ok(Reply::ok(data));
     }
     let token = text(&req, "token", 256)?;
+    if req["auth"] == "inbox_mcp" && req["owner_only"] == false {
+        return ctx.poll_mcp(
+            &req["args"],
+            text(&req, "connector_binding", 160)?,
+            token,
+            text(&req, "origin", 300)?,
+        );
+    }
     let auth = match req["auth"].as_str() {
         Some("session") => Auth::Session(token),
         Some("agent") => Auth::Agent(token),

@@ -1,0 +1,2 @@
+musegadget @ git+https://github.com/facebookincubator/muse-gadget-sdk.git@8e5cc117f2132e8d81041e47249c882fbface90d#subdirectory=linux
+websockets==17.4

@@ -19,6 +19,7 @@ JOIN room_access a ON a.viewer=c.agent_id AND a.room_id=c.room_id
 LEFT JOIN slots s ON s.agent_id=c.agent_id AND s.position=g.max_per_minute
 WHERE b.epoch=? AND b.completion IS NULL AND b.due_ms IS NOT NULL
   AND a.role='agent' AND b.first_seq>a.since_seq
+  AND (?3 IS NULL OR c.agent_id IN (SELECT value FROM json_each(?3)))
   AND NOT EXISTS (SELECT 1 FROM inbox_batches prev WHERE prev.channel_id=b.channel_id
      AND prev.epoch=b.epoch AND prev.completion IS NULL AND prev.first_seq<b.first_seq)
 ORDER BY ready_ms,b.first_seq,c.agent_id LIMIT 1";
@@ -37,7 +38,8 @@ impl Call<'_> {
         let mut data = V::Null;
         match op {
             "schedule" | "take" => {
-                let rows = self.db.query(NEXT, json!([now - 60_000, epoch]))?;
+                let routes = a.get("wake_agents").map(V::to_string);
+                let rows = self.db.query(NEXT, json!([now - 60_000, epoch, routes]))?;
                 let Some(b) = rows.first() else {
                     return Ok(Reply::ok(V::Null));
                 };

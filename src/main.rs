@@ -26,7 +26,7 @@ use std::{
 use tiny_http::{Header, Method, Request, Response, Server};
 type App<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const DEFAULT: &str = "http://127.0.0.1:4317";
-const USAGE:&str="rclv init | rclv setup [--port 4317 | --origin HTTPS_ORIGIN --out FILE] | rclv open [--port 4317] | rclv agent add ID [--name NAME] | rclv mcp --agent ID [--url BASE --credential-file PATH]";
+const USAGE:&str="rclv init | rclv setup [--port 4317 | --origin HTTPS_ORIGIN --out FILE] | rclv open [--port 4317] | rclv agent add ID [--name NAME] | rclv mcp --agent ID [--url BASE --credential-file PATH] | rclv inbox-key --origin HTTPS_ORIGIN --agent ID --credential-file PATH --out NEW_DIRECTORY";
 const CSP:&str="default-src 'self'; img-src 'self' blob:; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 fn main() {
@@ -82,6 +82,26 @@ fn option<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 fn run() -> App<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let command = args.first().ok_or(USAGE)?.as_str();
+    if command == "inbox-key" {
+        if args.len() != 9 {
+            return Err(USAGE.into());
+        }
+        let field = |flag: &str| {
+            args[1..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .find(|pair| pair[0] == flag)
+                .map(|pair| pair[1].as_str())
+                .ok_or(USAGE)
+        };
+        return setup::inbox_key(
+            field("--origin")?,
+            field("--agent")?,
+            Path::new(field("--credential-file")?),
+            Path::new(field("--out")?),
+        );
+    }
     if command == "setup" {
         match args.len() {
             1 => (),

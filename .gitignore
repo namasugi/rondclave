@@ -15,3 +15,5 @@
 *.jsonl
 *.sqlite3-*
 __pycache__/
+/wrangler.local.*.jsonc
+/adapters/muse/.wrangler/

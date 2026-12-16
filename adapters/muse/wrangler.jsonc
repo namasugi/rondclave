@@ -1,0 +1,10 @@
+{
+  "name": "rondclave-muse",
+  "main": "relay.js",
+  "compatibility_date": "2025-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "MUSE_BRIDGE", "class_name": "MuseBridge" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MuseBridge"] }]
+}

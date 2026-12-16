@@ -785,3 +785,57 @@ fn read_only_reinvitation_hides_old_references_and_cannot_reply() {
         2
     );
 }
+
+#[test]
+fn narrowing_routes_preserves_unrouted_work_without_spending_a_slot_or_blocking_others() {
+    let h = Hub::new(1);
+    let peer = h.peer();
+    // The old deployment had both routes. A new binding now only knows peer.
+    h.owner(
+        0,
+        "admin_inbox",
+        json!({"id":"peer","enabled":true,"rooms":h.rooms,"mode":"notify"}),
+    );
+    h.owner(
+        1,
+        "chat_send",
+        json!({"room_id":h.rooms[0],"client_msg_id":"first",
+        "body":"first","mentions":["bot","peer"]}),
+    );
+    assert!(h
+        .call(1, None, "schedule", json!({"wake_agents":[]}))
+        .unwrap()
+        .is_null());
+    let routes = json!({"wake_agents":["peer"]});
+    let ready = h.call(1, None, "take", routes.clone()).unwrap();
+    assert_eq!(ready["event"]["agent_id"], "peer");
+    h.settle(2, &ready, false);
+    assert!(h
+        .call(3, None, "schedule", routes.clone())
+        .unwrap()
+        .is_null());
+    assert!(h.call(3, None, "take", routes).unwrap().is_null());
+    assert_eq!(h.due(3), 1); // The original deadline is intact.
+    let charges: i64 =
+        h.db.query_row(
+            "SELECT count(*) FROM inbox_slots WHERE agent_id='bot'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(charges, 0);
+    assert_eq!(
+        h.bot(4, "inbox_claim", json!({"run_id":"pull"}))["status"],
+        "claimed"
+    );
+    assert_eq!(
+        h.call(
+            4,
+            Some(Auth::Agent(&peer)),
+            "inbox_claim",
+            json!({"run_id":"poll"})
+        )
+        .unwrap()["status"],
+        "claimed"
+    );
+}

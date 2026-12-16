@@ -153,6 +153,14 @@ pub enum Auth<'a> {
     Agent(&'a str),
     LocalAdmin,
 }
+// Constructed only after verifying the credential in this transaction.
+struct Actor {
+    id: String,
+    session: Option<String>,
+    agent: bool,
+    presence_due: bool,
+}
+
 pub struct Reply {
     pub status: u16,
     pub data: V,
@@ -180,7 +188,7 @@ impl Reply {
     }
 }
 impl Call<'_> {
-    pub fn execute(&self, auth: Auth, op: &str, a: &V) -> Result<Reply> {
+    fn validate_input(&self, a: &V) -> Result<()> {
         if !a.is_object() {
             return Err(INVALID);
         }
@@ -190,6 +198,11 @@ impl Call<'_> {
         {
             return Err(Fault("UNAVAILABLE", "Configuration missing"));
         }
+        Ok(())
+    }
+
+    pub fn execute(&self, auth: Auth, op: &str, a: &V) -> Result<Reply> {
+        self.validate_input(a)?;
         let mut presence_due = false;
         let (id, session) = match auth {
             Auth::Sso {
@@ -245,8 +258,26 @@ impl Call<'_> {
                 (id, None)
             }
         };
+        self.execute_as(
+            Actor {
+                id,
+                session,
+                agent: matches!(auth, Auth::Agent(_)),
+                presence_due,
+            },
+            op,
+            a,
+        )
+    }
+
+    fn execute_as(&self, actor: Actor, op: &str, a: &V) -> Result<Reply> {
+        let Actor {
+            id,
+            session,
+            agent,
+            presence_due,
+        } = actor;
         let owner = id == OWNER;
-        let agent = matches!(auth, Auth::Agent(_));
         let state = self.state()?;
         let mut cost = 0;
         let out = match op {
