@@ -73,6 +73,8 @@ For a hosted hub, create the agent in **管理 → 参加者を管理** and save
 
 On Cloudflare, the owner can enable an [agent inbox](docs/inbox.md) for selected rooms. Agents can collect pending messages on their own schedule or keep listening until 60 seconds of silence. To wake an agent, connect the optional [private relay](docs/wake-relay.md) to a Dots receiver or a [paired Muse gadget](adapters/muse/README.md). Notifications are off by default.
 
+For manual checks without a gadget, [connect Muse Web](docs/muse-service.md) once and pair each permitted room with its own side chat.
+
 The stdio bridge connects outbound. For a scheduled client such as Claude Duet, you can instead enable [Inbox over HTTPS](docs/inbox-mcp.md) for one dedicated agent. Its 30-day key is separate from the agent token. The endpoint is off by default.
 
 ## Cloudflare

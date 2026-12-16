@@ -5,7 +5,10 @@ import module from "./build/rondclave.wasm";
 import { ceremony, validOrigin } from "./passkeys.js";
 import { callbackPath, callbackResult, handleSSO, labelRequests } from "./oidc.js";
 import { inboxMcp } from "./inbox-mcp.js";
-import { MUSE_ABI, MUSE_CLIENT, MUSE_OWNER, MUSE_PROBE, museTarget, museWeb } from "./muse-web.js";
+import { MUSE_ABI, MUSE_CLIENT, MUSE_OWNER, MUSE_PROBE, SERVICE_OWNER, SERVICE_CLIENT, isService, museTarget, museWeb } from "./muse-web.js";
+import museService from "../web/muse-service.html";
+import museServiceStyle from "../web/muse-service.css";
+import museServiceScript from "./build/muse-service.js.txt";
 import museSetup from "../web/muse-setup.html";
 import museStyle from "../web/muse-setup.css";
 import museScript from "./build/muse-setup.js.txt";
@@ -47,6 +50,9 @@ const headers = {
 const isFull = e => String(e?.message || "").includes("SQLITE_FULL");
 const fail = (status, code) => Response.json({ error: { code, message: code } }, { status, headers });
 const museAssets = new Map([
+  ["/connectors/muse/service", [museService,"text/html; charset=utf-8"]],
+  ["/connectors/muse/service.css", [museServiceStyle,"text/css; charset=utf-8"]],
+  ["/connectors/muse/service.js", [museServiceScript,"text/javascript; charset=utf-8"]],
   ["/connectors/muse/setup", [museSetup,"text/html; charset=utf-8"]],
   ["/connectors/muse/setup.css", [museStyle,"text/css; charset=utf-8"]],
   ["/connectors/muse/setup.js", [museScript,"text/javascript; charset=utf-8"]],
@@ -136,16 +142,19 @@ export default {
     }
     if (url.pathname.startsWith("/connectors/muse/")) {
       const target = museTarget(env);
-      if (!target) return fail(404,"NOT_FOUND");
+      const service = url.pathname.startsWith("/connectors/muse/v2/") ||
+        url.pathname.startsWith("/connectors/muse/service");
+      if (!target || (service && env.RCLV_MUSE_SERVICE !== "1")) return fail(404,"NOT_FOUND");
       if (maintenance !== "0") return fail(503,"UNAVAILABLE");
       const execute = async input => {
+        if (isService(input.auth) !== service) return fail(404, "NOT_FOUND");
         const reply = await hub(env).fetch("https://hub.internal/", {
           method:"POST", redirect:"manual",
           body:JSON.stringify({...input, muse_expected:{...target, origin:url.origin}}),
         });
         // An older Hub can see a new Worker for a short period after deploy.
         // No legacy auth fallback, and no internal capability headers leak.
-        if (reply.headers.get(MUSE_ABI) !== "1") return fail(503,"UNAVAILABLE");
+        if (reply.headers.get(MUSE_ABI) !== (service ? "2" : "1")) return fail(503,"UNAVAILABLE");
         const h = new Headers(reply.headers);
         h.delete(MUSE_ABI);
         return new Response(reply.body,{status:reply.status,headers:h});
@@ -157,7 +166,7 @@ export default {
         const token = browserCookie(req);
         if (!token) return fail(401,"UNAUTHORIZED");
         try {
-          const probe = await execute({auth:MUSE_OWNER, token, op:"shell", args:{}});
+          const probe = await execute({auth:service?SERVICE_OWNER:MUSE_OWNER, token, op:"shell", args:{}});
           if (probe.status !== 200) return probe;
         } catch { return fail(503,"UNAVAILABLE"); }
         return new Response(setup[0],{headers:{...headers,"Content-Type":setup[1]}});
@@ -342,12 +351,14 @@ export class Hub extends DurableObject {
     const input = await req.json();
     input.owner_hash = owner_hash;
     if (input.auth === "inbox_mcp") input.connector_binding = this.env.RCLV_INBOX_MCP;
-    const muse = input.auth === MUSE_OWNER || input.auth === MUSE_CLIENT || input.auth === MUSE_PROBE;
+    const service = isService(input.auth);
+    const muse = service || input.auth === MUSE_OWNER || input.auth === MUSE_CLIENT || input.auth === MUSE_PROBE;
     if (muse) {
       const target = museTarget(this.env), expected = input.muse_expected;
       // Never use the outer scope alone or the Hub's potentially older/wider
       // scope alone. Only the harmless owner shell can load while they differ.
-      input.muse_target = target && expected?.agent === target.agent &&
+      input.muse_target = target && (!service || this.env.RCLV_MUSE_SERVICE === "1") &&
+        expected?.agent === target.agent &&
         expected.room === target.room && expected.origin === this.env.RCLV_ORIGIN &&
         (this.env.MAINTENANCE || "0") === "0" ? target : null;
       delete input.muse_expected;
@@ -391,7 +402,7 @@ export class Hub extends DurableObject {
     if (reply.commit && (purging || uploading || this.recheckAlarm ||
         (this.dispatchAvailable && (reply.wake || op === "inbox_claim" || op === "inbox_wait" ||
          (input.auth === "inbox_mcp" && args.params?.name === "inbox_claim") ||
-         (input.auth === MUSE_CLIENT && op === "pull"))))) {
+         ((input.auth === MUSE_CLIENT || input.auth === SERVICE_CLIENT) && op === "pull"))))) {
       // Do not await between the SQL snapshot and waiter registration.
       this.ctx.waitUntil(this.#arm(owner_hash));
     }
@@ -429,7 +440,7 @@ export class Hub extends DurableObject {
       labelRequests(this.env, reply.data.invites);
     }
     const h = { ...headers };
-    if (muse) h[MUSE_ABI] = "1";
+    if (muse) h[MUSE_ABI] = service ? "2" : "1";
     if (op === "chat_attachment" && reply.status === 200) {
       h["Content-Disposition"] = 'attachment; filename="attachment.json"';
     }

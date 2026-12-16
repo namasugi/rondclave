@@ -9,6 +9,10 @@ export const MUSE_CLIENT = "muse_web_v1";
 // Send the new bearer-only probe with its own private tag. An older Hub can
 // keep serving the established operations, but cannot misread this shape.
 export const MUSE_PROBE = "muse_web_probe_v1";
+export const SERVICE_OWNER = "muse_owner_v2";
+export const SERVICE_CLIENT = "muse_web_v2";
+export const SERVICE_PROBE = "muse_web_probe_v2";
+export const isService = auth => [SERVICE_OWNER, SERVICE_CLIENT, SERVICE_PROBE].includes(auth);
 export const MUSE_ABI = "X-Rondclave-Muse-ABI";
 
 // Host policy, not a caller argument. Require a dedicated identity, not an
@@ -25,8 +29,13 @@ export function museTarget(env) {
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const key = /^rm1_[a-f0-9]{64}$/;
+const serviceKey = /^rms1_[a-f0-9]{64}$/;
 const isChat = value => typeof value === "string" && uuid.test(value);
 const routes = new Map([
+  ["/connectors/muse/v2/me", [SERVICE_CLIENT,["GET","POST"],"me"]],
+  ...["pull","page","finish"].map(op => ["/connectors/muse/v2/"+op,[SERVICE_CLIENT,["POST"],op]]),
+  ...["status","issue","revoke","bind","unbind"].map(op =>
+    ["/connectors/muse/v2/owner/"+op,[SERVICE_OWNER,["POST"],op]]),
   ["/connectors/muse/v1/me", [MUSE_CLIENT,["GET","POST"],"me"]],
   ["/connectors/muse/v1/pull", [MUSE_CLIENT,["POST"],"pull"]],
   ["/connectors/muse/v1/page", [MUSE_CLIENT,["POST"],"page"]],
@@ -44,13 +53,15 @@ export async function museWeb(req, url, headers, readCookie, parse, execute) {
   const route=routes.get(url.pathname);
   if (!route) return send(404,"NOT_FOUND");
   const [auth,methods,op]=route;
+  const service=isService(auth);
+  const owner=auth===MUSE_OWNER || auth===SERVICE_OWNER;
   const method=req.method;
   if (!methods.includes(method)) return send(405,"METHOD_NOT_ALLOWED",{Allow:methods.join(", ")});
   if (url.search || (method==="GET" && req.body)) return send(400,"INVALID_INPUT");
   const origin=req.headers.get("Origin");
   const authorization=req.headers.get("Authorization");
   let token, headerChat;
-  if (auth===MUSE_OWNER) {
+  if (owner) {
     if (origin!==url.origin || authorization!==null) return send(403,"FORBIDDEN");
     token=readCookie(req);
     const screen=req.headers.get("X-Rondclave-Screen");
@@ -63,7 +74,8 @@ export async function museWeb(req, url, headers, readCookie, parse, execute) {
     // allow a second credential, or accept a key from the body or URL.
     token=/^bearer +([^ ]+)$/i.exec(authorization??"")?.[1];
     headerChat=req.headers.get("X-Rondclave-Chat");
-    if(!key.test(token??"") || (headerChat!==null && !isChat(headerChat))) return unauthorized();
+    if(!(service?serviceKey:key).test(token??"") ||
+        (headerChat!==null && (service || !isChat(headerChat)))) return unauthorized();
   }
   let args={};
   if(method==="POST") {
@@ -74,7 +86,7 @@ export async function museWeb(req, url, headers, readCookie, parse, execute) {
     if(!args || typeof args!=="object" || Array.isArray(args)) return send(400,"INVALID_INPUT");
   }
   let transport=auth, chat_id;
-  if (auth===MUSE_CLIENT) {
+  if (!owner) {
     if (Object.hasOwn(args,"chat_id")) {
       if(!isChat(args.chat_id) || (headerChat!==null && headerChat!==args.chat_id)) return unauthorized();
       chat_id=args.chat_id;
@@ -82,7 +94,7 @@ export async function museWeb(req, url, headers, readCookie, parse, execute) {
     } else if (headerChat!==null) {
       chat_id=headerChat;
     } else if (method==="GET" && op==="me") {
-      transport=MUSE_PROBE; // No body, no chat metadata, no work acquired.
+      transport=service?SERVICE_PROBE:MUSE_PROBE; // No body, no chat metadata, no work acquired.
     } else {
       return unauthorized();
     }
@@ -91,7 +103,7 @@ export async function museWeb(req, url, headers, readCookie, parse, execute) {
     const reply=await execute({auth:transport,chat_id,token,op,args});
     // Expose the same challenge for all failed connector credentials and
     // chat markers, including retired grants. Owner-session errors differ.
-    if (auth===MUSE_CLIENT && reply.status===401) {
+    if (!owner && reply.status===401) {
       if(reply.body) void reply.body.cancel().catch(() => {});
       return unauthorized();
     }

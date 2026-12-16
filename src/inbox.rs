@@ -147,6 +147,8 @@ impl Call<'_> {
         if current["mode"] == "poll" && mode != "poll" {
             // Switching away from a manual connector retires its credentials
             // without losing any queued work or changing another agent.
+            self.db
+                .run("DELETE FROM muse_services WHERE agent_id=?", json!([id]))?;
             let revoked = self.db.query(
                 "UPDATE muse_web_bindings SET key_hash=NULL,expires=0
                  WHERE key_hash IS NOT NULL AND channel_id IN (

@@ -17,6 +17,13 @@ const ELIGIBLE: &str = "m.kind='text' AND m.author_id<>c.agent_id
          ORDER BY after_seq DESC LIMIT 1)=1
         AND EXISTS(SELECT 1 FROM json_each(x.mentions_json) WHERE value=c.agent_id)))";
 
+enum ClaimMode {
+    Direct,
+    Wait,
+    #[cfg(any(test, target_arch = "wasm32"))]
+    BoundAfter(i64),
+}
+
 impl Call<'_> {
     /// Run inside chat_delete, before erasing the source's mention list.
     /// A claim that already observed the removed post (even via a quote)
@@ -111,7 +118,7 @@ impl Call<'_> {
             self.check_write(id, &json!({"epoch":epoch}), state)?;
         }
         match op {
-            "inbox_claim" => self.claim(id, a, epoch, now, false, cost),
+            "inbox_claim" => self.claim(id, a, epoch, now, ClaimMode::Direct, cost),
             "inbox_wait" | "inbox_close" => {
                 let run = text(a, "run_id", 128)?;
                 let watch = text(a, "watch_id", 64)?;
@@ -150,7 +157,7 @@ impl Call<'_> {
                     &json!({"run_id":run,"room_id":room,"watch":true}),
                     epoch,
                     now,
-                    true,
+                    ClaimMode::Wait,
                     cost,
                 )?;
                 if result["status"] == "claimed" {
@@ -209,15 +216,46 @@ impl Call<'_> {
         }
     }
 
+    // Only the trusted service adapter may skip pre-consent batches. The
+    // generic claim API has no way to choose an arbitrary lower bound.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn claim_bound(&self, id: &str, run: &str, room: &V, after: i64) -> Result<Reply> {
+        let state = self.state()?;
+        let epoch = &state["epoch"];
+        self.check_write(id, &json!({"epoch":epoch}), &state)?;
+        let now = self.db.inbox_host().ok_or(DB)?.now_ms;
+        let mut cost = 0;
+        let data = self.claim(
+            id,
+            &json!({"run_id":run,"room_id":room}),
+            epoch,
+            now,
+            ClaimMode::BoundAfter(after),
+            &mut cost,
+        )?;
+        let mut reply = Reply::ok(data);
+        if cost > 0 && self.guard > 0 && self.meter(cost + 1)? {
+            reply.wake = true;
+            reply.change = Some(live::Change::Control);
+        }
+        Ok(reply)
+    }
+
     fn claim(
         &self,
         id: &str,
         a: &V,
         epoch: &V,
         now: i64,
-        via_wait: bool,
+        mode: ClaimMode,
         cost: &mut i64,
     ) -> Result<V> {
+        let via_wait = matches!(mode, ClaimMode::Wait);
+        let after = match mode {
+            #[cfg(any(test, target_arch = "wasm32"))]
+            ClaimMode::BoundAfter(after) => after,
+            _ => 0_i64,
+        };
         let run = text(a, "run_id", 128)?;
         let watch = optional_bool(a, "watch")?;
         let room = a
@@ -233,15 +271,15 @@ impl Call<'_> {
         let q = format!(
             "{RANGE}
             AND b.completion IS NULL AND (? IS NULL OR c.room_id=?) AND (? IS NULL OR b.batch_id=?)
-            AND (b.claim_until<=? OR b.run_id=?)
+            AND b.first_seq>? AND (b.claim_until<=? OR b.run_id=?)
             AND (c.watch_epoch IS NOT b.epoch OR MIN(c.live_until,c.idle_until)<=? OR c.watch_run=?)
             AND NOT EXISTS (SELECT 1 FROM inbox_batches prev WHERE prev.channel_id=b.channel_id
-                AND prev.epoch=b.epoch AND prev.completion IS NULL AND prev.first_seq<b.first_seq)
+                AND prev.epoch=b.epoch AND prev.completion IS NULL AND prev.first_seq>? AND prev.first_seq<b.first_seq)
             ORDER BY (b.claim_until>?) DESC,b.first_seq LIMIT 1"
         );
         let rows = self.db.query(
             &q,
-            json!([id, epoch, room, room, batch, batch, now, run, now, run, now]),
+            json!([id, epoch, room, room, batch, batch, after, now, run, now, run, after, now]),
         )?;
         let Some(b) = rows.first() else {
             return Ok(json!({"status":"empty"}));

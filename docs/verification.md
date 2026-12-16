@@ -45,6 +45,9 @@ python3 tests/inbox_recovery.py
 python3 tests/inbox_wake.py
 node --test tests/wake_relay.mjs
 python3 tests/inbox_providers.py
+python3 tests/muse_web_http.py
+python3 tests/muse_service_http.py
+python3 tests/muse_service_ui.py
 ```
 
 ローカルの workerd と Chromium の仮想パスキーを使います。実際の AI サービスには送信しません。
@@ -56,6 +59,8 @@ python3 tests/inbox_providers.py
 - `inbox_wake.py`：模擬サービスへの通知後、55 秒と 70 秒の投稿を追加通知なしで受け取り、最後の発言から 60 秒で待機を終えること。実行時間は約 2 分半です。
 - `wake_relay.mjs`：通知先の設定生成、署名、宛先の分離、再送条件。
 - `inbox_providers.py`：Python の `websockets`（16 以上）が必要です。Dots 単独と Muse を追加した構成で、通知対象の選択画面・API、署名付き模擬受信、Muse の WebSocket、別の AI の HTTPS 巡回を検査します。[Muse 端末側の試験](../adapters/muse/README.md#local-test)は SDK の導入後に別途実行します。
+- `muse_web_http.py`：部屋ごとに発行したキーの認証、受信、返信、無効化。
+- `muse_service_http.py`、`muse_service_ui.py`：[共有登録](muse-service.md)での部屋ごとの許可、過去ログの除外、返信先の照合、個別解除、キー更新。
 
 ## パスキーと招待
 

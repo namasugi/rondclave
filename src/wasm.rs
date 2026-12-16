@@ -96,7 +96,14 @@ fn run(bytes: &[u8]) -> Result<Reply> {
     let token = text(&req, "token", 256)?;
     if matches!(
         req["auth"].as_str(),
-        Some("muse_owner_v1" | "muse_web_v1" | "muse_web_probe_v1")
+        Some(
+            "muse_owner_v1"
+                | "muse_web_v1"
+                | "muse_web_probe_v1"
+                | "muse_owner_v2"
+                | "muse_web_v2"
+                | "muse_web_probe_v2"
+        )
     ) {
         let scope = &req["muse_target"];
         let target = if scope.is_object() && req["owner_only"] == false {
@@ -111,6 +118,15 @@ fn run(bytes: &[u8]) -> Result<Reply> {
         } else {
             None
         };
+        if req["auth"] == "muse_owner_v2" {
+            return ctx.muse_service_admin(
+                target,
+                text(&req, "origin", 300)?,
+                token,
+                text(&req, "op", 32)?,
+                &req["args"],
+            );
+        }
         if req["auth"] == "muse_owner_v1" {
             return ctx.muse_admin(
                 target,
@@ -121,6 +137,21 @@ fn run(bytes: &[u8]) -> Result<Reply> {
             );
         }
         let target = target.ok_or(muse_web::UNAVAILABLE)?;
+        if req["auth"] == "muse_web_probe_v2" || req["auth"] == "muse_web_v2" {
+            let chat = if req["auth"] == "muse_web_v2" {
+                Some(text(&req, "chat_id", 36)?)
+            } else {
+                None
+            };
+            return ctx.muse_service_client(
+                target,
+                text(&req, "origin", 300)?,
+                token,
+                chat,
+                text(&req, "op", 32)?,
+                &req["args"],
+            );
+        }
         if req["auth"] == "muse_web_probe_v1" {
             return ctx.muse_probe(target, text(&req, "origin", 300)?, token, &req["args"]);
         }

@@ -67,3 +67,26 @@ CREATE TABLE IF NOT EXISTS muse_web_used_chats (
   chat_hash TEXT PRIMARY KEY,
   channel_id TEXT NOT NULL
 ) WITHOUT ROWID;
+
+-- One optional manual service identity. Registration itself issues no room
+-- routes. Replacing the agent credential destroys the registration and routes.
+CREATE TABLE IF NOT EXISTS muse_services (
+  agent_id TEXT PRIMARY KEY REFERENCES inbox_agents(agent_id) ON DELETE CASCADE,
+  key_hash TEXT NOT NULL UNIQUE,
+  identity_key TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  room_cap TEXT,
+  expires INTEGER NOT NULL,
+  revision TEXT NOT NULL
+);
+-- A route ends when either the subscription or the registration ends.
+-- No chat URL, raw chat UUID, service key or issued route handle is retained.
+CREATE TABLE IF NOT EXISTS muse_service_routes (
+  channel_id TEXT PRIMARY KEY REFERENCES inbox_channels(channel_id) ON DELETE CASCADE,
+  agent_id TEXT NOT NULL REFERENCES muse_services(agent_id) ON DELETE CASCADE,
+  chat_hash TEXT NOT NULL UNIQUE,
+  approval TEXT NOT NULL,
+  permission TEXT NOT NULL CHECK(permission IN ('read','write')),
+  after_seq INTEGER NOT NULL CHECK(after_seq>=0)
+);
+CREATE INDEX IF NOT EXISTS muse_service_agent ON muse_service_routes(agent_id);

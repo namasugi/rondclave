@@ -3,6 +3,8 @@
 //! pause, Inbox cursor and idempotent completion rules.
 use super::*;
 
+mod service;
+
 #[derive(Clone, Copy)]
 pub(super) struct Target<'a> {
     pub agent: &'a str,
@@ -89,6 +91,20 @@ impl Call<'_> {
         })
     }
 
+    fn muse_owner_session(&self, token: &str, recent: bool) -> Result<()> {
+        let session = self.session(token, recent, None);
+        if matches!(&session, Err(Fault("UNAUTHORIZED", _)))
+            && token.len() == 64
+            && self.hint_session(token).is_ok_and(|(id, _)| id == OWNER)
+        {
+            return Err(SCREEN_LOCKED);
+        }
+        if session?.0 != OWNER {
+            return Err(FORBIDDEN);
+        }
+        Ok(())
+    }
+
     /// Trusted host ABI. Cookie and Origin are validated by the Worker before
     /// entry. A valid owner passkey session is required; only a recent session
     /// can issue a fresh secret. This function is not a chat or MCP operation.
@@ -112,16 +128,7 @@ impl Call<'_> {
                 Err(FORBIDDEN)
             };
         }
-        let session = self.session(token, op == "issue", None);
-        if matches!(&session, Err(Fault("UNAUTHORIZED", _)))
-            && token.len() == 64
-            && self.hint_session(token).is_ok_and(|(id, _)| id == OWNER)
-        {
-            return Err(SCREEN_LOCKED);
-        }
-        if session?.0 != OWNER {
-            return Err(FORBIDDEN);
-        }
+        self.muse_owner_session(token, op == "issue")?;
         let target = target.ok_or(ROLLOUT)?;
         strict(
             a,
@@ -210,6 +217,18 @@ impl Call<'_> {
                 json!([channel]),
             )?;
             return Ok(Reply::ok(json!({"active":false})));
+        }
+        // Never hand the same dedicated agent to both external credential
+        // modes at once. Key revocation remains available in either mode.
+        if !self
+            .db
+            .query(
+                "SELECT 1 FROM muse_services WHERE agent_id=? AND expires>?",
+                json!([id, self.now]),
+            )?
+            .is_empty()
+        {
+            return Err(CONFLICT);
         }
         self.check_write(id, &json!({"epoch":state["epoch"]}), &state)?;
         let cid = text(a, "chat_id", 36)?;
@@ -338,7 +357,18 @@ impl Call<'_> {
     ) -> Result<Reply> {
         self.validate_input(a)?;
         self.db.inbox_host().ok_or(NOT_FOUND)?;
-        let mut scope = self.muse_scope(target, origin, token, Some(chat))?;
+        let scope = self.muse_scope(target, origin, token, Some(chat))?;
+        self.muse_work(scope, token, op, a, None)
+    }
+
+    fn muse_work(
+        &self,
+        mut scope: V,
+        token: &str,
+        op: &str,
+        a: &V,
+        after: Option<i64>,
+    ) -> Result<Reply> {
         strict(
             a,
             match op {
@@ -374,14 +404,18 @@ impl Call<'_> {
             presence_due: false,
         };
         if op == "pull" {
-            let mut claim = self.execute_as(
-                actor(),
-                "inbox_claim",
-                &json!({
-                    "run_id":run,
-                    "room_id":scope["room_id"],
-                }),
-            )?;
+            let mut claim = if let Some(floor) = after {
+                self.claim_bound(id, &run, &scope["room_id"], floor)?
+            } else {
+                self.execute_as(
+                    actor(),
+                    "inbox_claim",
+                    &json!({
+                        "run_id":run,
+                        "room_id":scope["room_id"],
+                    }),
+                )?
+            };
             if claim.data["status"] == "claimed" {
                 let page = self.execute_as(
                     actor(),
@@ -417,6 +451,13 @@ impl Call<'_> {
                 }
                 strict(reply, &["body", "reply_to", "quote_of", "mentions"])?;
                 text(reply, "body", 8000)?;
+                if let Some(floor) = after {
+                    for field in ["quote_of", "reply_to"] {
+                        if !reply[field].is_null() && number(&reply[field])? <= floor {
+                            return Err(CONFLICT);
+                        }
+                    }
+                }
             }
             return self.execute_as(actor(), "inbox_finish", a);
         }
@@ -442,6 +483,179 @@ mod tests {
         fn query(&self, sql: &str, args: V) -> Result<Vec<V>> {
             self.0.query(sql, args)
         }
+    }
+
+    #[test]
+    fn one_registration_does_not_move_the_owner_reauth_or_room_history_boundary() {
+        let db = Fixture(native::open(Path::new(":memory:")).unwrap(), Cell::new(0));
+        db.0.execute_batch(INBOX_SCHEMA).unwrap();
+        let owner_hash = hash("synthetic owner signing key");
+        let browser = hash("synthetic passkey browser session");
+        let session = sign(&owner_hash, json!(["browser-session", browser]));
+        db.0.execute_batch(
+            "INSERT INTO passkeys(id,identity_id,user_id,credential,stamp,created_at) VALUES('p','boss','u','fixture','fixture',0);
+             INSERT INTO identities(id,display_name,role,kind,token_hash,created_at) VALUES('muse','Muse','agent','muse','fixture',0);
+             INSERT INTO membership(id,role,permission,since_seq) VALUES('muse','agent','write',0);
+             INSERT INTO rooms(id,name,topic,created_by,created_at,client_room_id) VALUES('r','Synthetic','','boss',0,'fixture');
+             INSERT INTO room_policy VALUES('r','open');"
+        ).unwrap();
+        db.run(
+            "INSERT INTO browser_sessions VALUES(?,'p',100,2000)",
+            json!([session]),
+        )
+        .unwrap();
+        let chat = "00000000-0000-4000-8000-000000000001";
+        let target = Target {
+            agent: "muse",
+            room: None,
+        };
+        let origin = "https://fixture.invalid";
+        let entropy: Vec<_> = (0..750).map(|n| hash(&n.to_string())).collect();
+        let at = |now| {
+            db.1.set(now * 1000);
+            Call {
+                db: &db,
+                now,
+                random: &entropy[now as usize],
+                owner_hash: &owner_hash,
+                guard: 0,
+            }
+        };
+        let status = |now| {
+            at(now)
+                .muse_service_admin(Some(target), origin, &browser, "status", &json!({}))
+                .unwrap()
+                .data
+        };
+        let blank = status(100);
+        assert_eq!(blank["rows"], json!([]));
+        let issued = at(100)
+            .muse_service_admin(
+                Some(target),
+                origin,
+                &browser,
+                "issue",
+                &json!({"expected_version":blank["version"],"ttl_s":600}),
+            )
+            .unwrap()
+            .data;
+        let key = issued["key"].as_str().unwrap();
+        let client = |now, op: &str, args: &V| {
+            at(now).muse_service_client(target, origin, key, Some(chat), op, args)
+        };
+        assert_eq!(issued["version"], status(101)["version"]);
+        assert_eq!(
+            at(101)
+                .muse_service_client(target, origin, key, None, "me", &json!({}))
+                .unwrap()
+                .data,
+            json!({"authenticated":true})
+        );
+        assert!(client(101, "me", &json!({})).is_err());
+        db.run(
+            "INSERT INTO room_grants VALUES('r','muse','write',0)",
+            json!([]),
+        )
+        .unwrap();
+        at(102)
+            .execute(
+                Auth::LocalAdmin,
+                "admin_inbox",
+                &json!({"id":"muse","enabled":true,"mode":"poll","rooms":["r"]}),
+            )
+            .unwrap();
+        let prior = at(103)
+            .execute(
+                Auth::LocalAdmin,
+                "chat_send",
+                &json!({"room_id":"r","body":"pre-consent","client_msg_id":"previous"}),
+            )
+            .unwrap()
+            .data;
+        let snapshot = status(400);
+        // Reissuing a bearer requires a fresh passkey. A room already
+        // granted to the agent only needs an explicit owner decision.
+        assert_eq!(
+            at(400)
+                .muse_service_admin(
+                    Some(target),
+                    origin,
+                    &browser,
+                    "issue",
+                    &json!({"expected_version":snapshot["version"]})
+                )
+                .err()
+                .unwrap()
+                .0,
+            "REAUTH_REQUIRED"
+        );
+        let binding = json!({"room_id":"r","expected_version":snapshot["version"],"chat_id":chat,"subscribe":true});
+        at(401)
+            .muse_service_admin(Some(target), origin, &browser, "bind", &binding)
+            .unwrap();
+        assert_eq!(
+            at(402)
+                .muse_service_admin(Some(target), origin, &browser, "bind", &binding)
+                .err()
+                .unwrap()
+                .0,
+            "CONFLICT"
+        );
+        let info = client(403, "me", &json!({})).unwrap().data;
+        assert_eq!(info["allow_reply"], false);
+        let pull = json!({"route_id":info["route_id"],"run_id":"one"});
+        assert_eq!(client(403, "pull", &pull).unwrap().data["status"], "empty");
+        at(404)
+            .execute(
+                Auth::LocalAdmin,
+                "chat_send",
+                &json!({"room_id":"r",
+            "body":"post-consent","client_msg_id":"current","reply_to":prior["seq"]}),
+            )
+            .unwrap();
+        let batch = client(405, "pull", &pull).unwrap().data;
+        let messages = batch["page"]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["body"], "post-consent");
+        assert!(messages[0]["reference"].is_null() && messages[0]["reply_to"].is_null());
+        assert_eq!(
+            db.query(
+                "SELECT seq FROM message_reads WHERE viewer='muse'",
+                json!([])
+            )
+            .unwrap(),
+            vec![json!({"seq":messages[0]["seq"]})]
+        );
+        let finish = json!({"route_id":info["route_id"],"run_id":"one","batch_id":batch["batch_id"],
+             "claim_id":batch["claim_id"],"receipt":batch["page"]["receipt"]});
+        assert_eq!(client(525, "finish", &finish).err().unwrap().0, "CONFLICT");
+        // An older Hub cannot check for a v2 credential while issuing v1.
+        // On upgrade the effective mode must match the owner status.
+        db.run(
+            "INSERT INTO muse_web_bindings(channel_id,chat_hash,key_hash,identity_key,origin,permission,expires)
+             SELECT channel_id,'legacy-chat','legacy-key','fixture',?,'read',699
+             FROM inbox_channels WHERE agent_id='muse' AND room_id='r'",
+            json!([origin]),
+        ).unwrap();
+        assert_eq!(status(698)["readiness"], "legacy_active");
+        assert_eq!(
+            client(698, "me", &json!({})).err().unwrap().0,
+            "UNAUTHORIZED"
+        );
+        assert_eq!(
+            at(698)
+                .muse_service_client(target, origin, key, None, "me", &json!({}))
+                .err()
+                .unwrap()
+                .0,
+            "UNAUTHORIZED"
+        );
+        assert!(client(699, "me", &json!({})).is_ok());
+        assert_eq!(
+            client(700, "me", &json!({})).err().unwrap().0,
+            "UNAUTHORIZED"
+        );
+        assert_eq!(status(700)["active"], false);
     }
 
     #[test]
@@ -475,6 +689,21 @@ mod tests {
             agent: "muse",
             room: None,
         };
+        for op in ["shell", "status", "issue", "bind", "unbind", "revoke"] {
+            assert_eq!(
+                ctx.muse_service_admin(
+                    Some(target),
+                    "https://fixture.invalid",
+                    &member,
+                    op,
+                    &json!({})
+                )
+                .err()
+                .unwrap()
+                .0,
+                "FORBIDDEN"
+            );
+        }
         for op in ["shell", "list", "status", "issue", "revoke"] {
             assert_eq!(
                 ctx.muse_admin(

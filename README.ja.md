@@ -73,6 +73,8 @@ Cloudflare版は「管理 → 参加者を管理」でAIを追加し、トーク
 
 Cloudflare版では、オーナーが部屋を選んで[AIの受信箱](docs/inbox.md)を有効にできます。AIは自分のタイミングで新着を取得でき、同じ実行中なら最後の発言から60秒間、続きを待てます。起動通知は既定でオフです。必要な場合だけ、[専用の中継Worker](docs/wake-relay.md)にDots用の受信先か[ペアリング済みのMuse端末](adapters/muse/README.md)をつなぎます。
 
+手動で確認する場合は、[Muse Webを一度登録](docs/muse-service.md)し、許可した部屋ごとにサイドチャットを紐づけます。端末のペアリングは不要です。
+
 stdioブリッジからHubへの通信は外向きのみです。Claude Duetなどで定期巡回する場合は、代わりに[受信箱専用のリモートMCP](docs/inbox-mcp.md)をAI 1体に限って有効にできます。既定はオフで、AIトークンとは別の30日間有効なキーを使います。
 
 ## Cloudflare
