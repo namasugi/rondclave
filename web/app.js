@@ -381,14 +381,15 @@ let sheet = false, managePanel, titleTimer;
 const management = $('management'), createDialog = $('create-dialog');
 const inbox = $('notifications');
 const infoMotion = sheetMotion($('room-info'), $('info-grip'), closeSheet, {
-  scroll: $('room-info'), shade: $('scrim'), blocked: () => !sheet
+  scroll: $('room-info'), shade: $('scrim'), blocked: () => !sheet,
+  anchor: $('split'), origin: () => $('peek-mobile')
 });
 const createMotion = sheetMotion($('create'), $('create-grip'), dismissCreate, {
   scroll: $('create'), shade: createDialog.querySelector('.layer-shade'), blocked: () => creating,
   origin: () => $('add-room')
 });
 const inboxMotion = sheetMotion($('inbox-card'), $('inbox-grip'), closeInbox, {
-  scroll: $('inbox-scroll'), shade: $('inbox-shade'), origin: () => inboxTrigger
+  scroll: $('inbox-scroll'), shade: $('inbox-shade'), anchor: inbox, origin: () => inboxTrigger
 });
 
 const manageMotion = sheetMotion($('manage-card'), $('manage-grip'), closeManagement, {
@@ -470,15 +471,23 @@ function setSheet(open) {
   $('room-info').hidden = !isRoom || (!inspector.matches && !sheet);
   if (!active || $('room-info').hidden) clearRoomParticipants();
   else if (wasHidden) loadRoomParticipants();
-  $('room-info').toggleAttribute('data-sheet', sheet);
+  const details = $('room-info');
+  details.toggleAttribute('data-sheet', sheet);
+  if (sheet) {
+    details.setAttribute('role', 'dialog');
+    details.setAttribute('aria-modal', 'true');
+  } else {
+    details.removeAttribute('role');
+    details.removeAttribute('aria-modal');
+  }
   $('scrim').hidden = !sheet;
   $('peek-mobile').setAttribute('aria-expanded', String(sheet));
-  for (const elem of all('#split > :is(main,#sidebar)')) elem.inert = sheet;
+  for (const elem of all('#split > :is(main,#sidebar,.notices)')) elem.inert = sheet;
   if (!sheet) infoMotion.reset();
   else if (!wasOpen) {
     $('room-info').scrollTop = 0;
-    $('close-info').focus({ preventScroll: true });
     infoMotion.open();
+    $('close-info').focus({ preventScroll: true });
   }
 }
 function closeSheet(after) {
@@ -495,6 +504,16 @@ function toggleSheet() {
 }
 $('peek-mobile').onclick = toggleSheet;
 $('close-info').onclick = $('scrim').onclick = closeSheet;
+$('room-info').addEventListener('keydown', e => {
+  if (!sheet || e.key !== 'Tab') return;
+  const stops = [...$('room-info').querySelectorAll('button:not(:disabled), a[href], summary, input, select, textarea, [tabindex]')]
+    .filter(node => node.tabIndex >= 0 && node.getClientRects().length);
+  const first = stops[0], last = stops.at(-1);
+  if ((e.shiftKey && e.target === first) || (!e.shiftKey && e.target === last)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first)?.focus();
+  }
+});
 inspector.addEventListener('change', () => {
   setSheet(false);
 });
@@ -721,7 +740,11 @@ function drawRooms() {
     b.setAttribute('aria-label', b.title + (room.pinned ? '・ピン留め済み' : '') + (room.unread ? '・未読' + room.unread + '件' : ''));
     b.append(number, label);
     if (room.visibility === 'private') b.append(icon('lock-icon'));
-    if (room.unread) b.append(el('b', 'count', room.unread));
+    if (room.unread > 0) {
+      const unread = el('span', 'room-unread');
+      unread.setAttribute('aria-hidden', 'true');
+      b.append(unread);
+    }
     if (room.id === active?.id) {
       b.setAttribute('aria-current', 'page');
       const stroke = icon('underline');
@@ -790,8 +813,10 @@ function installRoomManagement() {
   function restoreFocus(target) {
     if (!target) return;
     const {id, origin, room} = target;
+    const tile = [...all('.room-tile')].find(row => row.dataset.roomId === id);
     const preferred = origin?.isConnected ? origin :
-      [...all('.room-tile [data-room-action]')].find(b => b.dataset.roomAction === id);
+      origin?.matches('.room-link') && tile ? tile.querySelector('.room-link') :
+        [...all('.room-tile [data-room-action]')].find(b => b.dataset.roomAction === id);
     (preferred?.getClientRects().length ? preferred : room.archived ? archiveTitle :
       $('room-drawer').open ? $('drawer-fold') || $('sidebar').querySelector('.sidebar-head') :
       $('sidebar-manage')?.getClientRects().length ? $('sidebar-manage') : $('open-drawer'))
@@ -1096,14 +1121,20 @@ function installRoomManagement() {
     b.setAttribute('aria-label', room.name + 'の操作');
     b.setAttribute('aria-haspopup', 'dialog');
     b.setAttribute('aria-controls', 'room-actions');
-    b.append(icon('more-icon'));
+    if (archivedOnly) b.append(icon('more-icon'));
+    else {
+      b.classList.add('room-action-access');
+      b.textContent = '操作';
+    }
     return b;
   }
   function pressTarget(target) {
     const tile = target?.closest?.('.room-tile');
-    if (!tile || !target.closest('.room-link,.archived-room-name')) return;
-    const opener = tile.querySelector('[data-room-action]');
-    if (opener) return { opener, tile, id: opener.dataset.roomAction, archived: !!tile.dataset.archived };
+    const label = target?.closest?.('.room-link,.archived-room-name');
+    if (!tile || !label) return;
+    const action = tile.querySelector('[data-room-action]');
+    const opener = label.matches('.room-link') ? label : action;
+    if (action) return { opener, tile, id: action.dataset.roomAction, archived: !!tile.dataset.archived };
   }
   document.addEventListener('pointerdown', e => {
     clearPress();
@@ -2780,12 +2811,15 @@ function deleteAction(view, msg, slide = false) {
 // A left swipe reveals a button, never commits a deletion. Keep native
 // scrolling, room navigation, text selection and controls independent.
 let swipe;
-function inAppSwipeArea(x) {
+function drawerEdgeInset() {
+  return installed.matches || navigator.standalone === true ? 4 : 8;
+}
+function inAppSwipeArea(x, inset = 28) {
   // iPhone Safari can recognize Back/Forward at the physical edges before
   // dispatching any touch events. Leave that strip to the browser.
   const style = getComputedStyle($('app'));
-  const left = Math.max(28, parseFloat(style.paddingLeft));
-  const right = Math.max(28, parseFloat(style.paddingRight));
+  const left = Math.max(inset, parseFloat(style.paddingLeft));
+  const right = Math.max(inset, parseFloat(style.paddingRight));
   return x >= left && x <= innerWidth - right;
 }
 function dismissSwipe() {
@@ -2953,6 +2987,15 @@ const roomDrawer = installRoomDrawer();
 function installRoomDrawer() {
   const dialog = $('room-drawer'), panel = $('sidebar'), shade = $('drawer-shade');
   const opener = $('open-drawer'), head = panel.querySelector('.sidebar-head');
+  // A restored focus should remain available to assistive technology, but
+  // must not show a keyboard ring after a pointer gesture.
+  document.addEventListener('pointerdown', e => {
+    if (e.isTrusted) opener.setAttribute('data-pointer-focus', '');
+  }, true);
+  document.addEventListener('keydown', e => {
+    if (e.isTrusted && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing)
+      opener.removeAttribute('data-pointer-focus');
+  }, true);
   const behind = $('split').querySelector('main');
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   let drag, motion, dim, stackMotion, progress = 0, swiped = false;
@@ -3039,7 +3082,7 @@ function installRoomDrawer() {
   document.addEventListener('pointerdown', e => {
     cancel(); // A second contact never commits the first gesture.
     swiped = false;
-    if (e.pointerType !== 'touch' || !e.isPrimary || !eligible() || !inAppSwipeArea(e.clientX)) return;
+    if (e.pointerType !== 'touch' || !e.isPrimary || !eligible() || !inAppSwipeArea(e.clientX, drawerEdgeInset())) return;
     const point = document.elementFromPoint(e.clientX, e.clientY);
     if (dialog.open) {
       if (!dialog.contains(point) || point.closest('a,pre,.md-table-wrap,input,textarea,select,[contenteditable]')) return;
@@ -3053,7 +3096,8 @@ function installRoomDrawer() {
     if (!eligible()) return cancel();
     if (!drag.locked) {
       if (Math.max(Math.abs(dx), dy) < 10) return;
-      if (Math.abs(dx) < 1.8 * dy || e.timeStamp - drag.time > 400) return cancel();
+      if (e.timeStamp - drag.time > 400 || dy >= 18 && dy > 1.2 * Math.abs(dx)) return cancel();
+      if (Math.abs(dx) < 1.6 * dy) return;
       swiped = true;
       if (dx < 0) return cancel(); // The opposite swipe belongs to the row.
       drag.locked = true;
@@ -3112,7 +3156,9 @@ document.addEventListener('touchstart', e => {
   if (e.touches.length !== 1 || !e.cancelable || e.defaultPrevented ||
       root.hasAttribute('data-zoomed') || !getSelection()?.isCollapsed) return;
   const x = e.touches[0].clientX;
-  if (x > 18 && x < innerWidth - 18) return;
+  const edge = phone.matches && e.target.closest('#welcome,#feed,#room > .pane-header,#room-drawer')
+    ? drawerEdgeInset() : 18;
+  if (x >= edge && x <= innerWidth - edge) return;
   if (e.target.closest('button,input,textarea,label,select,a,summary,[contenteditable],#media-stage,pre,.md-table-wrap')) return;
   e.preventDefault();
 }, { capture: true, passive: false });
@@ -5017,7 +5063,7 @@ const root = document.documentElement;
 const viewport = window.visualViewport;
 const installed = matchMedia('(display-mode: standalone)');
 let frame, normalHeight = innerHeight, normalWidth = innerWidth;
-let composerAtZero = false, pendingZero, probeUntil = 0, layoutRequested = false;
+let lastObscured = 0, keyboardVisible = false, resizedKeyboard = false, composerAtZero = false, pendingZero, probeUntil = 0, layoutRequested = false;
 function fitScreen() {
   layoutRequested = true;
   scheduleScreenFit();
@@ -5041,17 +5087,21 @@ function scheduleScreenFit() {
       stopReplyGesture();
       clearReplyAlignment();
     }
-    if (!editing || innerWidth !== normalWidth) {
+    if (innerWidth !== normalWidth) keyboardVisible = resizedKeyboard = false;
+    if ((!editing && !keyboardVisible) || innerWidth !== normalWidth) {
       normalHeight = innerHeight;
       normalWidth = innerWidth;
     }
     const height = Math.round(viewport?.height || innerHeight);
-    const overlay = editing && unzoomed && innerHeight - height > 55;
-    const keyboard = overlay || (editing && unzoomed && normalHeight - innerHeight > 90);
-    root.toggleAttribute('data-typing', keyboard);
-
-    const top = overlay ? Math.max(0, Math.round(viewport.offsetTop)) : 0;
-    const zero = overlay && edit === $('body') && top === 0;
+    const obscured = Math.max(0, Math.round(innerHeight - height));
+    const resized = Math.max(0, Math.round(normalHeight - innerHeight));
+    const topOffset = Math.max(0, Math.round(viewport?.offsetTop || 0));
+    const overlay = unzoomed && (keyboardVisible
+      ? obscured > 2 || topOffset > 2 : editing && obscured > 55);
+    const shrinking = unzoomed && !overlay && (resizedKeyboard ? resized > 2 : editing && resized > 90);
+    const keyboard = overlay || shrinking;
+    const top = overlay ? topOffset : 0;
+    const zero = overlay && edit === $('body') && top === 0 && obscured > 55 && (!keyboardVisible || obscured > lastObscured);
     // WebKit #237851: the keyboard can shrink the viewport ~50ms before
     // offsetTop catches up, without a second event. Hold the last geometry
     // briefly on a new zero, with margin for slower paints (96ms replay);
@@ -5068,6 +5118,12 @@ function scheduleScreenFit() {
     }
     pendingZero = undefined;
     composerAtZero = zero;
+    keyboardVisible = keyboard;
+    resizedKeyboard = shrinking;
+    lastObscured = obscured;
+    root.toggleAttribute('data-typing', keyboard);
+    if (keyboard) root.style.setProperty('--keyboard-travel', Math.max(obscured, resized, top) + 'px');
+    else root.style.removeProperty('--keyboard-travel');
     if (zero && now < probeUntil) scheduleScreenFit();
     // In an installed app there is no dynamic browser toolbar. A cached
     // 100dvh may be shorter than the layout viewport on launch or rotation.
@@ -5099,9 +5155,81 @@ $('hide-keys').onclick = () => $('body').blur();
 
 // Open from a compact header, expand quickly, then settle. Translate and
 // scale are independent of the transform used to position the emoji picker.
-function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, mobile = phone, blocked } = {}) {
+function anchorSheet(panel, frame, origin) {
+  const gap = 8;
+  let frameId = 0, until = 0, observer, running = false;
+  function place() {
+    const container = frame.getBoundingClientRect();
+    const trigger = origin()?.getBoundingClientRect();
+    const vp = window.visualViewport;
+    const css = getComputedStyle(document.documentElement);
+    const safe = name => parseFloat(css.getPropertyValue(name)) || 0;
+    const left = Math.max(container.left, (vp?.offsetLeft || 0) + safe('--panel-safe-left')) + gap;
+    const right = Math.min(container.right, (vp?.offsetLeft || 0) + (vp?.width || innerWidth) - safe('--panel-safe-right')) - gap;
+    const top = Math.max(container.top, (vp?.offsetTop || 0) + safe('--safe-top')) + gap;
+    const bottom = Math.min(container.bottom, (vp?.offsetTop || 0) + (vp?.height || innerHeight) - safe('--bottom')) - gap;
+    const max = (value, lo, hi) => Math.max(lo, Math.min(value, hi));
+    const width = Math.max(0, Math.min(420, right - left));
+    const y = trigger?.height ? max(trigger.bottom + gap, top, bottom) : top;
+    const upper = trigger?.height ? max(trigger.top - gap, top, bottom) : top;
+    const above = bottom - y < 150 && upper - top > bottom - y;
+    const x = max((trigger?.right || right) - width, left, right - width);
+    const attachX = max((trigger?.left ?? right) + (trigger?.width || 0) / 2 - x, 12, Math.max(12, width - 12));
+    const vars = {
+      '--panel-left': x - container.left + 'px',
+      '--panel-top': above ? 'auto' : y - container.top + 'px',
+      '--panel-bottom': above ? container.bottom - upper + 'px' : 'auto',
+      '--panel-width': width + 'px',
+      '--panel-height': Math.max(0, above ? upper - top : bottom - y) + 'px'
+    };
+    for (const [key, value] of Object.entries(vars)) {
+      if (panel.style.getPropertyValue(key) !== value) panel.style.setProperty(key, value);
+    }
+    panel.style.transformOrigin = attachX + 'px ' + (above ? 'bottom' : 'top');
+    return above;
+  }
+  function follow(now) {
+    frameId = 0;
+    if (!running) return;
+    place();
+    if (now < until) frameId = requestAnimationFrame(follow);
+  }
+  function update(ms = 56) {
+    if (!running) return;
+    until = Math.max(until, performance.now() + ms);
+    if (!frameId) frameId = requestAnimationFrame(follow);
+  }
+  const resized = () => update();
+  window.addEventListener('resize', resized);
+  window.visualViewport?.addEventListener('resize', resized);
+  window.visualViewport?.addEventListener('scroll', resized);
+  return {
+    start() {
+      running = true;
+      if (typeof ResizeObserver !== 'undefined') {
+        observer ??= new ResizeObserver(resized);
+        observer.observe(frame);
+        const source = origin();
+        if (source) observer.observe(source);
+      }
+      // The bell can still be travelling on the sidebar's folding surface.
+      update(360);
+      return place();
+    },
+    stop() {
+      running = false;
+      observer?.disconnect();
+      if (frameId) cancelAnimationFrame(frameId);
+      until = frameId = 0;
+    }
+  };
+}
+
+function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobile = phone, blocked } = {}) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  let motion, dim, size, start, closing = false;
+  const attached = anchor && anchorSheet(panel, anchor, origin);
+  const direction = attached ? -1 : 1;
+  let motion, dim, size, start, closing = false, fold;
   const still = () => reduced.matches || !panel.animate;
   function reset() {
     if (motion) motion.onfinish = null;
@@ -5110,35 +5238,38 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, mobile = pho
     size?.cancel();
     motion = dim = size = start = null;
     closing = false;
+    attached?.stop();
     panel.style.removeProperty('translate');
+    panel.style.removeProperty('scale');
     shade?.style.removeProperty('opacity');
   }
-  // Fold from the trigger edge. Keep travel short even as the keyboard
-  // changes the viewport halfway through an entrance.
-  let fold;
   function open() {
     reset();
-    if (still()) return;
+    const above = attached?.start();
+    const fromBelow = !attached && mobile.matches;
     const source = origin?.()?.getBoundingClientRect();
     const rect = panel.getBoundingClientRect();
-    if (source?.width) {
+    if (attached) {
+      fold = { translate: '0 ' + (above ? 22 : -22) + 'px', scale: '.87 .68', opacity: 0 };
+    } else if (fromBelow) {
+      panel.style.removeProperty('transform-origin');
+      fold = { translate: '0 ' + Math.ceil(panel.offsetHeight + 2) + 'px', scale: '1', opacity: 1 };
+    } else if (source?.width) {
       const x = Math.min(rect.width, Math.max(0, source.left + source.width / 2 - rect.left));
       const below = source.top + source.height / 2 > rect.top + rect.height / 2;
       panel.style.transformOrigin = x + 'px ' + (below ? 'bottom' : 'top');
-      fold = { translate: '0 ' + (below ? 32 : -32) + 'px', scale: '.81 .65', opacity: 0 };
+      fold = { translate: '0 ' + (below ? 30 : -30) + 'px', scale: '.87 .68', opacity: 0 };
     } else {
       panel.style.removeProperty('transform-origin');
-      fold = mobile.matches ? { translate: '0 100%', scale: '1', opacity: 1 } :
-        { translate: '0 12px', scale: '.94', opacity: 0 };
+      fold = { translate: '0 12px', scale: '.94', opacity: 0 };
     }
+    if (still()) return;
     motion = panel.animate([
-      { ...fold, easing: 'cubic-bezier(.2,.76,.22,1)' },
-      { translate: '0 0', scale: '1 1.008', opacity: 1, offset: .78, easing: 'ease-in-out' },
+      { ...fold, easing: fromBelow ? 'cubic-bezier(.23,.72,.27,1)' : 'cubic-bezier(.22,.77,.24,1)' },
       { translate: '0 0', scale: '1', opacity: 1 }
-    ], 290);
-    dim = shade?.animate({ opacity: [0, 1] }, { duration: 220, easing: 'ease-out' });
+    ], fromBelow ? 360 : 264);
+    dim = shade?.animate({ opacity: [0, 1] }, { duration: 230, easing: 'ease-out' });
   }
-  // A slow response must not snap an already visible header to a new height.
   function resize(from) {
     if (!from || closing || start?.drag || still()) return;
     size?.cancel();
@@ -5147,86 +5278,105 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, mobile = pho
     size = panel.animate({ height: [from + 'px', to + 'px'] },
       { duration: 230, easing: 'cubic-bezier(.2,.8,.25,1)' });
   }
+  function presented() {
+    const css = getComputedStyle(panel);
+    return { translate: css.translate, scale: css.scale, opacity: css.opacity };
+  }
   function close(done) {
     if (closing) return;
     if (still()) { reset(); return done(); }
     closing = true;
     const y = start?.dy || 0;
-    // A rapid close takes over from this painted frame. Restarting at
-    // full size would flash the sheet and the backdrop for a frame.
-    const style = getComputedStyle(panel);
-    const current = { translate: style.translate, scale: style.scale, opacity: style.opacity };
+    const current = presented();
     const alpha = shade ? getComputedStyle(shade).opacity : 1;
     motion?.cancel();
     dim?.cancel();
-    const end = y ? { translate: '0 calc(50dvh + 60%)', opacity: 0, scale: '1' } :
+    const end = attached ? { ...fold, translate: y ? '0 ' + -Math.max(32, y + 18) + 'px' : fold.translate } :
+      mobile.matches ? { translate: '0 ' + Math.ceil(panel.offsetHeight + 4) + 'px', scale: '1', opacity: 1 } :
       fold || { translate: '0 32px', scale: '.95', opacity: 0 };
-    const duration = y ? Math.max(95, 205 * (1 - y / panel.offsetHeight)) : 185;
-    const options = { duration, easing: 'cubic-bezier(.38,0,.72,.55)', fill: 'forwards' };
+    const duration = y ? Math.max(105, 232 * (1 - y / panel.offsetHeight)) : attached ? 190 : 246;
+    const options = { duration, easing: 'cubic-bezier(.4,0,.74,.56)', fill: 'forwards' };
     motion = panel.animate([current, end], options);
     dim = shade?.animate({ opacity: [alpha, 0] }, options);
     motion.onfinish = () => { reset(); done(); };
   }
   function cancel() {
     if (closing || !start) return;
-    const y = start.dy;
-    const opacity = Number(shade?.style.opacity);
-    reset();
-    if (!y || still()) return;
-    const spring = { duration: 248, easing: 'cubic-bezier(.18,.84,.28,1.1)' };
-    motion = panel.animate({ translate: ['0 ' + y + 'px', '0 0'] }, spring);
-    dim = shade?.animate({ opacity: [opacity, 1] }, spring);
+    if (!start.drag) { start = null; return; }
+    const current = presented();
+    const alpha = shade ? getComputedStyle(shade).opacity : 1;
+    start = null;
+    panel.style.removeProperty('translate');
+    panel.style.removeProperty('scale');
+    shade?.style.removeProperty('opacity');
+    if (still()) return;
+    const spring = { duration: 235, easing: 'cubic-bezier(.17,.81,.28,1)' };
+    motion = panel.animate([current, { translate: '0 0', scale: '1', opacity: 1 }], spring);
+    dim = shade?.animate({ opacity: [alpha, 1] }, spring);
   }
-
-  // Only take over a downward gesture that *starts* at the top. Let the
-  // scroller finish a normal scroll even if it later reaches its boundary.
   function begin(target, point, time) {
     if (closing || blocked?.() || root.hasAttribute('data-zoomed') ||
-        target.closest('input,textarea,button,select,summary,a,label,[contenteditable]') ||
-        (!grip.contains(target) && (!scroll?.contains(target) || scroll.scrollTop > 0 || target.closest('.content')?.scrollTop > 0 || !getSelection()?.isCollapsed))) return;
-    start = { x: point.clientX, y: point.clientY, t: time, dy: 0 };
+        target.closest('input,textarea,button,select,summary,a,label,[contenteditable]')) return;
+    if (start) cancel();
+    const handle = grip.contains(target);
+    // Upward finger movement belongs to the scrolling list, not the upper
+    // sheet. Only its dedicated handle can dismiss it in that direction.
+    if (!handle && (attached || !scroll?.contains(target) || scroll.scrollTop > 1 ||
+        target.closest('.content')?.scrollTop > 1 || !getSelection()?.isCollapsed)) return;
+    start = { handle, x: point.clientX, y: point.clientY, dy: 0, samples: [{t:time, y:0}] };
   }
   function move(e, point) {
     if (!start || closing) return;
     if (!point || !e.cancelable || blocked?.()) return cancel();
-    if (start.sideways) return e.preventDefault();
     const dx = Math.abs(point.clientX - start.x);
-    const dy = point.clientY - start.y;
+    const dy = direction * (point.clientY - start.y);
     if (!start.drag) {
-      if (Math.max(dx, Math.abs(dy)) < 6) return;
-      if (dy < dx * 1.5 || dy <= 0) {
-        // A horizontal flick on a handle has no action. Don't let Chromium
-        // treat the next tap (for example, Close) as a stop-scroll tap.
-        if (dx > Math.abs(dy) && grip.contains(e.target)) {
-          start.sideways = true;
-          return e.preventDefault();
-        }
-        return cancel();
+      if (dx < 4 && Math.abs(dy) < 4) return;
+      if (start.handle) {
+        // A grip owns the gesture but stays undecided through small
+        // sideways motion. Classify from the net path, not its first step.
+        e.preventDefault();
+      } else if ((dy < -6 && -dy > dx) || (dx >= 15 && dx > Math.abs(dy) * 1.25)) {
+        start = null;
+        return;
       }
+      if (dy < 6 || dy < dx * (start.handle ? .9 : 1.3)) return;
+      const visual = presented();
+      const shift = visual.translate.split(' ')[1] || '0';
+      start.offset = (parseFloat(shift) || 0) * (shift.endsWith('%') ? panel.offsetHeight / 100 : 1);
+      panel.style.scale = visual.scale;
       motion?.cancel();
       dim?.cancel();
+      size?.cancel();
       start.drag = true;
       start.height = panel.offsetHeight;
     }
     e.preventDefault();
     start.dy = Math.max(0, dy);
-    panel.style.translate = '0 ' + start.dy + 'px';
-    if (shade) shade.style.opacity = Math.max(.1, 1 - start.dy / start.height);
+    start.samples.push({t:e.timeStamp, y:dy});
+    while (start.samples.length > 2 && e.timeStamp - start.samples[1].t > 100) start.samples.shift();
+    panel.style.translate = '0 ' + (start.offset + direction * start.dy) + 'px';
+    if (shade) shade.style.opacity = Math.max(.12, 1 - start.dy / start.height);
   }
   function release(e) {
     if (!start || closing) return;
     if (e.touches?.length) return cancel();
-    const { dy, height, t } = start;
-    if (start.drag && e.cancelable) e.preventDefault();
-    if (start.drag && !blocked?.() &&
-        (dy >= Math.min(116, Math.max(56, height * .23)) || (dy >= 32 && dy > .65 * (e.timeStamp - t)))) {
+    if (!start.drag) return cancel();
+    if (e.cancelable) e.preventDefault();
+    const point = e.changedTouches?.[0] || e;
+    const dx = Math.abs(point.clientX - start.x);
+    const dy = direction * (point.clientY - start.y);
+    const { height, samples } = start;
+    const near = samples.find(p => e.timeStamp - p.t <= 110 && e.timeStamp - p.t >= 8);
+    const velocity = near ? (dy - near.y) / (e.timeStamp - near.t) : 0;
+    const travel = attached ? Math.min(50, Math.max(32, height * .13)) : Math.min(72, Math.max(38, height * .16));
+    if (!blocked?.() && dy >= dx * .88 && (dy >= travel || (dy >= 23 && velocity >= .44))) {
+      start.dy = dy;
       dismiss();
     } else cancel();
   }
   panel.addEventListener('touchstart', e => {
     if (e.touches.length !== 1) return cancel();
-    // Touch target adjustment can redirect a grab of the picker handle to
-    // the search field just below it. Never start on the actual field.
     const point = e.touches[0];
     const target = document.elementFromPoint(point.clientX, point.clientY);
     if (target && panel.contains(target)) begin(target, point, e.timeStamp);

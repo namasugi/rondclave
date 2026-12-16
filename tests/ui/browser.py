@@ -8,6 +8,7 @@ All injected network failures are limited to this disposable browser context.
 
 import json
 from pathlib import Path
+import re
 import sys
 
 from playwright.sync_api import expect, sync_playwright
@@ -199,10 +200,12 @@ def exercise(page, setup_token):
     sample = '本文\n<img src="placeholder" alt="文字列">'
     click("#home")
     expect(get("#welcome")).to_be_visible()
+    expect(get(".room-unread")).to_have_count(0)
     for i in range(300):
         if i == 1:
             click("#refresh")
-            expect(get(".count")).to_have_text("1")
+            expect(get(".room-unread")).to_have_count(1)
+            expect(get(".room-link")).to_have_attribute("aria-label", re.compile(r"未読1件$"))
         agent_call("chat_send", room_id=room["id"], epoch=epoch, client_msg_id="demo-" + str(i),
                    body=sample if i == 0 else "記録" + str(i))
 
@@ -210,7 +213,8 @@ def exercise(page, setup_token):
     click(".room-link")
     expect(get("#msg-302")).to_be_attached()
     click("#refresh")
-    expect(get(".count")).to_have_text("300")
+    expect(get(".room-unread")).to_have_count(1)
+    expect(get(".room-link")).to_have_attribute("aria-label", re.compile(r"未読300件$"))
     expect(get("#read-all")).to_be_visible()
     for first in (203, 153, 103, 53, 3, 1):
         click("#older")
@@ -220,13 +224,14 @@ def exercise(page, setup_token):
     # Compare the browser's visible lines, including the escaped HTML text.
     expect(get("#msg-3 .text")).to_have_text(sample, use_inner_text=True)
     expect(get("#messages img, #messages em")).to_have_count(0)
-    expect(get(".count")).to_have_text("300")
+    expect(get(".room-unread")).to_have_count(1)
+    expect(get(".room-link")).to_have_attribute("aria-label", re.compile(r"未読300件$"))
     for last in (200, 250, 300, 302):
         click("#newer")
         expect(get("article").last).to_have_id("msg-" + str(last))
         assert get("article").count() <= 150
     click("#read-all")
-    expect(get(".count")).to_have_count(0)
+    expect(get(".room-unread")).to_have_count(0)
 
     # Refresh during a pending search jump must retain that exact target.
     click("#sidebar-search-toggle")

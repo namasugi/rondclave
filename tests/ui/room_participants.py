@@ -102,6 +102,9 @@ def run(cloud):
         # Rotated monograms create stacking contexts. They must scroll behind
         # the sticky header, never across its heading or close control.
         assert owner.locator("#room-info").evaluate("""async panel => {
+            // getBoundingClientRect is scaled during the anchored entrance,
+            // but scrollTop is in unscaled layout units.
+            await Promise.all(panel.getAnimations().map(a => a.finished.catch(() => {})));
             const head = panel.querySelector('#info-grip');
             const avatar = panel.querySelector('#room-participants .avatar');
             panel.scrollTop = avatar.getBoundingClientRect().top - head.getBoundingClientRect().top - 8;

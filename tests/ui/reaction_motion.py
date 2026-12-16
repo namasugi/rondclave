@@ -4,7 +4,7 @@
 from playwright.sync_api import expect
 
 from chat_features import run, e2e
-from ui.passkey_fixture import sidebar_tap, close_sidebar
+from ui.passkey_fixture import sidebar_tap, close_sidebar, open_sidebar
 
 
 def exercise(page, session):
@@ -116,7 +116,8 @@ def exercise(page, session):
     assert count("#emoji-dialog") == 4 and count(".reaction") == 1
     assert page.evaluate("stamps.filter(([slot, scale]) => slot === '.reaction-glyph' && scale > 1.4).length") == 3
 
-    sidebar_tap(page, ".room-more")
+    open_sidebar(page)
+    page.locator(".room-more").press("Enter")
     page.get_by_role("button", name="ピン留め", exact=True).tap()
     expect(page.locator("#room-actions")).to_be_hidden()
     expect(page.locator(".room-link")).to_have_attribute("data-pinned", "")

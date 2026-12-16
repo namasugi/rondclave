@@ -108,6 +108,12 @@ def exercise(page, session):
     position = feed.evaluate("f => f.scrollTop")
     assert abs(position - 100) <= 1, position
     hide.tap()
+    # Blur arrives before the last resize. Each intermediate frame follows
+    # the visible viewport, even after crossing the opening threshold.
+    for height, top in [(442, 20), (512, 12), (650, 0), (750, 0), (784, 0)]:
+        report(height, top)
+        check(top, height)
+        expect(hide).to_be_visible()
     report(797)
     check(0, 797, 160)
     expect(field).not_to_be_focused()

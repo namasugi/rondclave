@@ -42,8 +42,8 @@ def exercise(page, session):
     }""")
     cdp = None if "--webkit" in sys.argv else page.context.new_cdp_session(page)
 
-    def swipe(x, delta, height=y):
-        def dispatch(kind, client_x):
+    def swipe(x, delta, height=y, drift=False):
+        def dispatch(kind, client_x, height=height):
             if cdp:
                 cdp.send("Input.dispatchTouchEvent", {
                     "type": "touch" + kind,
@@ -58,6 +58,8 @@ def exercise(page, session):
                 }""", [{"Start": "down", "Move": "move", "End": "up"}[kind], client_x, height])
 
         dispatch("Start", x)
+        if drift:
+            dispatch("Move", x + (2 if delta > 0 else -2), height + 11)
         for step in range(1, 6):
             dispatch("Move", x + delta * step / 5)
         dispatch("End", x + delta)
@@ -66,19 +68,19 @@ def exercise(page, session):
             await Promise.all(el.getAnimations().map(a => a.finished.catch(() => {})));
         }""")
 
-    for x, delta in ((4, 150), (27, 128), (width - 4, -150)):
+    for x, delta in ((3, 150), (7, 128), (width - 3, -150)):
         swipe(x, delta)
         expect(drawer).to_be_hidden()
     # Only cancellable starts at the outer edge are suppressed.
-    assert page.evaluate("""y => [4, innerWidth - 4].every(clientX => {
+    assert page.evaluate("""y => [3, innerWidth - 3].every(clientX => {
         const event = new Event('touchstart', { bubbles: true, cancelable: true });
         Object.defineProperty(event, 'touches', { value: [{ clientX }] });
         return !document.elementFromPoint(clientX, y).dispatchEvent(event);
     })""", y)
 
-    swipe(35, 130)
+    swipe(9, 130)
     expect(drawer).to_be_visible()
-    swipe(width - 4, -150)
+    swipe(width - 3, -150)
     expect(drawer).to_be_visible()
     # Emulate a wider safe area, e.g. landscape on a notched phone. Use the
     # drawer backdrop, which is not itself padded by the app's safe area.
@@ -103,8 +105,29 @@ def exercise(page, session):
     page.locator("#cancel-room").press("Enter")
     expect(field).to_be_hidden()
     panel.evaluate("n => n.querySelector('.sidebar-body').scrollTop = 0")
-    swipe(185, -138)
+    swipe(width - 9, -138)
     expect(drawer).to_be_hidden()
+    opener = page.locator("#open-drawer")
+    opener.tap()
+    expect(drawer).to_be_visible()
+    page.locator("#drawer-fold").tap()
+    expect(drawer).to_be_hidden()
+    expect(opener).to_be_focused()
+    expect(opener).to_have_css("outline-style", "none")
+    opener.press("Enter")
+    expect(drawer).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(drawer).to_be_hidden()
+    expect(opener).to_be_focused()
+    expect(opener).to_have_css("outline-style", "solid")
+
+    for w in (320, 430):
+        page.set_viewport_size({"width": w, "height": 700})
+        swipe(9, 130, 300, drift=not cdp)
+        expect(drawer).to_be_visible()
+        swipe(w - 9, -130, 300, drift=not cdp)
+        expect(drawer).to_be_hidden()
+
     assert page.evaluate("[history.length, history.state]") == history
 
     # No artificial route markers, and no navigation trap.

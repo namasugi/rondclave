@@ -11,6 +11,8 @@
   --nav: clamp(248px, 21vw, 304px);
   --gutter: max(32px, (100% - 810px) / 2);
   --safe-top: env(safe-area-inset-top, 0px);
+  --panel-safe-left: env(safe-area-inset-left, 0px);
+  --panel-safe-right: env(safe-area-inset-right, 0px);
   --bottom: env(safe-area-inset-bottom, 0px);
   --control-radius: 9px 7px 9px 7px / 7px 9px 7px 9px;
   --seal-radius: 46% 54% 49% 51% / 52% 45% 55% 48%;
@@ -192,6 +194,7 @@ main { position:relative; grid-area:main; background:var(--ink) }
 #latest .icon { width:23px; height:23px }
 .folio .icon { width:16px; height:16px }
 #composer {
+  --composer-rest-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   display: grid; grid-template: minmax(0, 1fr) auto auto / minmax(0, 1fr); grid-row: -2 / -1; min-width: 0;
   padding: 10px var(--gutter) calc(16px + var(--bottom)); max-height: calc(var(--screen-height, 100dvh) * .52);
 }
@@ -423,7 +426,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   .meta strong { font-size: 15px }
   .text { font-size: 16px; line-height: 1.62 }
   .quote { margin-top: 6px; padding-inline: 8px; min-height: 44px }
-  #composer { padding: 8px 12px calc(10px + var(--bottom)); background: var(--ink) }
+  #composer { --composer-rest-bottom:calc(10px + env(safe-area-inset-bottom, 0px)); padding: 8px 12px calc(10px + var(--bottom)); background: var(--ink) }
   .write-line { border-radius: 2px; padding: 5px }
   #body { padding: 10px }
   #send { padding: 0 }
@@ -434,14 +437,12 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   #send .icon { width: 22px; height: 22px }
   #send.retry-send svg { display: none }
   .note { font-size: 12px; margin-top: 5px }
-  #room-info { top: auto; max-height: 88%; width: 100%; padding: 0 22px calc(24px + var(--bottom)); border-radius: 16px 16px 0 0 }
   #info-grip { position: sticky; top: 0; z-index: 1; padding-top: 16px; background: var(--shell) }
   #create-grip { padding:22px 0 8px; margin-top:-20px }
   .grip::before {
     content: ""; position: absolute; width: 38px; height: 4px; left: calc(50% - 19px);
     top: 9px; border-radius: 4px; background: var(--edge);
   }
-  #room-info, #inbox-card { transform-origin: bottom }
   #context-name { margin-top: 8px }
 }
 @media (max-width: 800px) {
@@ -462,7 +463,10 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 :root[data-typing] { --bottom: 0px }
 :root[data-typing] #hide-keys { display: inline-flex }
 :root[data-typing] .room-info p { display: none }
-:root[data-typing] #composer { max-height: min(244px, var(--screen-height, 100dvh) * .50); padding-block: 5px }
+:root[data-typing] #composer { max-height: min(244px, var(--screen-height, 100dvh) * .50); padding-block: 5px;
+  padding-bottom: max(5px, calc(var(--composer-rest-bottom) - var(--keyboard-travel, 0px))) }
+:root[data-installed][data-typing] #composer {
+  padding-bottom: max(5px, calc(max(10px, env(safe-area-inset-bottom, 0px)) - var(--keyboard-travel, 0px))) }
 :root[data-typing] #body { max-height: max(45px, min(var(--screen-height, 100dvh) * .18, 110px)) }
 :root[data-typing] .note { display: none }
 :root[data-typing] #draft-files { margin-block: 2px }
@@ -474,7 +478,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   :is(#room,.pane) .pane-header { padding-block:2px; min-height:48px }
   #open-drawer { top:2px }
   .room-info p, .note { display: none }
-  #composer { padding-block:5px max(5px,var(--bottom)); max-height:49dvh }
+  #composer { --composer-rest-bottom:max(5px,env(safe-area-inset-bottom, 0px)); padding-block:5px max(5px,var(--bottom)); max-height:49dvh }
   #body { max-height: 15dvh }
   #login { padding-block: 18px; gap: 12px }
 }
@@ -541,7 +545,21 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   position:absolute; pointer-events:none; bottom:0; left:0; width:100%; max-width:104px;
   height:6px; color:var(--accent); transform:rotate(-1.5deg);
 }
-.count { margin-inline-start:auto; flex:none; color:var(--accent); font:700 13px/1.5 var(--mono) }
+#rooms > .room-tile { position:relative }
+#rooms .room-link { grid-column:1 / -1; padding-inline-end:19px }
+.room-unread {
+  margin-inline-start:auto; flex:none; width:8px; height:8px;
+  background:var(--good); border-radius:54% 46% 48% 52%;
+}
+#rooms .room-action-access {
+  position:absolute; inset-inline-end:0; inset-block-start:0;
+  pointer-events:none; clip-path:inset(50%); font-size:12px;
+}
+#rooms .room-action-access:focus-visible {
+  z-index:1; clip-path:none; pointer-events:auto;
+  background:var(--paper); color:var(--text);
+  outline-offset:-3px;
+}
 .sidebar-footer { position:relative; flex:none; display:grid; padding:0 14px 10px }
 .sidebar-footer::before {
   content:""; position:absolute; inset:auto 0 100%; height:10px; pointer-events:none;
@@ -867,7 +885,20 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #inbox-title, #settings-title { display:flex; align-items:center; gap:10px; margin-right:auto; font-size:20px; font-weight:600 }
 #inbox-title .icon { color:var(--accent); width:22px; height:22px }
 #inbox-card #alert, .layer-card #alert { flex:none; max-height:min(6em,24%); overflow:auto; overscroll-behavior:contain }
-#inbox-card { min-height:min(188px,92%) }
+/* Anchored sheets clip inside the visible viewport, not its bottom edge. */
+#notifications { padding:0 }
+#inbox-card, #room-info[data-sheet] {
+  position:absolute; left:var(--panel-left,8px); right:auto;
+  top:var(--panel-top,8px); bottom:var(--panel-bottom,auto);
+  width:var(--panel-width,min(420px,calc(100% - 16px)));
+  max-height:var(--panel-height,calc(100% - 16px));
+  border:0; border-radius:16px;
+  box-shadow:0 14px 46px var(--board-shadow);
+}
+#inbox-card { min-height:min(154px,var(--panel-height,100%)) }
+#room-info[data-sheet] { padding:0 18px 18px; overflow-y:auto; overscroll-behavior:contain }
+#room-info[data-sheet] #info-grip { position:sticky; top:0; z-index:1; padding-block:14px 6px; background:var(--shell) }
+
 #manage-card { width:min(724px,100%); height:min(860px,100%); max-height:100% }
 #manage-card .pane { grid-template-rows:minmax(0,1fr); flex:auto; height:auto; background:var(--ink) }
 #settings-title { margin-block:0 }
@@ -879,8 +910,8 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #inbox-clear:not([hidden]) + #inbox-status { text-align:center }
 #inbox-status { padding:8px 0 24px; color:var(--text); font-size:15px }
 @media(max-width:760px) {
-  #notifications, .layer { padding:max(12px,var(--safe-top)) 0 0 }
-  #inbox-card, .layer-card { align-self:end; width:100%; max-height:92%; border-radius:16px 16px 0 0 }
+  .layer { padding:max(12px,var(--safe-top)) 0 0 }
+  .layer-card { align-self:end; width:100%; max-height:92%; border-radius:16px 16px 0 0 }
   #inbox-grip, #manage-grip { padding:16px max(10px,env(safe-area-inset-right,0px)) 8px max(20px,env(safe-area-inset-left,0px)) }
   #manage-card { height:96%; max-height:96%; width:100% }
   #create { padding-inline:max(20px,env(safe-area-inset-left)) max(20px,env(safe-area-inset-right)); padding-bottom:calc(16px + var(--bottom)) }
@@ -1128,4 +1159,8 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
   @media (forced-colors:active) {
     #app button, #gate button, dialog button { border-color:ButtonText !important }
   }
+}
+
+@media (max-width: 760px) and (forced-colors: none) {
+  #open-drawer[data-pointer-focus]:focus-visible { outline: none }
 }

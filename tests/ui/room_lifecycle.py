@@ -37,7 +37,7 @@ def exercise(page, session):
 
     def menu(room):
         open_sidebar(page)
-        tile(room).locator(".room-more").tap()
+        tile(room).locator(".room-more").press("Enter")
         expect(actions).to_be_visible()
 
     cdp = None if "--webkit" in sys.argv else page.context.new_cdp_session(page)

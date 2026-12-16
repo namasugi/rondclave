@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Owner overlays on a disposable Hub: sheets.py [--cloud] [--webkit]."""
 import sys
+import time
 
 from playwright.sync_api import expect
 
@@ -19,6 +20,16 @@ def exercise(page, session):
     for i in range(16):
         e2e.post("chat_send", {"room_id": room, "body": f"投稿 {i}", "client_msg_id": f"post-{i}"})
     page.context.add_cookies([session])
+    page.add_init_script("""(() => {
+        window.sheetsOpened = [];
+        const animate = Element.prototype.animate;
+        Element.prototype.animate = function(frames, options) {
+            if (['manage-card','create'].includes(this.id) && Array.isArray(frames)) {
+                window.sheetsOpened.push([this.id, frames[0].translate, this.offsetHeight]);
+            }
+            return animate.call(this, frames, options);
+        };
+    })()""")
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
     get = page.locator
     inbox, card, bell = get("#notifications"), get("#inbox-card"), get("#bell")
@@ -32,7 +43,7 @@ def exercise(page, session):
           await new Promise(requestAnimationFrame);
         }""")
 
-    def drag(selector, dy, dx=0, cancel=False, y_offset=14):
+    def drag(selector, dy, dx=0, cancel=False, y_offset=14, points=None, step=.032):
         # Real touch, including native scroll arbitration, on Chromium. WebKit's
         # automation protocol lacks touch drags; replay the same DOM sequence.
         target = get(selector)
@@ -41,30 +52,46 @@ def exercise(page, session):
           return [r.x + r.width * .42, r.y + offset];
         }""", y_offset)
         assert target.evaluate("(n,[x,y]) => n.contains(document.elementFromPoint(x,y))", [x, y])
+        points = points or [[dx*i/5, dy*i/5] for i in range(1, 6)]
         if cdp:
-            def dispatch(kind, points):
-                cdp.send("Input.dispatchTouchEvent", {"type": "touch" + kind, "touchPoints": points})
+            stamp = time.time()
+
+            def dispatch(kind, positions):
+                nonlocal stamp
+                cdp.send("Input.dispatchTouchEvent", {"type": "touch" + kind, "touchPoints": positions,
+                                                      "timestamp": stamp})
+                stamp += step
             dispatch("Start", [{"x": x, "y": y}])
-            for i in range(1, 6):
-                dispatch("Move", [{"x": x + dx*i/5, "y": y + dy*i/5}])
+            for a, b in points:
+                dispatch("Move", [{"x": x + a, "y": y + b}])
             dispatch("Cancel" if cancel else "End", [])
         else:
-            page.evaluate("""([x,y,dx,dy,cancel]) => {
+            page.evaluate("""([x,y,points,cancel,step]) => {
               const target = document.elementFromPoint(x,y);
-              function send(type, touches) {
+              let stamp = performance.now(), last = {};
+              function send(type, point) {
                 const e = new Event(type, {bubbles:true, cancelable:true});
-                Object.defineProperty(e, 'touches', {value:touches});
+                Object.defineProperties(e, { touches:{value:point ? [point] : []},
+                  changedTouches:{value:[point || last]}, timeStamp:{value:stamp} });
+                stamp += step * 1000;
                 target.dispatchEvent(e);
+                if (point) last = point;
               }
-              send('touchstart', [{clientX:x,clientY:y}]);
-              send('touchmove', [{clientX:x+dx,clientY:y+dy}]);
-              send(cancel ? 'touchcancel' : 'touchend', []);
-            }""", [x, y, dx, dy, cancel])
+              send('touchstart', {clientX:x,clientY:y});
+              points.forEach(([a,b]) => send('touchmove', {clientX:x+a,clientY:y+b}));
+              send(cancel ? 'touchcancel' : 'touchend', null);
+            }""", [x, y, points, cancel, step])
+
+    def anchored(panel, trigger):
+        box, source = panel.bounding_box(), trigger.bounding_box()
+        assert abs(box["y"] - source["y"] - source["height"] - 8) <= 2, (box, source)
+        assert box["x"] <= source["x"] + source["width"] / 2 <= box["x"] + box["width"], (box, source)
 
     def opened():
         sidebar_tap(page, bell)
         expect(page.get_by_role("dialog", name="お知らせ")).to_be_visible()
         settled(card)
+        anchored(card, bell)
         expect(get("#close-inbox")).to_be_focused()
         assert inbox.evaluate("d => d.matches(':modal')")
         assert card.evaluate("""c => {
@@ -90,7 +117,15 @@ def exercise(page, session):
         settled(get("#manage-card"))
         assert get("#management").evaluate("d=>d.matches(':modal')")
         if how == "swipe":
-            drag("#manage-grip", 180)
+            assert page.evaluate("""sheetsOpened.some(([id, pos, h]) =>
+                id === 'manage-card' && parseFloat(pos.split(' ')[1]) >= h)""")
+            drag("#manage-grip", 0, 55)
+            expect(get("#management")).to_be_visible()
+            drag("#manage-grip", 8, points=[[8,0],[12,18],[12,54],[12,8]])
+            settled(get("#manage-card"))
+            expect(get("#management")).to_be_visible()
+            # The first x-motion is deliberate, but it isn't a permanent lock.
+            drag("#manage-grip", 72, points=[[11,2],[12,14],[12,38],[12,72]], step=.065)
         elif how == "escape":
             page.keyboard.press("Escape")
         else:
@@ -107,8 +142,10 @@ def exercise(page, session):
     sidebar_tap(page, "#add-room")
     settled(get("#create"))
     assert get("#create-dialog").evaluate("d=>d.matches(':modal')")
+    assert page.evaluate("""sheetsOpened.some(([id, pos, h]) =>
+        id === 'create' && parseFloat(pos.split(' ')[1]) >= h)""")
     get("#room-name").fill("あとで作る")
-    drag("#create-grip", 142)
+    drag("#create-grip", 32, points=[[7,0],[9,6],[10,16],[10,24],[10,32]], step=.009)
     expect(get("#create")).to_be_hidden()
     sidebar_tap(page, "#add-room")
     expect(get("#room-name")).to_have_value("あとで作る")
@@ -123,23 +160,23 @@ def exercise(page, session):
     opened()
     expect(get("#inbox-status")).to_have_text("参加申請はありません。")
     expect(get("#inbox-clear")).to_be_visible()
-    assert abs(card.bounding_box()["y"] + card.bounding_box()["height"] - 780) <= 1
+    assert card.bounding_box()["y"] < 150
     assert "未送信" not in page.evaluate("JSON.stringify(history.state)")
-    drag("#inbox-grip", 24)
+    drag("#inbox-grip", -15)
     settled(card)
-    drag("#inbox-grip", 40, 95)
+    drag("#inbox-grip", -28, 78)
     settled(card)
-    drag("#inbox-grip", 86, cancel=True)
+    drag("#inbox-grip", -54, cancel=True)
     settled(card)
     expect(inbox).to_be_visible()
-    drag("#inbox-grip", 106)
+    drag("#inbox-grip", -62, points=[[8,-1],[9,-14],[10,-31],[10,-62]])
     closed()
     assert abs(feed.evaluate("f => f.scrollTop") - position) <= 1
     opened()
     page.keyboard.press("Escape")
     closed()
     opened()
-    page.touchscreen.tap(60, 100)
+    page.touchscreen.tap(60, 690)
     closed()
     opened()
     drag("#inbox-grip", 0, 120)
@@ -220,19 +257,34 @@ def exercise(page, session):
         n.scrollTop = 0;
         await new Promise(requestAnimationFrame);
     }""")
-    drag("#inbox-scroll h3", 145)
+    drag("#inbox-scroll h3", 108)
+    expect(inbox).to_be_visible()
+    drag("#inbox-grip", -63, step=.058)
     closed()
     page.unroute("**/api/admin_access")
     assert not decisions
+    # Both surfaces can be in motion briefly; the anchor follows the bell.
+    page.evaluate("""() => {
+        $('open-drawer').click();
+        $('bell').click();
+    }""")
+    expect(inbox).to_be_visible()
+    settled(get("#sidebar"))
+    settled(card)
+    anchored(card, bell)
+    page.keyboard.press("Escape")
+    closed()
 
     # Sticky header, outside dismissal, focus and no underlying room drift.
     get("#peek-mobile").tap()
     settled(panel)
     expect(get("#close-info")).to_be_focused()
-    drag("#info-grip", 23)
+    anchored(panel, get("#peek-mobile"))
+    assert panel.get_attribute("aria-modal") == "true"
+    drag("#info-grip", -16)
     settled(panel)
     expect(panel).to_be_visible()
-    drag("#info-grip", 135)
+    drag("#info-grip", -55, points=[[7,-1],[7,-15],[8,-32],[8,-55]])
     expect(panel).to_be_hidden()
     expect(get("#peek-mobile")).to_be_focused()
     expect(field).to_have_value("未送信")
@@ -250,8 +302,7 @@ def exercise(page, session):
     page.set_viewport_size({"width": 1160, "height": 740})
     opened()
     rect = card.bounding_box()
-    assert abs(rect["x"] + rect["width"]/2 - 580) < 1
-    assert abs(rect["y"] + rect["height"]/2 - 370) < 1
+    assert rect["y"] < 160
     page.keyboard.press("Escape")
     closed()
     page.emulate_media(color_scheme="light", reduced_motion="reduce")
