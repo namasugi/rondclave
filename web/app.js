@@ -167,6 +167,13 @@ function unknownControl() {
   controlNote('AIの停止状態は未確認です。接続を確認し、更新してください。');
 }
 
+function storageSize(bytes) {
+  if (bytes < 1024) return bytes + ' B';
+  const unit = bytes < 1024 ** 2 ? 1 : bytes < 1024 ** 3 ? 2 : 3;
+  return (bytes / 1024 ** unit).toLocaleString('ja-JP', {maximumFractionDigits: 1}) +
+    ' ' + ['B', 'KiB', 'MiB', 'GiB'][unit];
+}
+
 function showControl(state) {
   if (!Number.isSafeInteger(state?.epoch) || state.epoch < 0 ||
       (control && control.epoch === state.epoch && control.manual !== state.manual) ||
@@ -190,8 +197,13 @@ function showControl(state) {
     ? '推定書き込み：' + state.estimated_writes.toLocaleString('ja-JP') + ' / 停止目安 ' +
       state.guard.toLocaleString('ja-JP') + ' 行（日本時間9時更新）'
     : '無料枠保護：オフ';
-  $('usage').textContent = usage + (Number.isFinite(state.storage_bytes) && state.storage_limit
-    ? ' 保存量：' + state.storage_bytes.toLocaleString('ja-JP') + ' / 停止目安 ' + state.storage_limit.toLocaleString('ja-JP') + ' B' : '');
+  $('usage').textContent = usage;
+  if (Number.isFinite(state.storage_bytes) && state.storage_limit) {
+    const size = el('span', 'storage', '保存量：' + storageSize(state.storage_bytes) +
+      ' / 停止目安 ' + storageSize(state.storage_limit));
+    size.title = state.storage_bytes.toLocaleString('ja-JP') + ' / ' + state.storage_limit.toLocaleString('ja-JP') + ' B';
+    $('usage').append(size);
+  }
   $('hint').textContent = state.storage_full ? '容量上限・新規投稿不可' : state.paused ? 'AI停止中' : '';
   const alerts = [];
   if (requestedPause !== undefined) {
@@ -213,7 +225,7 @@ function showControl(state) {
 async function checkControl() {
   if (!me || controlBusy) return;
   const version = ++controlVersion;
-  const inbox = inboxVersion;
+  const badgeVersion = inboxVersion;
   try {
     const state = await api('chat_whoami');
     if (version !== controlVersion) return;
@@ -221,7 +233,7 @@ async function checkControl() {
       return endSession('ログイン状態が変わりました。再度ログインしてください。');
     }
     showControl(state);
-    if (isOwner() && inbox === inboxVersion && page !== 'notifications' && page !== 'agents')
+    if (isOwner() && badgeVersion === inboxVersion && !inbox.open && page !== 'agents')
       showBadge(state.pending_count);
     return state;
   } catch {
@@ -264,9 +276,17 @@ function clearToken() {
   $('issued').hidden = true;
 }
 
-const names = { welcome: '部屋一覧', search: 'メッセージ検索', notifications: 'お知らせ', agents: '参加者', settings: '管理' };
-const icons = { welcome: 'rooms-icon', room: 'room-icon', search: 'search-icon', notifications: 'bell-icon', agents: 'people', settings: 'options' };
+const names = { welcome: '部屋一覧', search: 'メッセージ検索', agents: '参加者', settings: '管理' };
+const icons = { welcome: 'rooms-icon', room: 'room-icon', search: 'search-icon', agents: 'people', settings: 'options' };
 let sheet = false, lastRoute, navKey = crypto.randomUUID?.();
+const inbox = $('notifications');
+const infoMotion = sheetMotion($('room-info'), $('info-grip'), closeSheet, {
+  scroll: $('room-info'), shade: $('scrim'), blocked: () => !sheet
+});
+const createMotion = sheetMotion($('create'), $('create-grip'), dismissCreate, { inline: true, blocked: () => creating });
+const inboxMotion = sheetMotion($('inbox-card'), $('inbox-grip'), closeInbox, {
+  scroll: $('inbox-scroll'), shade: $('inbox-shade')
+});
 
 // Only an opaque marker goes in browser history. Room names, searches,
 // drafts, credentials and message content never enter the URL or state.
@@ -281,6 +301,7 @@ function remember(next, room, seq) {
 
 function setSheet(open) {
   const isRoom = page === 'room';
+  const wasOpen = sheet;
   const wasHidden = $('room-info').hidden;
   sheet = open && isRoom && !inspector.matches;
   $('peek').hidden = !isRoom;
@@ -292,16 +313,20 @@ function setSheet(open) {
   $('scrim').hidden = !sheet;
   for (const id of ['peek', 'peek-mobile']) $(id).setAttribute('aria-expanded', String(sheet));
   for (const elem of all('#split > :is(main,nav,#identity,#sidebar)')) elem.inert = sheet;
-  if (sheet) {
+  if (!sheet) infoMotion.reset();
+  else if (!wasOpen) {
     $('room-info').scrollTop = 0;
     $('close-info').focus({ preventScroll: true });
+    infoMotion.open();
   }
 }
 function closeSheet() {
   if (!sheet) return;
-  setSheet(false);
-  if (localLevel() === 2) history.back();
-  $(phone.matches ? 'peek-mobile' : 'peek').focus({ preventScroll: true });
+  infoMotion.close(() => {
+    setSheet(false);
+    if (localLevel() === 2) history.back();
+    $(phone.matches ? 'peek-mobile' : 'peek').focus({ preventScroll: true });
+  });
 }
 function toggleSheet() {
   if (sheet) return closeSheet();
@@ -311,12 +336,13 @@ function toggleSheet() {
 $('peek').onclick = $('peek-mobile').onclick = toggleSheet;
 $('close-info').onclick = $('scrim').onclick = closeSheet;
 inspector.addEventListener('change', () => {
-  if (sheet) closeSheet();
+  if (sheet && localLevel() === 2) history.back();
   setSheet(false);
 });
 
 function navigate(next, room, seq) {
-  if ((next === 'agents' || next === 'notifications') && !isOwner()) return;
+  if (next === 'agents' && !isOwner()) return;
+  roomDrawer.reset();
   ++pageVersion;
   closeEmojiDialog(active);
   dismissSwipe();
@@ -325,7 +351,6 @@ function navigate(next, room, seq) {
     clearToken();
     clearInvite();
     if (page === 'agents') clearAccess();
-    if (page === 'notifications') clearInbox();
   }
   if (page === 'settings' && next !== page) resetProfileForm();
   closeMentions();
@@ -354,10 +379,6 @@ function navigate(next, room, seq) {
   });
   if (phone.matches && next !== 'welcome' && !$('create').hidden) editRoom(false);
   drawRooms();
-  if (next === 'notifications') {
-    $('bell').setAttribute('aria-current', 'page');
-    void loadInbox();
-  } else $('bell').removeAttribute('aria-current');
   if (next === 'agents') void run(loadAgents);
   if (next === 'settings') void loadKeys();
   if (next === 'search') $('query').focus();
@@ -370,10 +391,19 @@ function showRooms() {
 }
 function restoreRoute() {
   if (!me) return;
+  if (inboxBack || inbox.open) {
+    inboxBack = false;
+    return closeInbox();
+  }
+  // Forward should not restore approval details or discard the underlying draft.
+  if (history.state?.rclvInbox === navKey) {
+    const { rclvInbox, ...state } = history.state;
+    return history.replaceState(state, '');
+  }
   if (localLevel() === 2 && page === 'room') return setSheet(true);
   if (localLevel() === 1 && active && lastRoute?.id === active.id) {
     // Closing the sheet must not reload the page, scroll, or lose a selection.
-    return setSheet(false);
+    return closeSheet();
   }
   if (!localLevel() || !lastRoute) return navigate('welcome');
   if (lastRoute.page !== 'room') return navigate(lastRoute.page);
@@ -383,20 +413,20 @@ function restoreRoute() {
 }
 window.addEventListener('popstate', restoreRoute);
 $('home').onclick = showRooms;
-$('bell').onclick = $('review-invites').onclick = () => navigate('notifications');
+$('bell').onclick = $('review-invites').onclick = openInbox;
 $('identity').onclick = () => navigate('settings');
 all('.back').forEach(b => { b.onclick = showRooms; });
 all('nav button').forEach(b => {
   b.onclick = () => b.dataset.open === 'welcome' ? showRooms() : navigate(b.dataset.open);
 });
 document.addEventListener('keydown', e => {
-  if (!me || e.isComposing || composing || e.defaultPrevented || $('media-viewer')?.open || active?.emojiDialog) return;
+  if (!me || e.isComposing || composing || e.defaultPrevented || document.querySelector('dialog[open]')) return;
   if (e.key === 'Escape') {
     if (candidates.length) closeMentions();
     else if (swipe) dismissSwipe();
     else if (document.querySelector('.action-menu')) closeActions(true);
     else if (sheet) closeSheet();
-    else if (!$('create').hidden) editRoom(false);
+    else if (!$('create').hidden) dismissCreate();
     else if (document.activeElement.matches('input,textarea')) document.activeElement.blur();
     else if (phone.matches && page !== 'welcome') showRooms();
   } else if (!sheet && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -408,6 +438,11 @@ document.addEventListener('keydown', e => {
 // history entry (bfcache), and reject responses from the previous session.
 function endSession(message = '') {
   closeEmojiDialog(active);
+  inboxBack = false;
+  if (inbox.open) {
+    if (history.state?.rclvInbox === navKey) history.replaceState(null, '');
+    clearInbox();
+  }
   stopLive();
   ++sessionVersion;
   if (localLevel()) history.replaceState(null, '');
@@ -435,7 +470,6 @@ function endSession(message = '') {
   controlNote('');
   clearToken();
   clearAccess();
-  clearInbox();
   showBadge(0);
   ++keyVersion;
   pendingRoom = null;
@@ -464,7 +498,7 @@ function drawRooms() {
   $('markdown').disabled = !rooms.length || selector.disabled;
   if (!rooms.length) list.append(el('p', '', 'まだ部屋がありません。'));
   for (const [index, room] of rooms.entries()) {
-    const b = button('', 'room-link', () => openRoom(room));
+    const b = button('', 'room-link', () => roomDrawer.select(room));
     const number = el('span', 'folio', String(index + 1).padStart(2, '0'));
     number.setAttribute('aria-hidden', 'true');
     const label = el('span', 'room-name', (room.archived ? '［保管］' : '') + room.name);
@@ -492,17 +526,26 @@ function roomHint() {
 $('room-visibility').onchange = roomHint;
 function editRoom(open) {
   if (open && !me) return;
+  createMotion.reset();
   $('create').hidden = !open;
   $('add-room').setAttribute('aria-expanded', String(open));
   if (open) {
     $('sidebar').scrollTop = 0;
     $('room-name').focus();
+    if (phone.matches) createMotion.open();
   } else if ($('create').contains(document.activeElement)) {
     document.activeElement.blur();
   }
 }
+function dismissCreate() {
+  if (creating) return;
+  createMotion.close(() => {
+    editRoom(false);
+    $('add-room').focus({ preventScroll: true });
+  });
+}
 $('first-room').onclick = () => editRoom(true);
-$('add-room').onclick = () => editRoom($('create').hidden);
+$('add-room').onclick = () => $('create').hidden ? editRoom(true) : dismissCreate();
 // Keep the same operation key across an ambiguous transport failure.
 // A known validation/permission error is not an uncertain write.
 function rejected(e) {
@@ -524,12 +567,12 @@ $('cancel-room').onclick = () => {
   createAttempt = null;
   $('create').reset();
   updateCreate();
-  editRoom(false);
+  dismissCreate();
 };
 
 $('create').onsubmit = event => {
   event.preventDefault();
-  if (!me || $('submit-room').disabled) return;
+  if (!me || createMotion.closing || $('submit-room').disabled) return;
   const name = $('room-name').value.trim(), topic = $('topic').value.trim();
   if (!name) return notice('部屋の名前を入力してください。');
   clearNotice();
@@ -1307,7 +1350,7 @@ function actionMenu(view, msg, trigger) {
     if (!window.RondclaveEmoji) return notice('絵文字を読み込めませんでした。画面を再読み込みしてください。');
     if (active !== view || view.emojiDialog || view.reacting.has(msg.seq)) return;
     const dialog = window.RondclaveEmoji.open({
-      trigger: more, pressed: myEmoji(msg),
+      trigger: more, pressed: myEmoji(msg), sheetMotion,
       choose: glyph => react(view, view.entries.get(msg.seq), glyph),
       dismiss: () => { view.emojiDialog = null; }
     });
@@ -1484,8 +1527,8 @@ function deleteAction(view, msg, slide = false) {
   return b;
 }
 
-// A swipe reveals a button, never commits a deletion. Keep native scrolling,
-// edge navigation, pinch zoom, text selection and controls independent.
+// A left swipe reveals a button, never commits a deletion. Keep native
+// scrolling, room navigation, text selection and controls independent.
 let swipe;
 function dismissSwipe() {
   if (!swipe) return;
@@ -1537,6 +1580,148 @@ document.addEventListener('focusin', e => {
 });
 $('feed').addEventListener('scroll', dismissSwipe);
 window.addEventListener('blur', dismissSwipe);
+
+// Reuse the live room list so grants, unread counts and the active room stay
+// in sync. Opening the drawer never navigates or re-creates the conversation.
+const roomDrawer = installRoomDrawer();
+function installRoomDrawer() {
+  const dialog = $('room-drawer'), panel = $('sidebar'), shade = $('drawer-shade');
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+  let drag, motion, dim, progress = 0, swiped = false;
+
+  function mount() {
+    if (dialog.open) return;
+    dialog.append(panel);
+    dialog.showModal();
+    $('close-drawer').focus({ preventScroll: true });
+    panel.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
+  }
+  function reveal(value) {
+    progress = Math.min(1, Math.max(0, value));
+    panel.style.translate = (progress - 1) * 100 + '%';
+    shade.style.opacity = progress;
+  }
+  function stop() {
+    if (!motion) return;
+    reveal(Number(getComputedStyle(shade).opacity));
+    motion.onfinish = null;
+    motion.cancel();
+    dim.cancel();
+    motion = dim = null;
+  }
+  function reset() {
+    drag = null;
+    stop();
+    if (!dialog.open) return;
+    dialog.close();
+    $('identity').before(panel);
+    panel.style.removeProperty('translate');
+    shade.style.removeProperty('opacity');
+    progress = 0;
+  }
+  function settle(open) {
+    drag = null;
+    stop();
+    if (open) mount();
+    if (!dialog.open) return;
+    const from = progress;
+    reveal(open ? 1 : 0);
+    function done() {
+      motion = dim = null;
+      if (open) return;
+      reset();
+      if (active) void run(() => mark(active));
+    }
+    if (reduce.matches || !panel.animate || progress === from) return done();
+    // Retreat a short, abandoned drag quickly, without trapping the next tap.
+    const options = { duration: 260 * Math.abs(progress - from), easing: 'cubic-bezier(.2,.82,.28,1)' };
+    motion = panel.animate({ translate: [(from - 1) * 100 + '%', panel.style.translate] }, options);
+    dim = shade.animate({ opacity: [from, progress] }, options);
+    motion.onfinish = done;
+  }
+  function cancel() {
+    if (drag?.locked) settle(drag.closing);
+    else drag = null;
+  }
+  function eligible() {
+    return phone.matches && active && !sheet && !swipe?.open && !composing && !candidates.length &&
+      !document.hidden && !document.querySelector('dialog[open]:not(#room-drawer), .action-menu') &&
+      !document.documentElement.hasAttribute('data-zoomed') && getSelection()?.isCollapsed;
+  }
+  document.addEventListener('pointerdown', e => {
+    cancel(); // A second contact never commits the first gesture.
+    swiped = false;
+    if (e.pointerType !== 'touch' || !e.isPrimary || !eligible()) return;
+    const point = document.elementFromPoint(e.clientX, e.clientY);
+    if (dialog.open) {
+      if (!dialog.contains(point) || point.closest('#close-drawer')) return;
+    } else if (!point?.closest('#feed, #room > .pane-header') ||
+               point.closest('button:not(#open-drawer),a,pre,.md-table-wrap,.attachments,input,textarea,select,[contenteditable]')) return;
+    drag = { closing: dialog.open, id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp };
+  }, true);
+  document.addEventListener('pointermove', e => {
+    if (!drag || drag.id !== e.pointerId) return;
+    const dx = (e.clientX - drag.x) * (drag.closing ? -1 : 1), dy = Math.abs(e.clientY - drag.y);
+    if (!eligible()) return cancel();
+    if (!drag.locked) {
+      if (Math.max(Math.abs(dx), dy) < 10) return;
+      if (Math.abs(dx) < 1.8 * dy || e.timeStamp - drag.time > 400) return cancel();
+      swiped = true;
+      if (dx < 0) return cancel(); // The opposite swipe belongs to the row.
+      drag.locked = true;
+      stop();
+      if (!reduce.matches) mount();
+      drag.width = panel.offsetWidth;
+    }
+    if (!reduce.matches) reveal(drag.closing ? 1 - dx / drag.width : dx / drag.width);
+  });
+  document.addEventListener('pointerup', e => {
+    if (!drag || drag.id !== e.pointerId) return;
+    if (!drag.locked || !eligible()) return cancel();
+    const dx = (e.clientX - drag.x) * (drag.closing ? -1 : 1);
+    const accept = dx >= Math.min(112, innerWidth * .24) && dx > 1.8 * Math.abs(e.clientY - drag.y);
+    settle(accept !== drag.closing);
+  });
+  // Consume a horizontal fling only after axis lock. Otherwise Chromium
+  // can eat the user's next tap, including a tap on the revealed room list.
+  for (const surface of [$('feed'), $('open-drawer'), dialog]) surface.addEventListener('touchmove', e => {
+    if (swiped && e.cancelable && e.touches.length === 1) e.preventDefault();
+  }, { passive: false });
+  // A swipe across a room button must not also activate it.
+  dialog.addEventListener('click', e => {
+    if (swiped && e.detail) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  document.addEventListener('pointercancel', cancel);
+  document.addEventListener('visibilitychange', cancel);
+  window.addEventListener('blur', cancel);
+  phone.addEventListener('change', reset);
+  $('open-drawer').onclick = () => { if (eligible()) settle(true); };
+  $('close-drawer').onclick = shade.onclick = () => settle(false);
+  dialog.oncancel = e => { e.preventDefault(); settle(false); };
+  return {
+    reset,
+    select(room) {
+      if (dialog.open && room.id === active?.id) return settle(false);
+      return openRoom(room);
+    }
+  };
+}
+
+// WebKit may reserve pinch and edge navigation before pointermove. Only
+// intercept app gestures at normal scale, never keyboard or assistive zoom.
+if ('GestureEvent' in window && navigator.maxTouchPoints) {
+  document.addEventListener('gesturestart', e => {
+    if (e.cancelable && e.target.closest('#app, dialog') && !e.target.closest('#media-stage') &&
+        !document.documentElement.hasAttribute('data-zoomed')) e.preventDefault();
+  }, { passive: false });
+  for (const surface of [$('feed'), $('room-drawer')]) surface.addEventListener('touchstart', e => {
+    if (!phone.matches || !e.cancelable || e.touches.length !== 1 ||
+        document.documentElement.hasAttribute('data-zoomed') ||
+        e.target.closest('button,a,pre,.md-table-wrap,.attachments')) return;
+    const x = e.touches[0].clientX;
+    if (x < 16 || x > innerWidth - 16) e.preventDefault();
+  }, { passive: false });
+}
 
 function renderDeleted(article) {
   const meta = article.querySelector('.meta');
@@ -1671,7 +1856,7 @@ function atBottom() {
 // Older unread messages must not silently disappear when the latest
 // 50 items are opened. For a gap, the owner can explicitly acknowledge it.
 async function mark(view, explicit = false) {
-  if (!view || active !== view || document.hidden || !view.loaded || !view.last ||
+  if (!view || active !== view || document.hidden || inbox.open || $('room-drawer').open || !view.loaded || !view.last ||
       view.historical || view.marking || view.marked >= view.last) return;
   const room = rooms.find(r => r.id === view.id);
   // Do not mix a newer message page with an older unread count, or vice versa.
@@ -2181,6 +2366,46 @@ function issuedLink(invite) {
 
 let inboxVersion = 0;
 const pendingRows = new Map();
+let inboxTrigger, inboxBack = false, outsideInbox = false;
+
+function openInbox(event) {
+  if (!isOwner() || sheet || inbox.open || inboxBack) return;
+  inboxTrigger = event.currentTarget;
+  closeActions();
+  closeMentions();
+  dismissSwipe();
+  clearNotice();
+  // Status, including a failed confirmation number, must be inside the
+  // modal: a toast in the inert page behind it is neither readable nor live.
+  $('inbox-grip').after($('alert'));
+  $('inbox-scroll').scrollTop = 0;
+  if (phone.matches && navKey) history.pushState({ ...history.state, rclvInbox: navKey }, '');
+  inbox.showModal();
+  void loadInbox();
+  inboxMotion.open();
+}
+
+function closeInbox() {
+  if (!inbox.open || inboxMotion.closing) return;
+  ++inboxVersion;
+  inboxMotion.close(() => {
+    const trigger = inboxTrigger;
+    clearInbox();
+    if (history.state?.rclvInbox === navKey) {
+      inboxBack = true;
+      history.back();
+    }
+    (trigger.getClientRects().length ? trigger : $('bell')).focus({ preventScroll: true });
+    if (page === 'agents') void run(loadAgents);
+    if (active) void run(() => mark(active));
+  });
+}
+
+$('close-inbox').onclick = closeInbox;
+$('refresh-inbox').onclick = () => run(loadInbox, $('refresh-inbox'));
+inbox.oncancel = e => { e.preventDefault(); closeInbox(); };
+inbox.onpointerdown = e => { outsideInbox = e.target === inbox; };
+inbox.onclick = e => { if (outsideInbox && e.target === inbox) closeInbox(); };
 
 function showBadge(count) {
   if (!Number.isSafeInteger(count) || count < 0) return;
@@ -2193,10 +2418,23 @@ function showBadge(count) {
 }
 
 function clearInbox() {
+  inboxMotion.reset();
+  inbox.close();
+  clearNotice();
+  $('control-note').after($('alert'));
+  inboxTrigger = null;
+  outsideInbox = false;
   ++inboxVersion;
   pendingRows.clear();
   $('pending-invites').replaceChildren();
+  $('inbox-clear').toggleAttribute('hidden', true);
   $('inbox-status').textContent = '';
+}
+
+function updateInbox() {
+  showBadge(pendingRows.size);
+  $('inbox-clear').toggleAttribute('hidden', pendingRows.size !== 0);
+  $('inbox-status').textContent = pendingRows.size ? '' : '参加申請はありません。';
 }
 
 function removeRequest(id) {
@@ -2217,17 +2455,18 @@ function knownMethod(invite) {
 }
 
 async function loadInbox() {
-  if (!isOwner() || page !== 'notifications' || document.hidden) return;
+  if (!isOwner() || !inbox.open || inboxMotion.closing || document.hidden) return;
   const version = ++inboxVersion;
   if (!pendingRows.size && !$('inbox-status').textContent) $('inbox-status').textContent = '確認中…';
   try {
     const { invites } = await api('admin_access', { pending_only: true });
-    if (version !== inboxVersion || page !== 'notifications' || !isOwner()) return;
+    if (version !== inboxVersion || !inbox.open || !isOwner()) return;
     if (!Array.isArray(invites) || invites.some(i => i.status !== 'pending' || !i.id || !knownMethod(i) ||
         !i.display_name || !['read', 'write'].includes(i.permission) || !Number.isSafeInteger(i.expires)))
       throw new Error('inbox');
     // Keep forms and partially typed numbers mounted. A provider's display
     // name can change or disappear independently of the pending request.
+    const previousHeight = $('inbox-card').offsetHeight;
     const current = new Set(invites.map(i => i.id));
     for (const id of pendingRows.keys()) if (!current.has(id)) removeRequest(id);
     for (const invite of invites) {
@@ -2241,10 +2480,13 @@ async function loadInbox() {
       pendingRows.set(invite.id, row);
       $('pending-invites').append(row);
     }
-    showBadge(pendingRows.size);
-    $('inbox-status').textContent = pendingRows.size ? '' : '参加申請はありません。';
+    updateInbox();
+    inboxMotion.resize(previousHeight);
   } catch {
-    if (version === inboxVersion) $('inbox-status').textContent = '申請を確認できません。画面上部の更新をお試しください。';
+    if (version === inboxVersion) {
+      $('inbox-clear').toggleAttribute('hidden', true);
+      $('inbox-status').textContent = '申請を確認できません。上の更新ボタンをお試しください。';
+    }
   }
 }
 
@@ -2298,7 +2540,7 @@ function requestRow(invite) {
   row.append(line, form);
 
   async function decide(accept) {
-    if (!isOwner() || !row.isConnected || approve.disabled) return;
+    if (!isOwner() || !inbox.open || inboxMotion.closing || !row.isConnected || approve.disabled) return;
     const question = accept ? '参加を「' + permissionLabels[invite.permission] + '」で承認しますか？' :
       '参加申請を却下しますか？ 再申請には新しい招待が必要です。';
     const caution = accept && invite.sso && invite.sso.email_verified !== true
@@ -2319,9 +2561,12 @@ function requestRow(invite) {
         if (result?.ok !== true) throw new Error('reject');
       }
       ++inboxVersion;
-      if (page === 'notifications') {
+      if (inbox.open) {
+        const previousHeight = $('inbox-card').offsetHeight;
         removeRequest(invite.id);
-        showBadge(pendingRows.size);
+        updateInbox();
+        inboxMotion.resize(previousHeight);
+        if (!inbox.contains(document.activeElement)) $('close-inbox').focus({ preventScroll: true });
       }
       notice(accept ? 'メンバーの参加を承認しました。' : '参加申請を却下しました。');
     } catch (e) {
@@ -2330,7 +2575,7 @@ function requestRow(invite) {
       notice('番号が一致しません。本人に確認してください。5回間違えると招待が無効になります。');
     } finally {
       if (session === sessionVersion && isOwner()) {
-        if (page === 'notifications') await loadInbox();
+        if (inbox.open) await loadInbox();
         else if (page === 'agents') await loadAgents();
         else await checkControl();
       }
@@ -2381,7 +2626,7 @@ function drawAccess(access, agents) {
   if (!Array.isArray(invites) || !Array.isArray(members) || !Array.isArray(rules)) throw new Error('access');
   if (inviteId && !invites.some(i => i.id === inviteId && i.status === 'issued')) clearInvite();
 
-  showBadge(invites.filter(i => i.status === 'pending').length);
+  if (!inbox.open) showBadge(invites.filter(i => i.status === 'pending').length);
 
   // Keep the owner's current grant selection across unchanged polls.
   const roster = [...members, ...agents.filter(a => !a.disabled).map(a => ({
@@ -2943,8 +3188,8 @@ async function refreshView() {
     if (room) return openRoom(room);
     notice('この部屋には参加できなくなりました。');
   }
-  if (page === 'agents') await loadAgents();
-  if (page === 'notifications') await loadInbox();
+  if (inbox.open) await loadInbox();
+  else if (page === 'agents') await loadAgents();
   if (page === 'settings') await loadKeys();
   if (version !== syncVersion || !me) return;
   // The participant list carries only profile revisions, not image bytes.
@@ -3096,7 +3341,7 @@ $('logout').onclick = () => run(async () => {
   }
 }, $('logout'));
 // Keep the fixed controls inside the visible viewport when the on-screen
-// keyboard overlays the layout. Pinch zoom is owned entirely by the browser.
+// keyboard overlays the layout. Don't fight browser or accessibility zoom.
 function growComposer() {
   const field = $('body');
   if (!active || !field.clientWidth) return;
@@ -3181,27 +3426,154 @@ document.addEventListener('focusin', fitScreen);
 document.addEventListener('focusout', fitScreen);
 $('hide-keys').onclick = () => $('body').blur();
 
-// Vertical gestures are opt-in on the sheet grip and header only.
-// Message text, editable fields, controls, and multi-touch stay native.
-function pullDown(surface, finish) {
-  let start;
-  surface.addEventListener('pointerdown', e => {
-    start = null;
-    if (!phone.matches || !e.isPrimary || e.pointerType !== 'touch' ||
-        e.target.closest('input,textarea,button,select')) return;
-    start = e;
-    surface.setPointerCapture(e.pointerId);
+// Open from a compact header, expand quickly, then settle. Translate and
+// scale are independent of the transform used to position the emoji picker.
+function sheetMotion(panel, grip, dismiss, { scroll, shade, inline, mobile = phone, blocked } = {}) {
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  let motion, dim, size, start, closing = false;
+  const still = () => reduced.matches || !panel.animate || (inline && !mobile.matches);
+  function reset() {
+    if (motion) motion.onfinish = null;
+    motion?.cancel();
+    dim?.cancel();
+    size?.cancel();
+    motion = dim = size = start = null;
+    closing = false;
+    panel.style.removeProperty('translate');
+    shade?.style.removeProperty('opacity');
+  }
+  function open() {
+    reset();
+    if (still()) return;
+    const rise = mobile.matches && !inline;
+    const folded = 'inset(0 0 calc(100% - 56px) 0 round 16px)';
+    const full = 'inset(0 0 0 0 round 0px)';
+    motion = panel.animate([
+      { translate: rise ? '0 102%' : '0 -10px', scale: '.94', clipPath: folded, opacity: rise ? 1 : 0,
+        easing: 'cubic-bezier(.22,.72,.26,1)' },
+      { translate: '0 0', scale: '1 1.008', clipPath: full, opacity: 1, offset: .72, easing: 'ease-in-out' },
+      { translate: '0 0', scale: '1', clipPath: full, opacity: 1 }
+    ], 300);
+    dim = shade?.animate({ opacity: [0, 1] }, { duration: 220, easing: 'ease-out' });
+  }
+  // A slow response must not snap an already visible header to a new height.
+  function resize(from) {
+    if (!from || closing || start?.drag || still() || (motion?.currentTime ?? 100) < 60) return;
+    size?.cancel();
+    const to = panel.offsetHeight;
+    if (Math.abs(from - to) < 8) return;
+    size = panel.animate({ height: [from + 'px', to + 'px'] },
+      { duration: 230, easing: 'cubic-bezier(.2,.8,.25,1)' });
+  }
+  function close(done) {
+    if (closing) return;
+    if (still()) { reset(); return done(); }
+    closing = true;
+    const y = start?.dy || 0;
+    const slide = (mobile.matches || y) && !inline;
+    const end = slide ? { translate: mobile.matches ? '0 103%' : '0 calc(50dvh + 60%)' } : {
+      translate: y ? '0 ' + (y + 28) + 'px' : '0 -8px', scale: '.95', opacity: 0,
+      clipPath: 'inset(0 0 calc(100% - 56px) 0 round 16px)'
+    };
+    const duration = y ? Math.max(100, 210 * (1 - y / panel.offsetHeight)) : 195;
+    const options = { duration, easing: 'cubic-bezier(.36,0,.72,.4)', fill: 'forwards' };
+    motion = panel.animate([slide ? {} : { clipPath: 'inset(0 0 0 0 round 0px)' }, end], options);
+    dim = shade?.animate([{}, { opacity: 0 }], options);
+    motion.onfinish = () => { reset(); done(); };
+  }
+  function cancel() {
+    if (closing || !start) return;
+    const y = start.dy;
+    const opacity = Number(shade?.style.opacity);
+    reset();
+    if (!y || still()) return;
+    const spring = { duration: 248, easing: 'cubic-bezier(.18,.84,.28,1.1)' };
+    motion = panel.animate({ translate: ['0 ' + y + 'px', '0 0'] }, spring);
+    dim = shade?.animate({ opacity: [opacity, 1] }, spring);
+  }
+
+  // Only take over a downward gesture that *starts* at the top. Let the
+  // scroller finish a normal scroll even if it later reaches its boundary.
+  function begin(target, point, time) {
+    if (closing || blocked?.() || (inline && !mobile.matches) || root.hasAttribute('data-zoomed') ||
+        target.closest('input,textarea,button,select,summary,a,label,[contenteditable]') ||
+        (!grip.contains(target) && (!scroll?.contains(target) || scroll.scrollTop > 0 || !getSelection()?.isCollapsed))) return;
+    start = { x: point.clientX, y: point.clientY, t: time, dy: 0 };
+  }
+  function move(e, point) {
+    if (!start || closing) return;
+    if (!point || !e.cancelable || blocked?.()) return cancel();
+    if (start.sideways) return e.preventDefault();
+    const dx = Math.abs(point.clientX - start.x);
+    const dy = point.clientY - start.y;
+    if (!start.drag) {
+      if (Math.max(dx, Math.abs(dy)) < 6) return;
+      if (dy < dx * 1.5 || dy <= 0) {
+        // A horizontal flick on a handle has no action. Don't let Chromium
+        // treat the next tap (for example, Close) as a stop-scroll tap.
+        if (dx > Math.abs(dy) && grip.contains(e.target)) {
+          start.sideways = true;
+          return e.preventDefault();
+        }
+        return cancel();
+      }
+      motion?.cancel();
+      dim?.cancel();
+      start.drag = true;
+      start.height = panel.offsetHeight;
+    }
+    e.preventDefault();
+    start.dy = Math.max(0, dy);
+    panel.style.translate = '0 ' + start.dy + 'px';
+    if (shade) shade.style.opacity = Math.max(.1, 1 - start.dy / start.height);
+  }
+  function release(e) {
+    if (!start || closing) return;
+    if (e.touches?.length) return cancel();
+    const { dy, height, t } = start;
+    if (start.drag && e.cancelable) e.preventDefault();
+    if (start.drag && !blocked?.() &&
+        (dy >= Math.min(116, Math.max(56, height * .23)) || (dy >= 32 && dy > .65 * (e.timeStamp - t)))) {
+      dismiss();
+    } else cancel();
+  }
+  panel.addEventListener('touchstart', e => {
+    if (e.touches.length !== 1) return cancel();
+    // Touch target adjustment can redirect a grab of the picker handle to
+    // the search field just below it. Never start on the actual field.
+    const point = e.touches[0];
+    const target = document.elementFromPoint(point.clientX, point.clientY);
+    if (target && panel.contains(target)) begin(target, point, e.timeStamp);
+  }, { passive: true });
+  panel.addEventListener('touchmove', e => move(e, e.touches.length === 1 && e.touches[0]), { passive: false });
+  panel.addEventListener('touchend', release);
+  panel.addEventListener('touchcancel', cancel);
+  grip.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'touch' || e.button || !e.isPrimary) return;
+    begin(e.target, e, e.timeStamp);
+    if (start) {
+      e.preventDefault();
+      if (e.isTrusted) grip.setPointerCapture(e.pointerId);
+    }
   });
-  surface.addEventListener('pointercancel', () => { start = null; });
-  surface.addEventListener('pointerup', e => {
-    if (!start || e.pointerId !== start.pointerId) return;
-    const dy = e.clientY - start.clientY, dx = Math.abs(e.clientX - start.clientX);
-    start = null;
-    if (dy > 54 && dy > 2 * dx) finish();
-  });
+  grip.addEventListener('pointermove', e => { if (e.pointerType !== 'touch') move(e, e); });
+  grip.addEventListener('pointerup', e => { if (e.pointerType !== 'touch') release(e); });
+  grip.addEventListener('lostpointercapture', e => { if (e.pointerType !== 'touch') cancel(); });
+  return { open, close, resize, reset, get closing() { return closing; } };
 }
-pullDown($('info-grip'), closeSheet);
-pullDown($('create-grip'), () => { if (!creating) editRoom(false); });
-pullDown($('room').querySelector('.pane-header'), () => $('body').blur());
+
+const roomHeader = $('room').querySelector('.pane-header');
+let headerStart;
+roomHeader.addEventListener('pointerdown', e => {
+  headerStart = phone.matches && e.isPrimary && e.pointerType === 'touch' && !e.target.closest('button:not(#open-drawer)') ? e : null;
+  if (headerStart && e.isTrusted && !e.target.closest('#open-drawer')) roomHeader.setPointerCapture(e.pointerId);
+});
+roomHeader.addEventListener('pointercancel', () => { headerStart = null; });
+roomHeader.addEventListener('pointerup', e => {
+  if (headerStart?.pointerId !== e.pointerId) return;
+  const dy = e.clientY - headerStart.clientY, dx = Math.abs(e.clientX - headerStart.clientX);
+  headerStart = null;
+  if (dy > 54 && dy > 2 * dx) $('body').blur();
+});
 
 void auth.init();

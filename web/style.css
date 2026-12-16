@@ -1,7 +1,7 @@
 :root {
   color-scheme: light;
   --ink: #f8f9f9; --shell: #ecefef; --tile: #fff; --paper: #f1f3f3;
-  --line: #d4dada; --edge: #889292; --text: #202928; --print: #242a29;
+  --line: #d4dada; --edge: #77817f; --text: #202928; --print: #242a29;
   --muted: #56625f; --subtle: #555e5c; --accent: #a03b2a; --good: #325c4e;
   --spot: #ecedeb; --contrast: #fff; --hover: #e2e7e6; --red-dim: #f6e5df; --warning: #892a1a;
   --mark-a: #325347; --mark-b: #73523e; --mark-c: #435068; --mark-d: #57454f;
@@ -9,6 +9,8 @@
   --nav: clamp(248px, 21vw, 304px);
   --gutter: max(32px, (100% - 810px) / 2);
   --bottom: env(safe-area-inset-bottom, 0px);
+  --control-radius: 9px 7px 9px 7px / 7px 9px 7px 9px;
+  --seal-radius: 46% 54% 49% 51% / 52% 45% 55% 48%;
   --display: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans CJK JP", system-ui, sans-serif;
   --room-title: "Iowan Old Style", "Palatino Linotype", "Palatino", "Georgia", "Noto Serif", "Times New Roman", "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -38,7 +40,7 @@ h3 { font-size: 15px }
 p { color: var(--muted); line-height: 1.75; font-size: 14px; overflow-wrap: anywhere }
 button, input, textarea, select {
   font: inherit; border: 1px solid var(--edge); background: var(--tile); color: inherit;
-  border-radius: 2px; min-height: 44px; padding: 9px 14px;
+  border-radius: var(--control-radius); min-height: 44px; padding: 9px 14px;
 }
 input, textarea, select { width: 100%; min-width: 0; font-size: 16px; display: block; background: var(--ink); letter-spacing: normal }
 input::placeholder, textarea::placeholder { color: var(--subtle); opacity: 1 }
@@ -51,8 +53,8 @@ button {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   font-size: 14px; font-weight: 600; flex-shrink: 0; line-height: 1.45;
 }
-button:disabled { opacity: .53; cursor: default }
-button:active:not(:disabled) { filter: contrast(.9) }
+button:disabled { cursor: default; color: var(--muted) }
+button:active:not(:disabled) { filter: brightness(.92) }
 :where(button, summary, [tabindex]):focus-visible, :where(input, textarea, select):focus {
   outline: 2px solid var(--accent); outline-offset: 2px;
 }
@@ -60,8 +62,11 @@ label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; color: v
 button, input, textarea, select, label, .row, .who { min-width: 0 }
 .row { display: flex; align-items: center; gap: 10px; justify-content: space-between }
 .primary { color: var(--contrast); background: var(--accent); border-color: var(--accent); font-weight: 700 }
+.primary:disabled, :is(#save-inbox, #save-grant, #markdown):disabled {
+  color: var(--muted); background: var(--paper); border-color: var(--line);
+}
 .plain { background: transparent; border: 0; padding: 0; width: 44px; color: var(--muted) }
-.mini { padding: 6px 11px; min-height: 38px; font-size: 13px; color: var(--print) }
+.mini { padding: 6px 11px; min-height: 44px; font-size: 13px; color: var(--print) }
 .icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8 }
 .brand { display: flex; align-items: center; font: 700 29px/1.15 var(--display); letter-spacing: -.045em; gap: 11px }
 .brand img { display: block; width: 36px; height: 36px }
@@ -93,11 +98,10 @@ button, input, textarea, select, label, .row, .who { min-width: 0 }
   white-space: nowrap; text-overflow: ellipsis; overflow: hidden; unicode-bidi: isolate;
 }
 #context > svg { color: var(--accent); width: 24px; height: 24px }
-#context:has([href="#room-icon"], [href="#bell-icon"]) > svg { display: none }
+#context:has([href="#room-icon"]) > svg { display: none }
 #context p { font-size: 13px }
 .tools { grid-area: actions; gap: 8px; padding-right: 23px; background: var(--ink) }
 #bell { position:relative }
-#bell[aria-current] { color:var(--accent) }
 #pending-count {
   position:absolute; top:0; right:-1px; min-width:18px; padding:0 4px; color:var(--contrast);
   background:var(--accent); border-radius:12px; font:600 12px/18px var(--mono); pointer-events:none;
@@ -106,7 +110,8 @@ button, input, textarea, select, label, .row, .who { min-width: 0 }
 #status::before { content: ""; width: 7px; height: 7px; background: var(--good); border-radius: 50% }
 #status.paused::before { background: var(--accent) }
 #status.unknown::before { background: var(--accent) }
-#control { background: transparent; color: var(--accent); border: 1px solid currentColor; padding-inline: 16px; border-radius: 4px }
+#control { background: var(--tile); color: var(--accent); border: 1px solid currentColor; padding-inline: 16px }
+#control:disabled { border-color:var(--line); color:var(--muted); background:var(--paper) }
 #control::before { content: ""; width: 4px; height: 12px; border: solid currentColor; border-width: 0 3px; border-radius: 1px }
 #control.resume { background: var(--text); color: var(--tile) }
 #control.resume::before { border-width: 7px 0 7px 11px; border-color: transparent transparent transparent currentColor; height: 0 }
@@ -158,7 +163,7 @@ main { grid-area: main; background: var(--ink) }
 #feed { overflow-anchor: none; scroll-padding-block: 16px }
 #older, #newer, #read-all, #latest, #feed .retry { display: flex; margin: 12px auto; max-width: 100% }
 #older { margin-top: 0; margin-bottom: 20px }
-#latest { color: var(--accent); border-radius: 2px }
+#latest { color: var(--accent) }
 #composer {
   display: grid; grid-template: minmax(0, 1fr) auto auto / minmax(0, 1fr); grid-row: -2 / -1; min-width: 0;
   padding: 10px var(--gutter) calc(16px + var(--bottom)); max-height: calc(var(--screen-height, 100dvh) * .52);
@@ -168,9 +173,8 @@ main { grid-area: main; background: var(--ink) }
 .write-line:focus-within { border-color: var(--accent); box-shadow: inset 0 -1px var(--accent) }
 #body { font-size: 16px; line-height: 25px; border: none; background: transparent; outline: 0; padding: 10px 8px; resize: none; max-height: 21dvh; min-height: 45px; overflow-y: auto; overscroll-behavior: contain }
 #hide-keys { display: none }
-#send { min-height: 44px; min-width: 44px; padding-inline: 14px; border-radius: 2px; gap: 6px }
-#send:disabled { opacity: 1; color: var(--subtle); border-color: transparent; background: none }
-#send .icon { width: 18px; stroke-width: 2.3 }
+#send { min-height: 44px; min-width: 44px; padding-inline: 14px; gap: 6px; border: 0 }
+#send .icon { stroke-width: 2.3 }
 #replying, #send-error { font-size: 14px; color: var(--accent); margin-bottom: 7px; padding-left: 9px; border-left: 2px solid var(--accent) }
 #send-error { color: var(--warning) }
 #cancel-reply { font-size: 22px }
@@ -196,9 +200,8 @@ main { grid-area: main; background: var(--ink) }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; color: var(--print); font-weight: 400; line-height: 1.7; font-size: 16px; -webkit-user-select: text; user-select: text }
 .quote { display: block; text-align: left; background: transparent; border: none; border-left: 1px solid var(--edge); border-radius: 0; color: var(--muted); padding: 5px 10px; font-size: 14px; min-height: 34px; max-width: 100%; margin: 7px 0 4px; font-weight: 450 }
 .quote.explicit { white-space: normal; overflow-wrap: anywhere; border-left: 4px double var(--accent); color: var(--text); background: var(--spot); padding-block: 8px }
-.mention, #mention { color: var(--accent); font-weight: 600 }
-.mention { overflow-wrap: anywhere }
-#mention { font-size: 20px; font-family: Georgia, serif }
+.mention { overflow-wrap: anywhere; color: var(--accent); font-weight: 600 }
+#mention .icon, #attach .icon { width: 22px; height: 22px }
 .mentions, .reactions, #draft-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 }
 #mention-options {
   position: absolute; bottom: 0; grid-area: -3 / 1 / -2 / -1; margin: 0 var(--gutter);
@@ -209,7 +212,7 @@ main { grid-area: main; background: var(--ink) }
 .mention-option .who { display: flex; gap: 8px; align-items: baseline }
 .mention-option .avatar { width: 29px; height: 29px; font-size: 18px }
 .mention-option[aria-selected="true"] { background: var(--line); box-shadow: inset 3px 0 var(--accent) }
-.action-menu { padding: 10px; border-block: 1px solid var(--line); background: var(--shell); margin: 10px auto; max-height: 45dvh; overflow-y: auto; overscroll-behavior-y: contain }
+.action-menu { padding: 10px; border-radius: 12px; background: var(--shell); margin: 10px auto; max-height: 45dvh; overflow-y: auto; overscroll-behavior-y: contain }
 .action-menu .quote-action { margin-top: 6px }
 .action-menu .quote-action svg { width: 16px }
 .react-who p { margin-top: 10px; font-size: 13px }
@@ -249,8 +252,7 @@ main { grid-area: main; background: var(--ink) }
   #emoji-dialog { padding-block: 4px }
   #emoji-dialog[open] { gap: 0 }
 }
-.reaction { font-size: 15px; padding: 2px 10px; min-height: 32px; border-radius: 2px; font-variant-numeric: tabular-nums }
-.reaction[aria-pressed="true"], .emoji[aria-pressed="true"] { border: 1px solid var(--accent); color: var(--accent) }
+.reaction { font-size: 15px; padding: 2px 10px; min-width: 44px; font-variant-numeric: tabular-nums }
 #draft-files { max-height: 118px; overflow: auto; overscroll-behavior: contain }
 .attachments { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 8px }
 .attachment { width: min(100%, 322px) }
@@ -270,7 +272,7 @@ main { grid-area: main; background: var(--ink) }
 #composer:has(.retry-send) :is(#mention, #attach) { display: none }
 
 /* Participants and room context */
-#scrim { position: absolute; inset: 0; background: #0e1112bf; border: 0; border-radius: 0; z-index: 2 }
+#scrim { position: absolute; inset: 0; background: rgb(12 16 18 / 38%); border: 0; border-radius: 0; z-index: 2 }
 #room-info { z-index: 3; background: var(--shell); border-left: 1px solid var(--line); padding: 28px 24px calc(28px + var(--bottom)); overflow-wrap: anywhere }
 #context-name { margin-top: 18px }
 #context-topic { margin-top: 5px; white-space: pre-wrap }
@@ -318,13 +320,13 @@ dd { text-align: end; font-variant-numeric: tabular-nums; overflow-wrap: anywher
 .agent-name-form p:empty { display:none }
 #token { word-break: break-all; font: 16px/1.5 var(--mono) }
 #issued { border-color: var(--accent) }
-summary { cursor: pointer; color: var(--accent); font-size: 14px }
+summary { min-height: 44px; padding-block: 11px; color: var(--accent); font-size: 14px }
 code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px }
 #progress, #md-progress { color: var(--muted); font-size: 13px }
 
 @media (hover: hover) {
   button:hover:not(:disabled):not(#scrim, .brand, .primary, #control, [aria-current], #close-info) { background: var(--hover); color: var(--text) }
-  .primary:hover:not(:disabled) { filter: brightness(1.08) }
+  .primary:hover:not(:disabled):not(:active) { filter: brightness(1.06) }
   #control:hover:not(:disabled) { background: var(--accent); color: var(--contrast) }
 }
 @media (max-width: 760px) {
@@ -370,17 +372,22 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   #composer { padding: 8px 12px calc(10px + var(--bottom)); background: var(--ink) }
   .write-line { border-radius: 2px; padding: 5px }
   #body { padding: 10px }
-  #send { padding: 0; border-radius: 2px }
+  #send { padding: 0 }
+  #send:not(.retry-send) { border-radius: var(--seal-radius) }
   #send span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; white-space: nowrap; overflow: hidden }
   #send.retry-send { padding-inline: 10px }
   #send.retry-send span { position: static; width: auto; height: auto; clip-path: none }
   #send .icon { width: 22px; height: 22px }
   #send.retry-send svg { display: none }
   .note { font-size: 12px; margin-top: 5px }
-  #room-info { top: auto; max-height: 88%; width: 100%; padding: 0 22px calc(24px + var(--bottom)); border-radius: 6px 6px 0 0; border: 1px solid var(--line); border-bottom-width: 0 }
-  .grip, :root[data-typing] #room .pane-header { touch-action: pan-x pinch-zoom }
-  #info-grip { position: sticky; top: 0; z-index: 1; padding-top: 12px; background: var(--shell) }
-  #info-grip::before { content: ""; position: absolute; height: 4px; width: 38px; border-radius: 4px; left: calc(50% - 19px); top: 9px; background: var(--edge) }
+  #room-info { top: auto; max-height: 88%; width: 100%; padding: 0 22px calc(24px + var(--bottom)); border-radius: 16px 16px 0 0 }
+  #info-grip { position: sticky; top: 0; z-index: 1; padding-top: 16px; background: var(--shell) }
+  #create-grip { position: relative; padding: 18px 0 4px; margin-top: -14px }
+  .grip::before {
+    content: ""; position: absolute; width: 38px; height: 4px; left: calc(50% - 19px);
+    top: 9px; border-radius: 4px; background: var(--edge);
+  }
+  #room-info, #inbox-card { transform-origin: bottom }
   #context-name { margin-top: 8px }
   :root[data-typing] #navigation { display: none }
 }
@@ -432,9 +439,23 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   #identity { display: none }
   #login { padding-block: 18px; gap: 12px }
 }
+:is(#room-info[data-sheet], #inbox-card, #emoji-dialog) .grip {
+  touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none;
+}
+.grip:active { cursor: grabbing }
+#create { transform-origin: top }
+@media (max-width: 760px) {
+  #create-grip { touch-action: none; user-select: none; -webkit-user-select: none }
+  .emoji-grip::before { display: none }
+}
+@media (max-width: 470px) {
+  #emoji-dialog { transform-origin: bottom }
+  .emoji-grip { position: relative; padding-top: 26px; margin-top: -10px }
+  .emoji-grip::before { display: block; top: 11px }
+}
 @media (prefers-reduced-motion: no-preference) {
-  #room-info[data-sheet] { animation: reveal .16s ease-out }
-  @keyframes reveal { from { opacity: .4; transform: translateY(8px) } }
+  :is(#bell, #peek, #peek-mobile, #add-room) .icon { transition: scale .16s ease-out }
+  :is(#bell, #peek, #peek-mobile, #add-room):active .icon { scale: .83; transition-duration: .07s }
 }
 
 /* Paper and ink */
@@ -458,13 +479,15 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #navigation { padding:18px 20px 22px; gap:4px }
 #navigation button, #add-room, .room-link { color:var(--text); gap:12px; padding-inline:9px }
 #navigation button[aria-current] { background:transparent; color:var(--accent) }
-#navigation button:nth-child(3) { padding-left:14px }
-#navigation button:nth-child(4) { padding-left:8px }
-#navigation button .icon { stroke-width:1.6 }
+#navigation button { padding-block:6px; gap:8px }
+#navigation button .icon { width:30px; height:30px; padding:4px; stroke-width:1.8; border-radius:var(--seal-radius) }
+#navigation button[aria-current] .icon { background:var(--accent); color:var(--contrast); stroke-width:2 }
 .room-label { border-top:0; padding:7px 4px 6px 8px }
 .room-label h1 { font-size:18px; color:var(--text) }
 #room-count,#speaker-count { font:700 21px/1.1 var(--pencil); color:var(--subtle) }
-#add-room { color:var(--accent); gap:3px }
+#add-room { color:var(--accent); gap:6px; font-weight:600 }
+#add-room .icon { width:22px; height:22px; padding:1px; border-radius:var(--seal-radius);
+  background:var(--accent); color:var(--contrast); stroke-width:2.2 }
 #rooms { gap:6px }
 #sidebar { padding-inline:20px }
 .room-link, .room-link[aria-current] { padding:6px; min-height:46px; border:0; background:transparent; color:var(--text); font-size:15px; gap:15px }
@@ -486,7 +509,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   display:flex; align-items:center; justify-content:space-between;
   font:500 16px/1.45 var(--display); letter-spacing:.01em;
 }
-#theme { width:min(230px,75%); border-radius:4px; background:var(--tile); line-height:1.5;
+#theme { width:min(230px,75%); background:var(--tile); line-height:1.5;
   font-weight:400 }
 #settings p { line-height:1.6 }
 #settings :is(#export,#markdown,#logout) { justify-self:start; padding-inline:16px }
@@ -494,6 +517,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #settings label:has(> #export-room) { gap:4px; overflow:clip; padding:4px; margin:-4px }
 #usage:empty { display:none }
 #usage { margin-top:-6px }
+#usage .storage { display:block; font-variant-numeric:tabular-nums }
 #issued { border-color:var(--accent) }
 #feed { padding-top:19px }
 #messages { gap:21px }
@@ -536,19 +560,24 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 .reply, .more { color:var(--subtle) }
 .quote { font-size:14px; border-left:1.5px solid var(--edge); margin:6px 0 3px; min-height:32px }
 .quote.explicit { background:var(--spot); color:var(--text); border-left:2px solid var(--accent) }
-.reaction { background:var(--paper); border:1px solid transparent; border-radius:6px }
-.reaction[aria-pressed="true"], .emoji[aria-pressed="true"] { color:var(--accent); border-color:var(--line); background:var(--red-dim) }
+.reaction { background:var(--paper); border:1px solid transparent }
+.reaction[aria-pressed="true"], .emoji[aria-pressed="true"] {
+  position:relative; color:var(--accent); border:1px solid currentColor; background:var(--red-dim);
+}
+.reaction[aria-pressed="true"]::after, .emoji[aria-pressed="true"]::after {
+  content:""; position:absolute; top:4px; right:3px; width:6px; height:3px;
+  border:solid currentColor; border-width:0 0 2px 2px; transform:rotate(-48deg);
+}
 .file { color:var(--text); border:0; padding-left:0; padding-block:2px; background:transparent }
 .file .mini { color:var(--accent); background:none; border:0 }
 .file-name { display:flex; align-items:baseline; gap:6px }
 .file-name small { flex:none }
 .file>svg { color:var(--muted) }
 
-.write-line { position:relative; background:var(--tile); padding:9px 11px; border:1px solid var(--edge); border-radius:6px }
-.write-line:focus-within { border-color:var(--accent); box-shadow:none }
-#send { background:none; color:var(--accent); border:0; font-weight:700 }
-#send:disabled { background:none; color:var(--subtle) }
-#send .icon { transform:rotate(7deg); width:24px; height:24px }
+.write-line { position:relative; background:var(--tile); padding:9px 11px; border:1px solid var(--edge); border-radius:14px }
+.write-line:focus-within { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent) }
+#send:disabled { color:var(--muted); background:var(--paper) }
+#send .icon { transform:rotate(5deg); width:22px; height:22px }
 #body { caret-color:var(--accent) }
 #room-info {
  --shell:var(--paper);
@@ -599,7 +628,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
  #home img { width:31px; height:31px }
  #home .wordmark { width:109px; height:34px }
  #navigation { border-top:1px solid var(--line); padding:4px 6px calc(5px + var(--bottom)); gap:0 }
- #navigation button:nth-child(n) { padding-inline:5px }
+ #navigation button:nth-child(n) { padding:3px 5px; gap:2px }
  #navigation button[aria-current] { color:var(--accent) }
  #sidebar { background:var(--ink) }
  .room-label { padding:12px 0 10px 6px }
@@ -612,7 +641,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
  .message:nth-of-type(3n) { padding-left:1px }
  .divider { margin-left:3px }
  .avatar { font-size:28px; width:32px; height:32px }
- .write-line { padding:6px 7px; border-radius:6px }
+ .write-line { padding:6px 7px; border-radius:17px 21px 19px 16px }
  #composer { padding-inline:10px }
  .reaction { font-size:16px; min-height:44px }
  .quote { min-height:44px }
@@ -675,6 +704,25 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #avatar-status:empty { display:none }
 #avatar-status { color:var(--accent) }
 
+/* The mark moves, not the hit area. Keep the selected silhouette without motion. */
+:is(.plain,.reply,.more):active:not(:disabled), :is(.more,#mention)[aria-expanded="true"] {
+  color:var(--accent); background:var(--red-dim);
+}
+:is(#home,#identity,.room-link,.hit,.mention-option,.post-actions button):focus-visible { outline-offset:-3px }
+:is(input,select,textarea):focus:not(#body) { border-color:transparent }
+#find input { background:var(--tile) }
+#find button { align-self:stretch }
+@media (prefers-reduced-motion:no-preference) {
+  button > .icon { transition:scale .18s cubic-bezier(.2,.8,.3,1.3) }
+  button:enabled:active > .icon { scale:.87; transition-duration:.07s }
+  #navigation button[aria-current] .icon { animation:seal .2s cubic-bezier(.2,.8,.3,1.25) }
+  @keyframes seal { from { transform:scale(.88) rotate(-5deg) } }
+}
+@media (forced-colors:active) {
+  #navigation button[aria-current] .icon, button[aria-pressed="true"] { outline:2px solid Highlight; outline-offset:-2px }
+  .write-line:focus-within { outline:2px solid Highlight }
+}
+
 /* Sign-in and access controls use the same paper, ink and type as chat. */
 #gate { display:flex; align-items:stretch; flex-direction:column }
 #login { width:min(394px,100%); margin:auto; padding:30px clamp(20px,6vw,36px); gap:15px;
@@ -684,9 +732,6 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:13px;
 }
 #login .primary { min-height:50px }
-#login :is(input,button,textarea), :is(#agents,#notifications) :is(input,select,button,textarea), #keys button {
-  border-radius:5px
-}
 #login button.quiet { background:none; color:var(--muted); border-color:transparent; font-weight:500 }
 #login :is(section,form) > p, #login-message { text-align:center; text-wrap:balance }
 #login #entry-method { gap:21px }
@@ -694,6 +739,11 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 .join-choice { display:grid; grid-template-columns:minmax(0,1fr); gap:8px }
 .join-choice p { font-size:13px; line-height:1.6; text-align:center; text-wrap:balance }
 .join-choice button { min-height:50px; font-size:15px; overflow-wrap:anywhere }
+:is(#choose-code,#choose-connected) { justify-content:flex-start; gap:12px }
+:is(#choose-code,#choose-connected)::after {
+  content:""; flex:none; width:8px; height:8px; margin-inline:auto 2px;
+  border:solid var(--muted); border-width:2px 2px 0 0; transform:rotate(45deg);
+}
 .sso-provider .icon { width:16px; height:16px; color:var(--accent) }
 .join-choice button:hover { background:var(--hover) }
 #agents .access-block > p { text-wrap:pretty }
@@ -747,7 +797,36 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #inbox-method, #inbox-note { font-size:13px }
 #inbox-note:empty { display:none }
 #review-invites { background:none; color:var(--accent); justify-self:start; border:0; padding-inline:0 }
-#notifications h2 { font-size:18px }
+#notifications {
+  position:fixed; inset:var(--screen-top,0px) 0 auto; margin:0; width:100%; max-width:none;
+  height:var(--screen-height,100dvh); max-height:none; overflow:hidden; border:none;
+  padding:max(18px,env(safe-area-inset-top,0px)) 20px max(18px,var(--bottom));
+  background:transparent; color:var(--text);
+}
+#notifications[open] { display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); place-items:center }
+#notifications::backdrop { background:transparent }
+#inbox-shade { position:absolute; inset:0; background:rgb(12 16 18 / 38%); pointer-events:none }
+#inbox-card {
+  position:relative; display:flex; flex-direction:column; width:min(458px,100%); max-height:min(680px,100%);
+  border-radius:16px; background:var(--tile); box-shadow:0 16px 54px #0002; overflow:hidden;
+}
+#inbox-grip { position:relative; display:flex; align-items:center; flex:none; padding:10px 10px 10px 22px }
+#inbox-title { display:flex; align-items:center; gap:10px; margin-right:auto; font-size:20px; font-weight:600 }
+#inbox-title .icon { color:var(--accent); width:22px; height:22px }
+#inbox-card #alert { flex:none; max-height:min(6em,24%); overflow:auto; overscroll-behavior:contain }
+#inbox-scroll { flex:1 1 auto; padding:16px 24px 8px; overflow:auto; overscroll-behavior:contain; background:var(--ink) }
+#inbox-scroll h3 { font-size:14px; font-weight:600; color:var(--muted); margin-bottom:12px }
+#inbox-scroll:has(#pending-invites:empty) h3 { display:none }
+#inbox-clear { display:block; margin:6px auto 2px; width:45px; height:30px; color:var(--muted) }
+#inbox-clear:not([hidden]) + #inbox-status { text-align:center }
+#inbox-status { padding:8px 0 24px; color:var(--text); font-size:15px }
+@media(max-width:760px) {
+  #notifications { padding: max(12px, env(safe-area-inset-top,0px)) 0 0 }
+  #inbox-card { align-self:end; width:100%; max-height:92%; border-radius:16px 16px 0 0 }
+  #inbox-grip { padding:16px max(10px,env(safe-area-inset-right,0px)) 8px max(20px,env(safe-area-inset-left,0px)) }
+  #inbox-scroll { padding:16px max(20px,env(safe-area-inset-right,0px)) calc(8px + var(--bottom)) max(20px,env(safe-area-inset-left,0px)) }
+  #inbox-scroll:has(.approval-number:focus) { scroll-padding-block:16px }
+}
 #notifications .invite-row { padding-bottom:20px; overflow-wrap:anywhere }
 #notifications .invite-row + .invite-row { padding-top:20px; border-top:1px solid var(--line) }
 .invite-note { min-width:0 }
@@ -774,7 +853,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 @media(max-width:760px) {
   #app[data-role=owner] #home .wordmark { flex-shrink:1; min-width:0 }
   #app[data-role=owner] #home img { flex:none }
-  :is(#agents,#notifications,#settings) .content { padding-bottom:max(30px,var(--bottom)) }
+  :is(#agents,#settings) .content { padding-bottom:max(30px,var(--bottom)) }
   #room-info #manage-room { margin-bottom:8px }
 }
 @media(max-width:400px) {
@@ -793,4 +872,37 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   #invite > label { flex-basis:100% }
   #invite > button { width:100% }
   #grant .access-row > label { flex-basis:140px }
+}
+
+/* Keep horizontal overflow in code, tables and attachment trays scrollable.
+   Do not impose a maximum viewport scale or intercept browser zoom keys. */
+@media (max-width:760px), (pointer:coarse) {
+  html, body { overscroll-behavior-x:none }
+  :root:not([data-zoomed]) :is(#app,dialog[open]) { touch-action:pan-x pan-y }
+}
+@media (max-width:760px) {
+  :root:not([data-zoomed]) #feed { touch-action:pan-y }
+  :root:not([data-zoomed]) #room .pane-header { touch-action:none }
+}
+#open-drawer { border:0; padding:0; background:transparent; max-width:100%; gap:6px }
+#open-drawer .icon { width:15px; color:var(--muted) }
+#open-drawer #title { min-width:0; text-align:left }
+#close-drawer, #room-drawer #add-room, #room-drawer #create { display:none }
+#room-drawer #close-drawer { display:inline-flex }
+#room-drawer {
+  position:fixed; inset:var(--screen-top,0px) 0 auto; width:100%; height:var(--screen-height,100dvh);
+  max-width:none; max-height:none; padding:0; margin:0; border:0; overflow:hidden;
+  background:transparent; color:var(--text); overscroll-behavior:none;
+}
+#room-drawer::backdrop { background:transparent }
+#drawer-shade { position:absolute; inset:0; background:rgb(12 16 18 / 38%); touch-action:none }
+#room-drawer #sidebar {
+  position:relative; height:100%; width:min(84%,360px); background:var(--ink);
+  padding:0 15px calc(18px + var(--bottom)) max(15px,env(safe-area-inset-left,0px));
+  scroll-padding-top:calc(74px + env(safe-area-inset-top,0px));
+  box-shadow:8px 0 28px #0002; border-radius:0 16px 16px 0; touch-action:pan-y;
+}
+#room-drawer .room-label {
+  position:sticky; top:0; z-index:1; background:var(--ink);
+  padding-top:calc(12px + env(safe-area-inset-top,0px));
 }

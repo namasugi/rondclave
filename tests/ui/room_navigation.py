@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Touch navigation on a disposable loopback hub. Run with [--cloud] [--webkit]."""
+import sys
+
+from playwright.sync_api import expect
+
+sys.dont_write_bytecode = True
+from chat_features import e2e, layout, run  # noqa: E402
+
+
+def exercise(page, session):
+    page.set_default_timeout(7000)
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    token = e2e.post("admin_add", {"id": "peer", "display_name": "エコー"})["token"]
+    epoch = e2e.post("chat_whoami", agent=token)["epoch"]
+    room = e2e.post("chat_create_room", {
+        "name": "談話室", "client_room_id": "touch", "visibility": "open"})["id"]
+    e2e.post("chat_create_room", {"name": "別室", "client_room_id": "other"})
+    for n in range(12):
+        e2e.post("chat_send", {"room_id": room, "client_msg_id": str(n), "body": "投稿 " + str(n)})
+    e2e.post("chat_send", {"room_id": room, "client_msg_id": "wide", "body": "```\n" + "wide " * 42 + "\n```"})
+    e2e.post("chat_send", {"room_id": room, "client_msg_id": "own", "body": "自分のメッセージ"})
+    e2e.post("chat_send", {"room_id": room, "client_msg_id": "reply", "body": "他の人のメッセージ",
+                          "epoch": epoch}, agent=token)
+    page.context.add_cookies([session])
+    page.goto(e2e.origin + "/ui", wait_until="networkidle")
+    get = page.locator
+    split, drawer, panel = get("#split"), get("#room-drawer"), get("#sidebar")
+    home = get(".room-link").filter(has_text="談話室")
+    mine = get("#messages .text").filter(has_text="自分のメッセージ")
+    other = get("#messages .text").filter(has_text="他の人のメッセージ")
+    home.tap()
+    expect(other).to_be_visible()
+    page.fill("#body", "未送信の下書き")
+    get("#body").blur()
+    cdp = None if "--webkit" in sys.argv else page.context.new_cdp_session(page)
+
+    def touch(kind, *points):
+        if cdp:
+            cdp.send("Input.dispatchTouchEvent", {
+                "type": "touch" + kind,
+                "touchPoints": [{"id": i, "x": x, "y": y} for i, (x, y) in enumerate(points)]
+                if kind in ("Start", "Move") else []})
+        else:
+            # WebKit has no CDP; use the same pointer handlers without claiming
+            # to exercise the OS's own edge gesture or native scrolling.
+            event = {"Start": "down", "Move": "move", "End": "up", "Cancel": "cancel"}[kind]
+            page.evaluate("""([event, points]) => points.forEach(([x,y], i) => {
+                const target = document.elementFromPoint(x,y) || document.body;
+                target.dispatchEvent(new PointerEvent('pointer' + event, {
+                    bubbles:true, pointerType:'touch', pointerId:i+1, isPrimary:!i, clientX:x, clientY:y
+                }));
+            })""", [event, points])
+
+    def swipe(target, dx=135, dy=0, *, cancel=False, preview=False):
+        target.scroll_into_view_if_needed()
+        box = target.bounding_box()
+        x = box["x"] + box["width"] * (.65 if dx < 0 else .25)
+        y = box["y"] + box["height"] / 2
+        touch("Start", (x, y))
+        for i in range(1, 6):
+            touch("Move", (x + dx * i / 5, y + dy * i / 5))
+        if preview:
+            assert page.evaluate("""async () => {
+                await new Promise(requestAnimationFrame);
+                const r = document.querySelector('#sidebar').getBoundingClientRect();
+                return r.left < -10 && r.right > 30;
+            }""")
+            assert drawer.evaluate("el => el.matches(':modal')")
+            assert get("main").bounding_box()["x"] == 0
+        touch("Cancel" if cancel else "End", (x + dx, y + dy))
+        panel.evaluate("""async el => {
+            await new Promise(requestAnimationFrame);
+            await Promise.all(el.getAnimations().map(anim => anim.finished.catch(() => {})));
+            await new Promise(requestAnimationFrame);
+        }""")
+
+    def still_here():
+        expect(split).to_have_attribute("data-page", "room")
+        expect(get("#body")).to_have_value("未送信の下書き")
+        expect(drawer).to_be_hidden()
+        expect(panel).to_be_hidden()
+        assert get("main").bounding_box()["x"] == 0
+
+    swipe(mine, dx=55)
+    still_here()
+    swipe(other, preview=True, cancel=True)
+    still_here()
+    swipe(get("#body"))
+    still_here()
+    pre = get("#messages pre")
+    pre.evaluate("el => el.scrollLeft = 150")
+    swipe(pre)
+    still_here()
+    if cdp:
+        assert pre.evaluate("el => el.scrollLeft < 150")
+    swipe(mine, dx=-96)
+    expect(get(".swipe-delete")).to_be_visible()
+    swipe(mine)  # Close the exposed action, don't leave the room.
+    expect(get(".swipe-delete")).to_have_count(0)
+    still_here()
+
+    # An expanding pinch cancels even a right-moving primary pointer.
+    touch("Start", (240, 290), (155, 290))
+    for i in range(1, 9):
+        touch("Move", (240 + i * 15, 290), (155 - i * 15, 290))
+    touch("End", (360, 290), (35, 290))
+    still_here()
+    assert page.evaluate("visualViewport.scale") == 1
+    assert page.evaluate("getComputedStyle(document.documentElement).overscrollBehaviorX") == "none"
+    before = get("#feed").evaluate("el => el.scrollTop")
+    swipe(get("#feed"), dx=100, dy=145)
+    still_here()
+    if cdp:
+        assert get("#feed").evaluate("el => el.scrollTop") < before
+
+    # Check other sheets don't activate the drawer. Use clicks for those
+    # controls since Chromium can consume a tap after an inertial scroll.
+    page.click("#peek-mobile")
+    swipe(get("#info-grip"))
+    expect(get("#room-info")).to_be_visible()
+    page.click("#close-info")
+    expect(get("#room-info")).to_be_hidden()
+    page.click("#bell")
+    swipe(get("#inbox-grip"))
+    expect(get("#notifications")).to_be_visible()
+    page.click("#close-inbox")
+    expect(get("#notifications")).to_be_hidden()
+    still_here()
+    assert page.evaluate("""async () => {
+        for (let i=0; i<60 && history.state?.rclvInbox; i++) await new Promise(requestAnimationFrame);
+        return !history.state?.rclvInbox;
+    }""")
+    previous = page.evaluate("[history.length, history.state]")
+    other.scroll_into_view_if_needed()
+    position = get("#feed").evaluate("el => el.scrollTop")
+    original = other.element_handle()
+    swipe(other, preview=True)
+    expect(get("#close-drawer")).to_be_focused()
+    expect(home).to_have_attribute("aria-current", "page")
+    assert 230 < panel.bounding_box()["width"] < 350
+    swipe(home, dx=-44)
+    expect(drawer).to_be_visible()
+    swipe(home, dx=-122, cancel=True)
+    expect(drawer).to_be_visible()
+    swipe(get(".room-link").filter(has_text="別室"), dx=-125, preview=True)
+    still_here()
+    page.tap("#open-drawer")
+    home.tap()
+    still_here()
+    page.tap("#open-drawer")
+    page.keyboard.press("Escape")
+    still_here()
+    page.tap("#open-drawer")
+    page.tap("#close-drawer")
+    still_here()
+    page.tap("#open-drawer")
+    page.touchscreen.tap(380, 280)
+    still_here()
+    assert abs(get("#feed").evaluate("el => el.scrollTop") - position) <= 1
+    assert original.evaluate("el => el.isConnected")
+    assert page.evaluate("[history.length, history.state]") == previous
+    page.emulate_media(reduced_motion="reduce")
+    layout(page, 320, 568)
+    swipe(get("#title"))
+    expect(drawer).to_be_visible()
+    assert panel.evaluate("el => !el.getAnimations().length && el.scrollWidth === el.clientWidth")
+    get(".room-link").filter(has_text="別室").tap()
+    expect(drawer).to_be_hidden()
+    expect(get("#title")).to_have_text("別室")
+    expect(get("#body")).to_have_value("")
+    swipe(get("#feed"))
+    home.tap()
+    still_here()
+    swipe(other)
+    layout(page, 1280, 800)  # Rotation restores the standard sidebar.
+    expect(drawer).to_be_hidden()
+    expect(get("#split > #sidebar")).to_be_visible()
+    swipe(other)
+    expect(drawer).to_be_hidden()
+    expect(split).to_have_attribute("data-page", "room")
+    layout(page, 390, 780)
+    page.tap("#room .back")
+    expect(split).to_have_attribute("data-page", "welcome")
+    assert page.url == e2e.origin + "/ui"
+    assert not errors, errors
+
+
+if __name__ == "__main__":
+    run(exercise, "room navigation")

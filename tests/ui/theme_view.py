@@ -45,6 +45,21 @@ def contrast(page, selectors):
         assert ratio >= 4.5, (selector, background, foreground, ratio)
 
 
+def touch_targets(page, selectors):
+    # A large icon is not a hit area. Check the control and its actual hit point.
+    issues = page.evaluate("""selectors => selectors.flatMap(selector => {
+        const controls = [...document.querySelectorAll(selector)];
+        if (!controls.length) return [selector + ' missing'];
+        return controls.filter(button => {
+            const r = button.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
+            return r.width < 44 || r.height < 44 || !button.contains(hit) ||
+                !(button.getAttribute('aria-label') || button.textContent.trim());
+        }).map(button => button.id || selector);
+    })""", selectors)
+    assert not issues, issues
+
+
 def exercise(page, session):
     errors = []
     page.on("pageerror", lambda err: errors.append(str(err)))
@@ -80,7 +95,8 @@ def exercise(page, session):
         appearance(mode, resolved)
         assert theme.evaluate("el => el.getBoundingClientRect().height >= 44")
         assert get("#settings .content").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
-        contrast(page, ["#theme", "#avatar-pick", "#pause-info", "#control"])
+        contrast(page, ["#theme", "#avatar-pick", "#pause-info", "#control",
+                        "#navigation [aria-current]", "#navigation [aria-current] .icon"])
 
     room = e2e.post("chat_create_room", {"name": "外観", "client_room_id": "theme"})["id"]
     e2e.post("chat_send", {"room_id": room, "client_msg_id": "note",
@@ -96,7 +112,13 @@ def exercise(page, session):
     contrast(page, ["#passkey-login"])
     page.context.add_cookies([session])
     page.reload()
+    expect(get(".room-link")).to_be_visible()
+    touch_targets(page, ["#bell", "#refresh", "#control", "#add-room", "#navigation button"])
+    page.emulate_media(reduced_motion="reduce")
     page.tap('[data-open="settings"]')
+    assert get("#navigation [aria-current] .icon").evaluate("""el =>
+        getComputedStyle(el).animationName === 'none' && !el.getAnimations().length""")
+    page.emulate_media(reduced_motion="no-preference")
     choose("dark", "dark")
     page.reload()
     appearance("dark", "dark")
@@ -112,14 +134,19 @@ def exercise(page, session):
     appearance("system", "dark")
     page.tap(".room-link")
     expect(get(".markdown a")).to_be_visible()
+    expect(get("#send")).to_be_disabled()
+    expect(get("#mention")).to_have_accessible_name("メンション")
+    expect(get("#send")).to_have_accessible_name("送信")
     page.fill("#body", "残す下書き")
+    expect(get("#send")).to_be_enabled()
     for mode in ("dark", "light", "dark"):
         device(mode)
         appearance("system", mode)
         for width, height in ((1320, 820), (320, 568)):
             layout(page, width, height)
+            touch_targets(page, ["#attach", "#mention", "#send", ".reply", ".more"])
             contrast(page, [".markdown p", ".markdown a", ".markdown code", ".meta time",
-                            "#status", "#control", "#body", "#send"])
+                            "#status", "#control", "#body", "#send", "#attach", "#mention"])
         expect(get("#body")).to_have_value("残す下書き")
     assert not errors, errors
 

@@ -59,11 +59,11 @@ window.RondclaveEmoji = (() => {
     }));
   }
 
-  function open({ trigger, pressed, choose, dismiss }) {
+  function open({ trigger, pressed, choose, dismiss, sheetMotion }) {
     const dialog = el('dialog');
     dialog.id = 'emoji-dialog';
     dialog.setAttribute('aria-label', 'リアクションを選ぶ');
-    const row = el('div', 'row');
+    const row = el('div', 'row grip emoji-grip');
     const query = el('input');
     query.type = 'search';
     query.id = 'emoji-search';
@@ -72,7 +72,7 @@ window.RondclaveEmoji = (() => {
     query.autocomplete = 'off';
     query.spellcheck = false;
     query.maxLength = 80;
-    const cancel = button('', 'plain emoji-close', close);
+    const cancel = button('', 'plain emoji-close', dismissPicker);
     cancel.append(icon('close-icon'));
     cancel.setAttribute('aria-label', '閉じる');
     // Don't cover the grid with a software keyboard when browsing by touch.
@@ -91,16 +91,20 @@ window.RondclaveEmoji = (() => {
     grid.setAttribute('aria-label', '絵文字');
     dialog.append(row, bar, grid);
     document.body.append(dialog);
-    dialog.oncancel = e => { e.preventDefault(); close(); };
+    const motion = sheetMotion(dialog, row, dismissPicker, { mobile: matchMedia('(max-width: 470px)'), scroll: grid });
+    function dismissPicker() { motion.close(close); }
+    dialog.oncancel = e => { e.preventDefault(); dismissPicker(); };
     dialog.onclick = e => {
       if (e.target !== dialog) return;
       const r = dialog.getBoundingClientRect();
-      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dismissPicker();
     };
     dialog.showModal();
+    motion.open();
     let data, matches = [];
     function close() {
       if (!dialog.open) return;
+      motion.reset();
       dialog.close();
       dialog.remove();
       dismiss();
@@ -116,7 +120,11 @@ window.RondclaveEmoji = (() => {
       const offset = grid.childElementCount;
       const block = document.createDocumentFragment();
       for (const { glyph, label } of matches.slice(offset, offset + 96)) {
-        const b = button(glyph, 'plain emoji', () => { close(); return choose(glyph); });
+        const b = button(glyph, 'plain emoji', () => {
+          if (motion.closing) return;
+          close();
+          return choose(glyph);
+        });
         b.tabIndex = -1;
         b.dataset.emoji = glyph;
         b.title = label;

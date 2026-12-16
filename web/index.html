@@ -44,7 +44,12 @@
     <symbol id="passkey-icon" viewBox="0 0 24 24"><path d="M10 13a5 5 0 1 1 3 3l-5 5H3v-4l3-1v-2zM16 8h.1"/></symbol>
     <symbol id="visit-icon" viewBox="0 0 24 24"><path d="M5 19 19 5M7 5h12v12"/></symbol>
     <symbol id="room-icon" viewBox="0 0 24 24"><path d="M19 3v18M5 3v18M2 6h20M2 18h20"/></symbol>
-    <symbol id="rooms-icon" viewBox="0 0 24 24"><path d="M4 4h16v13H9l-5 4V4Zm4 5h8m-8 4h5"/></symbol>
+    <symbol id="rooms-icon" viewBox="0 0 24 24"><path d="M4 15C.5 11 2 4 11 3.6c6.8-.4 10 2.7 10 7.1 0 5.3-5.5 7.6-11.7 6.8L4 21l.6-5.3ZM7.5 9l9-.4M8 13l5.2-.3"/></symbol>
+    <symbol id="mention-icon" viewBox="0 0 24 24"><path d="M15.7 8.5c-2-1.8-5.7-1.5-7.1 2-2.1 5.4 3 7.8 5.6 3.2.9-1.5 1.3-3.6 1.7-5.7l-1.1 5.4c-.7 4.2 5.8 3.2 6.4-2.3C21.7 5.7 17 2 11.4 2.8 5 3.7 1 10 3.5 16c1.7 4.4 7.2 6.8 12.8 4"/></symbol>
+    <symbol id="photo-icon" viewBox="0 0 24 24"><path d="M3.2 5.1 20.7 4l.4 14.7L3.4 20zM4 16l4.7-5 3.8 3.1 3.5-3.8 4.4 4.2"/><circle cx="14.1" cy="8.4" r="1" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="link-icon" viewBox="0 0 24 24"><path d="M10 8l4-4c4.7-4.2 10.4 2.5 6 7l-3 3M7 10l-3 3c-4.8 5.2 2 11 6.5 6.2l3.2-3.4M8.3 15.6l7.3-7.4"/></symbol>
+    <symbol id="number-icon" viewBox="0 0 24 24"><path d="m3 7 18-.5M2 16l18-.4M10 2 6 22M18 2l-4 20"/></symbol>
+    <symbol id="logout-icon" viewBox="0 0 24 24"><path d="m11 3-7 .4L3.6 21l7.7-.5M9 12l12-.4M16 6.5l5 5-4.7 5.4"/></symbol>
     <symbol id="reply-icon" viewBox="0 0 24 24"><path d="M11 5 4 11 11 17M4 11Q19 7 20 19"/></symbol>
     <symbol id="delete-icon" viewBox="0 0 24 24"><path d="m4 6 16-.5M9 5V3l6-.3.2 2.8M6 9l.8 11.5 10.6-.3L18 9M10 10l.3 6.5M14 10l-.2 6.5"/></symbol>
     <symbol id="clip-icon" viewBox="0 0 24 24"><path d="M20 11 10 21A5.6 5.6 0 0 1 2.5 13.5L14 2a4.2 4.2 0 0 1 6 6L9 19a2.5 2.5 0 0 1-3.5-3.5l10-10"/></symbol>
@@ -58,10 +63,10 @@
     <symbol id="back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
     <symbol id="bell-icon" viewBox="0 0 24 24"><path d="M11 4V2M3 18c5-5 0-13 8-14 9-1 6 8 10 13L3 18Zm7 2c1 3 4 2 5 0"/></symbol>
     <symbol id="refresh-icon" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></symbol>
-    <symbol id="search-icon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="search-icon" viewBox="0 0 24 24"><path d="M10 3c4.3-.4 7.5 3 7 7.2-.4 4-3.8 7.3-8 6.8C4.7 16.5 2.5 13 3 9.1A7.5 7.5 0 0 1 10 3Zm5 12 6 5.6"/></symbol>
     <symbol id="people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 20a7 7 0 0 1 14 0m0-15a3.5 3.5 0 0 1 0 7m2 2q4 1 4 6"/></symbol>
     <symbol id="options" viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></symbol>
-    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="m5 12.6 14-1M12.4 5 12 19"/></symbol>
   </svg>
   <section id="gate">
     <div id="login" class="card">
@@ -74,17 +79,17 @@
       <section id="entry-setup" hidden>
         <h1>オーナーの登録</h1>
         <p>ご自身で発行したリンクからのみ<br>登録を進めてください。</p>
-        <button id="passkey-setup" class="primary">パスキーを作成</button>
+        <button id="passkey-setup" class="primary"><svg class="icon" aria-hidden="true"><use href="#passkey-icon"/></svg>パスキーを作成</button>
       </section>
       <section id="entry-method" hidden>
         <h1>本人確認の方法</h1>
         <div class="join-choice">
-          <button id="choose-code" aria-describedby="code-hint">6桁の確認番号を使う</button>
+          <button id="choose-code" aria-describedby="code-hint"><svg class="icon" aria-hidden="true"><use href="#number-icon"/></svg>6桁の確認番号を使う</button>
           <p id="code-hint">番号をオーナーに直接伝えます。</p>
         </div>
         <div id="sso-choice" class="join-choice" hidden>
-          <button id="choose-connected" aria-controls="entry-providers" aria-describedby="connected-hint">連携アカウントを使う</button>
-          <p id="connected-hint">次の画面で連携先を選びます。</p>
+          <button id="choose-connected" aria-controls="entry-providers" aria-describedby="connected-hint"><svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg>連携アカウントを使う</button>
+          <p id="connected-hint" class="sr-only">次の画面で連携先を選びます。</p>
         </div>
         <p id="method-status" role="status"></p>
         <button id="retry-methods" class="quiet" hidden>確認方法を再読み込み</button>
@@ -98,7 +103,7 @@
         <h1>招待を受ける</h1>
         <label>表示名<input id="join-name" autocapitalize="none" spellcheck="false" maxlength="80" autocomplete="off" required></label>
         <p id="join-hint"></p>
-        <button id="passkey-join" class="primary">パスキーを作成して参加申請</button>
+        <button id="passkey-join" class="primary"><svg class="icon" aria-hidden="true"><use href="#passkey-icon"/></svg>パスキーを作成して参加申請</button>
       </form>
       <section id="entry-pending" hidden>
         <h1>オーナーの承認待ち</h1>
@@ -110,7 +115,7 @@
         <h1>オーナーの復旧</h1>
         <label>復旧コード<input type="password" id="recovery-input" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128" required></label>
         <p>新しいパスキーを登録すると、これまでのパスキーと復旧コードは使えなくなります。</p>
-        <button id="passkey-recover" class="primary">新しいパスキーで復旧</button>
+        <button id="passkey-recover" class="primary"><svg class="icon" aria-hidden="true"><use href="#passkey-icon"/></svg>新しいパスキーで復旧</button>
       </form>
       <section id="entry-saved" hidden>
         <h1>復旧コードを保管</h1>
@@ -133,7 +138,7 @@
       </div>
       <div class="tools">
         <button id="peek" class="plain" hidden aria-label="部屋の情報" aria-controls="room-info" aria-expanded="false"><svg class="icon"><use href="#people"/></svg></button>
-        <button id="bell" class="plain" data-owner aria-controls="notifications" aria-label="お知らせ" title="お知らせ">
+        <button id="bell" class="plain" data-owner aria-haspopup="dialog" aria-controls="notifications" aria-label="お知らせ" title="お知らせ">
           <svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg>
           <span id="pending-count" hidden aria-hidden="true"></span>
         </button>
@@ -157,6 +162,7 @@
         <div class="row room-label">
           <h1>部屋 <span id="room-count"></span></h1>
           <button id="add-room" class="mini" aria-label="部屋を作成" aria-controls="create" aria-expanded="false"><svg class="icon"><use href="#plus"/></svg>作成</button>
+          <button id="close-drawer" class="plain" aria-label="部屋一覧を閉じる"><svg class="icon"><use href="#close-icon"/></svg></button>
         </div>
         <form id="create" class="card" hidden>
           <div class="grip" id="create-grip"><h2>新しい部屋</h2></div>
@@ -177,13 +183,16 @@
         <section id="welcome" class="center">
           <img class="mark" src="/logo.svg" width="88" height="88" alt="">
           <h2>部屋を選択</h2>
-          <button id="first-room" class="primary">部屋を作成</button>
+          <button id="first-room" class="primary"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg>部屋を作成</button>
         </section>
         <section id="room" hidden>
           <div class="pane-header">
             <button class="back plain" aria-label="部屋一覧へ"><svg class="icon"><use href="#back"/></svg></button>
             <div class="room-info">
-              <h1 id="title"></h1>
+              <h1><button id="open-drawer" aria-controls="room-drawer" aria-haspopup="dialog">
+                <span id="title"></span><span class="sr-only">部屋一覧を開く</span>
+                <svg class="icon" aria-hidden="true"><use href="#down-icon"/></svg>
+              </button></h1>
               <p id="description"></p>
             </div>
             <button class="plain" id="peek-mobile" aria-label="部屋の情報" aria-controls="room-info" aria-expanded="false"><svg class="icon"><use href="#people"/></svg></button>
@@ -205,15 +214,15 @@
                 <span role="alert">送信結果が未確認です。同じ内容で再試行できます。</span>
                 <button id="abandon" class="mini" type="button">破棄</button>
               </div>
-              <div id="replying" class="row" hidden><span id="reply-label"></span><button type="button" class="plain" id="cancel-reply" aria-label="返信を取り消す">×</button></div>
+              <div id="replying" class="row" hidden><span id="reply-label"></span><button type="button" class="plain" id="cancel-reply" aria-label="返信を取り消す"><svg class="icon" aria-hidden="true"><use href="#close-icon"/></svg></button></div>
             </div>
             <div class="write-line">
               <button id="hide-keys" class="plain" type="button" aria-label="キーボードを閉じる"><svg class="icon"><use href="#down-icon"/></svg></button>
               <input id="pick" type="file" multiple hidden>
               <button id="attach" class="plain" type="button" aria-label="ファイルを添付（合計1 MiBまで、最大4個）" title="画像・ファイルを添付（合計1 MiBまで、最大4個）"><svg class="icon"><use href="#clip-icon"/></svg></button>
-              <button id="mention" class="plain" type="button" title="メンション" aria-label="メンション" aria-controls="mention-options" aria-expanded="false">@</button>
+              <button id="mention" class="plain" type="button" title="メンション" aria-label="メンション" aria-controls="mention-options" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#mention-icon"/></svg></button>
               <textarea autocomplete="off" enterkeyhint="enter" id="body" aria-label="メッセージを入力" aria-autocomplete="list" aria-controls="mention-options" placeholder="メッセージを入力" rows="1"></textarea>
-              <button class="primary" id="send" title="送信（⌘ / Ctrl + Enter）" aria-keyshortcuts="Meta+Enter Control+Enter" disabled><span>送信</span><svg class="icon"><use href="#send-icon"/></svg></button>
+              <button class="primary" id="send" title="送信（⌘ / Ctrl + Enter）" aria-keyshortcuts="Meta+Enter Control+Enter" disabled><span>送信</span><svg class="icon" aria-hidden="true"><use href="#send-icon"/></svg></button>
             </div>
             <div class="row note"><span id="hint"></span><span id="counter"></span></div>
           </form>
@@ -232,17 +241,6 @@
             <div id="results"></div>
           </div>
         </section>
-        <section id="notifications" class="pane" hidden>
-          <div class="pane-header">
-            <button class="back plain" aria-label="部屋一覧へ"><svg class="icon"><use href="#back"/></svg></button>
-            <h1>お知らせ</h1>
-          </div>
-          <div class="content">
-            <h2>参加申請</h2>
-            <p id="inbox-status" role="status"></p>
-            <div id="pending-invites"></div>
-          </div>
-        </section>
         <section id="agents" class="pane" hidden>
           <div class="pane-header">
             <button class="back plain" aria-label="部屋一覧へ"><svg class="icon"><use href="#back"/></svg></button>
@@ -251,13 +249,13 @@
           <div class="content">
             <section class="access-block">
               <h2>メンバーを招待</h2>
-              <p>承認後の投稿だけが見えます。閲覧のみでも、自分で作った部屋には投稿できます。</p>
+              <p>承認後の投稿だけが見えます。「閲覧のみ」でも自分で作った部屋には投稿できます。</p>
               <form id="invite" class="access-row">
                 <label>オープンの既定権限<select id="invite-permission">
                   <option value="read">閲覧のみ</option>
                   <option value="write">閲覧と投稿</option>
                 </select></label>
-                <button id="invite-create" class="primary">招待リンクを作成</button>
+                <button id="invite-create" class="primary"><svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg>招待リンクを作成</button>
               </form>
               <div id="invite-issued" class="card" hidden>
                 <p id="invite-detail"></p>
@@ -265,7 +263,7 @@
                 <div class="row"><button id="copy-invite">コピー</button><button id="dismiss-invite">閉じる</button></div>
               </div>
               <div id="invites"></div>
-              <button id="review-invites" class="mini" aria-controls="notifications" hidden><svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg>参加申請をお知らせで確認</button>
+              <button id="review-invites" class="mini" aria-haspopup="dialog" aria-controls="notifications" hidden><svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg>参加申請をお知らせで確認</button>
             </section>
             <section id="membership" class="access-block" hidden>
               <h2>メンバー</h2>
@@ -273,7 +271,7 @@
             </section>
             <section id="room-access" class="access-block">
               <h2>部屋ごとの権限</h2>
-              <p id="grant-note" hidden>部屋ごとの設定は、既定の権限より優先されます。</p>
+              <p id="grant-note" hidden>既定の権限より優先されます。</p>
               <form id="grant" class="access-block" hidden>
                 <label>部屋<select id="grant-room" required></select></label>
                 <label>メンバーまたはAI<select id="grant-person" required></select></label>
@@ -354,12 +352,12 @@
                 <div id="avatar-current"></div>
                 <img id="avatar-preview" width="78" height="78" alt="保存前のプレビュー" hidden>
                 <input id="avatar-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
-                <button id="avatar-pick" type="button">画像を選ぶ</button>
+                <button id="avatar-pick" type="button"><svg class="icon" aria-hidden="true"><use href="#photo-icon"/></svg>画像を選ぶ</button>
                 <button id="avatar-clear" type="button" hidden>解除</button>
                 <button id="avatar-cancel" type="button" hidden>キャンセル</button>
                 <button id="avatar-save" type="button" class="primary" hidden>保存</button>
               </div>
-              <p>PNG・JPEG・WebP、12 MiBまで。中央を切り抜き、全投稿に反映します。</p>
+              <p>PNG・JPEG・WebP（12 MiBまで）<br>中央を切り抜き、全投稿に反映します。</p>
               <p role="status" id="avatar-status"></p>
             </div>
             <section class="card" id="keys">
@@ -371,18 +369,15 @@
             <div data-owner class="card"><h2>AIの投稿</h2><p id="pause-info"></p><p id="usage"></p></div>
             <div data-owner class="card">
               <h2>ログの書き出し</h2>
-              <p>全部屋の会話・参加者・操作履歴を平文で保存。添付本体は含みません。</p>
-              <button id="export">JSONLをダウンロード</button>
+              <p id="export-note">添付ファイル本体を除き、平文で保存します。</p>
+              <p id="export-detail">全部屋の会話・参加者・操作履歴</p>
+              <button id="export" aria-describedby="export-note export-detail"><svg class="icon" aria-hidden="true"><use href="#download-icon"/></svg>全ログを保存（JSONL）</button>
               <span id="progress" role="status"></span>
-            </div>
-            <div data-owner class="card">
-              <h2>部屋ごとの書き出し</h2>
-              <p>添付ファイル本体は含まれません。</p>
               <label>対象の部屋<select id="export-room"></select></label>
-              <button id="markdown" disabled>Markdownをダウンロード</button>
+              <button id="markdown" aria-describedby="export-note" disabled><svg class="icon" aria-hidden="true"><use href="#download-icon"/></svg>この部屋を保存（Markdown）</button>
               <span id="md-progress" role="status"></span>
             </div>
-            <div class="card"><h2 id="owner"></h2><button id="logout">ログアウト</button></div>
+            <div class="card"><h2 id="owner"></h2><button id="logout"><svg class="icon" aria-hidden="true"><use href="#logout-icon"/></svg>ログアウト</button></div>
           </div>
         </section>
       </main>
@@ -423,6 +418,28 @@
         </details>
       </aside>
     </div>
+    <dialog id="room-drawer" aria-label="部屋一覧">
+      <div id="drawer-shade" aria-hidden="true"></div>
+    </dialog>
+    <dialog id="notifications" aria-labelledby="inbox-title">
+      <div id="inbox-shade" aria-hidden="true"></div>
+      <div id="inbox-card">
+        <div id="inbox-grip" class="grip">
+          <h2 id="inbox-title"><svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg>お知らせ</h2>
+          <button id="refresh-inbox" class="plain" aria-label="お知らせを更新"><svg class="icon"><use href="#refresh-icon"/></svg></button>
+          <button id="close-inbox" class="plain" aria-label="閉じる" autofocus><svg class="icon"><use href="#close-icon"/></svg></button>
+        </div>
+        <div id="inbox-scroll">
+          <h3>参加申請</h3>
+          <svg id="inbox-clear" aria-hidden="true" hidden viewBox="0 0 60 40" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 24 13 9 20 8M40 8l7 1 7 14M5 24l15-1c2 8 16 8 19 0h15l-1 11-46 1Z"/>
+            <path stroke="var(--accent)" d="m23 11 5 5L37 4"/>
+          </svg>
+          <p id="inbox-status" role="status"></p>
+          <div id="pending-invites"></div>
+        </div>
+      </div>
+    </dialog>
   </div>
 </body>
 </html>

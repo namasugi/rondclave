@@ -333,7 +333,7 @@ def cancel_approval(owner):
     review.once("dialog", decline)
     review.tap(".approve-member")
     assert decisions == ["confirm"]
-    review.tap("#notifications .back")
+    review.tap("#close-inbox")
     expect(review.locator("#pending-invites article")).to_have_count(0)
     assert ADDRESS not in review.locator("body").text_content()
     assert not post(review, "admin_access")["members"]
