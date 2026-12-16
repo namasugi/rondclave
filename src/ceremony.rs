@@ -108,6 +108,11 @@ impl Call<'_> {
             return Err(UNAUTH);
         }
         let key = self.session_key(token);
+        let id = self.session_by_key(&key, recent)?;
+        Ok((id, key))
+    }
+
+    pub(super) fn session_by_key(&self, key: &str, recent: bool) -> Result<String> {
         let row=self.db.query(
             "SELECT h.id,s.created_at FROM browser_sessions s JOIN passkeys p ON p.id=s.passkey_id
              JOIN membership h ON h.id=p.identity_id JOIN identities i ON i.id=h.id
@@ -116,7 +121,7 @@ impl Call<'_> {
         if recent && number(&row["created_at"])? + RECENT <= self.now {
             return Err(REAUTH);
         }
-        Ok((row["id"].as_str().ok_or(DB)?.into(), key))
+        Ok(row["id"].as_str().ok_or(DB)?.into())
     }
 
     pub(super) fn key_action(&self, id: &str, session: &str, op: &str, a: &V) -> Result<V> {
@@ -495,7 +500,9 @@ impl Call<'_> {
                     "DELETE FROM sso_flows WHERE invite_id=?",
                     json!([invitation["id"]]),
                 )?;
-                return Ok(Reply::ok(result));
+                let mut pending = Reply::ok(result);
+                pending.change = Some(live::Change::Owner);
+                return Ok(pending);
             }
             let actor = match mode {
                 "setup" | "recover" => {
@@ -533,6 +540,9 @@ impl Call<'_> {
         answer["session"] = json!(token);
         let mut result = Reply::ok(answer);
         result.wake = matches!(mode, "recover" | "add");
+        if result.wake {
+            result.change = Some(live::Change::Sessions);
+        }
         Ok(result)
     }
 }

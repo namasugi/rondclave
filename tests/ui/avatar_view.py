@@ -84,8 +84,14 @@ def exercise(page, session):
     page.tap("#refresh")
     check_subjects()
     page.tap("#peek-mobile")
-    for identity in ("artist", "boss"):
-        loaded("#speakers " + avatar(identity))
+    for section in ("#room-participants", "#speakers"):
+        if section == "#speakers":
+            page.tap("#speaker-history summary")
+            expect(get("#speaker-history")).to_have_js_property("open", True)
+        for identity in ("artist", "boss"):
+            # A portrait is fetched only when its row enters the viewport.
+            get(f'{section} .avatar[data-avatar-id="{identity}"]').scroll_into_view_if_needed()
+            loaded(section + " " + avatar(identity))
     assert get("#room-info").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
     page.tap("#close-info")
     expect(get("#room-info")).to_be_hidden()

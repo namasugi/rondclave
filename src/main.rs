@@ -3,6 +3,7 @@
 mod oidc_host;
 mod passkey_host;
 mod setup;
+mod streams;
 use rondclave::{
     hash, mcp,
     native::{self, Hub},
@@ -180,6 +181,7 @@ struct Shared {
     hub: Mutex<Hub>,
     wake: Condvar,
     waiting: AtomicUsize,
+    streams: streams::Streams,
     origin: String,
     bridge_host: String,
 }
@@ -198,6 +200,7 @@ fn serve(hub: Hub, port: u16) -> App<()> {
         },
         wake: Condvar::new(),
         waiting: AtomicUsize::new(0),
+        streams: streams::Streams::default(),
     });
     for _ in 0..11 {
         let s = Arc::clone(&server);
@@ -320,6 +323,18 @@ fn handle(mut req: Request, state: &Shared) {
     if !origin.is_empty() && !same {
         return reject(req, 403, "FORBIDDEN");
     }
+    if req.method() == &Method::Get && req.url() == "/events" {
+        // EventSource may omit Origin on same-origin GET requests.
+        let own_fetch = !req.headers().iter().any(|h| h.field.equiv("Origin"))
+            && header(&req, "Sec-Fetch-Site") == "same-origin";
+        if !(same || own_fetch) {
+            return reject(req, 403, "FORBIDDEN");
+        }
+        if req.headers().iter().any(|h| h.field.equiv("Authorization")) || session.is_none() {
+            return reject(req, 401, "UNAUTHORIZED");
+        }
+        return state.streams.open(req, state, session.unwrap_or_default());
+    }
     if req.method() == &Method::Get {
         let (mime, body): (&str, &[u8]) = match req.url() {
             "/" | "/ui" | "/setup" | "/invite" => (
@@ -333,6 +348,22 @@ fn handle(mut req: Request, state: &Shared) {
             "/app.js" => (
                 "text/javascript; charset=utf-8",
                 include_bytes!("../web/app.js"),
+            ),
+            "/emoji.js" => (
+                "text/javascript; charset=utf-8",
+                concat!(
+                    "/*\n",
+                    include_str!("../web/vendor/unicode-LICENSE.txt"),
+                    "\n*/\n\"use strict\";\nconst emojiPalette = ",
+                    include_str!("../web/vendor/emoji-18.json"),
+                    ";\n",
+                    include_str!("../web/emoji.js")
+                )
+                .as_bytes(),
+            ),
+            "/emoji-search-18.json" => (
+                "application/json; charset=utf-8",
+                include_bytes!("../web/vendor/emoji-search-18.json"),
             ),
             "/theme.js" => (
                 "text/javascript; charset=utf-8",
@@ -524,6 +555,7 @@ fn handle(mut req: Request, state: &Shared) {
     if reply.wake {
         state.wake.notify_all()
     }
+    state.streams.publish(&hub, &reply);
     drop(hub);
     if op == "admin_access" && args["pending_only"] == true && reply.status == 200 {
         oidc_host::label_requests(&mut reply.data);
@@ -568,9 +600,11 @@ fn bridge(base: &str, id: &str, token: &str) -> App<()> {
         }
         json!({"error":{"code":"UNAVAILABLE","message":"Hub unavailable. Check URL or retry with the same key."}})
     };
-    if request("chat_whoami", &json!({}))["id"] != id {
+    let who = request("chat_whoami", &json!({}));
+    if who["id"] != id {
         return Err("Cannot verify agent identity at this endpoint".into());
     }
+    let mut dispatch = mcp::agent_dispatcher(&who, request);
     let mut input = io::stdin().lock();
     let mut out = io::stdout().lock();
     loop {
@@ -597,7 +631,7 @@ fn bridge(base: &str, id: &str, token: &str) -> App<()> {
             continue;
         }
         let reply = match serde_json::from_slice(&line) {
-            Ok(v) => mcp::dispatch(&v, request),
+            Ok(v) => dispatch(&v),
             Err(_) => Some(mcp::failure(V::Null, -32700, "Parse error")),
         };
         if let Some(v) = reply {

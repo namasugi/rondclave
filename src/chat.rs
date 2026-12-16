@@ -3,10 +3,10 @@ use super::*;
 use super::features::{list_json, Extra};
 
 // No join to attachment_data here. Body bytes are read only on explicit fetch.
-const MESSAGE: &str = "SELECT m.seq,m.room_id,m.kind,m.body,m.reply_to,m.created_at,
+pub(super) const MESSAGE: &str = "SELECT m.seq,m.room_id,m.kind,m.body,m.reply_to,m.created_at,
     i.id AS author_id,i.display_name,i.kind AS author_kind,
     x.quote_of,x.mentions_json,x.files_json,r.reactions_json,
-    ref.seq AS ref_seq,substr(ref.body,1,241) AS ref_body,
+    ref.seq AS ref_seq,ref.kind AS ref_kind,substr(ref.body,1,241) AS ref_body,
     ref.author_id AS ref_id,writer.display_name AS ref_name
     FROM messages m JOIN identities i ON i.id=m.author_id
     JOIN room_access acl ON acl.viewer=? AND acl.room_id=m.room_id AND m.seq>acl.since_seq
@@ -41,8 +41,12 @@ fn message(v: &V) -> Result<V> {
     } else {
         let mut chars = v["ref_body"].as_str().ok_or(DB)?.chars();
         let body = chars.by_ref().take(240).collect::<String>();
-        json!({"seq":v["ref_seq"],"author":{"id":v["ref_id"],"display_name":v["ref_name"]},
-            "body":body,"truncated":chars.next().is_some()})
+        let mut reference = json!({"seq":v["ref_seq"],"author":{"id":v["ref_id"],"display_name":v["ref_name"]},
+            "body":body,"truncated":chars.next().is_some()});
+        if v["ref_kind"] == "deleted" {
+            reference["deleted"] = json!(true);
+        }
+        reference
     };
     Ok(json!({
         "seq":v["seq"],"room_id":v["room_id"],"kind":v["kind"],"body":v["body"],
@@ -58,7 +62,7 @@ fn message(v: &V) -> Result<V> {
 /// The byte cap applies to the serialized message array. Do not first hydrate all
 /// 201 maximum-length messages across the Wasm boundary. Each query resumes at a
 /// strict seq boundary in the same transaction, including the lookahead row.
-fn page(
+pub(super) fn page(
     mut edge: i64,
     max: i64,
     mut fetch: impl FnMut(i64, i64) -> Result<Vec<V>>,
@@ -129,7 +133,7 @@ impl Call<'_> {
         let mut rows = self.db.query(
             "SELECT r.id,r.name,r.topic,r.created_by,r.archived,r.created_at,a.visibility,a.permission='write' AS can_write,
             COALESCE((SELECT MAX(seq) FROM messages WHERE room_id=r.id AND seq>a.since_seq),0) AS last_seq,
-            (SELECT COUNT(*) FROM messages WHERE room_id=r.id AND author_id<>a.viewer AND seq>a.since_seq
+            (SELECT COUNT(*) FROM messages WHERE room_id=r.id AND author_id<>a.viewer AND kind<>'deleted' AND seq>a.since_seq
              AND seq>CASE a.role WHEN 'owner' THEN COALESCE(o.last_seq,0)
              WHEN 'member' THEN COALESCE(u.last_seq,0) ELSE ? END) AS unread
             FROM rooms r JOIN room_access a ON a.room_id=r.id
@@ -237,7 +241,7 @@ impl Call<'_> {
         {
             let prior = self.db.query(&q, json!([id, id, key]))?;
             let old = prior.first().ok_or(CONFLICT)?;
-            return if same(old)? {
+            return if old["kind"] == "text" && same(old)? {
                 message(old)
             } else {
                 Err(CONFLICT)
@@ -251,7 +255,7 @@ impl Call<'_> {
         if let Some(target) = reply.or(extra.quote) {
             self.db.one(
                 "SELECT m.seq FROM messages m JOIN room_access r ON r.room_id=m.room_id
-                 AND m.seq>r.since_seq WHERE r.viewer=? AND m.seq=? AND m.room_id=?",
+                 AND m.seq>r.since_seq WHERE r.viewer=? AND m.seq=? AND m.room_id=? AND m.kind='text'",
                 json!([id, target, room]),
             )?;
         }
@@ -284,7 +288,63 @@ impl Call<'_> {
         if sent.to_string().len() + 2 > BYTE_LIMIT {
             return Err(Fault("TOO_LONG", "Message metadata too large"));
         }
+        // Never enqueue on a chat_send retry. Message and Inbox commit together.
+        self.enqueue(&sent, state, cost)?;
         Ok(sent)
+    }
+    pub(super) fn delete(&self, id: &str, a: &V, state: &V, cost: &mut i64) -> Result<V> {
+        let seq = number(&a["seq"])?;
+        if seq == 0
+            || a.as_object()
+                .ok_or(INVALID)?
+                .keys()
+                .any(|k| !matches!(k.as_str(), "seq" | "epoch"))
+        {
+            return Err(INVALID);
+        }
+        // Check today's grant and join boundary even for a retry. Being the
+        // owner never grants a right to remove somebody else's words.
+        let row = self.db.one(
+            "SELECT m.room_id,m.author_id,m.kind,a.role,a.permission,r.archived
+             FROM messages m JOIN rooms r ON r.id=m.room_id
+             JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq
+             WHERE a.viewer=? AND m.seq=?",
+            json!([id, seq]),
+        )?;
+        if row["author_id"] != id || row["permission"] != "write" || row["archived"] != 0 {
+            return Err(FORBIDDEN);
+        }
+        let deleted = json!({"seq":seq,"deleted":true});
+        if row["kind"] == "deleted" {
+            return Ok(deleted);
+        }
+        if row["kind"] != "text" {
+            return Err(FORBIDDEN);
+        }
+        // Humans can remove content even at the storage watermark; an AI
+        // still needs the current epoch and must honor every stop condition.
+        if row["role"] == "agent" {
+            self.check_write(id, a, state)?;
+        }
+        // Check Inbox eligibility before removing mentions and references.
+        self.retract_inbox(&row, seq, &state["epoch"], cost)?;
+        // The row keeps the sequence, foreign keys and idempotency key. A
+        // late send retry cannot re-create the post under a fresh sequence.
+        self.db.run(
+            "UPDATE messages SET kind='deleted',body='',reply_to=NULL WHERE seq=?",
+            json!([seq]),
+        )?;
+        // The original's FK cascades to its thumbnail in both SQLite hosts.
+        let files = self.db.query(
+            "DELETE FROM attachment_data WHERE message_seq=? RETURNING id",
+            json!([seq]),
+        )?;
+        self.db
+            .run("DELETE FROM message_features WHERE seq=?", json!([seq]))?;
+        self.db
+            .run("DELETE FROM message_reactions WHERE seq=?", json!([seq]))?;
+        *cost += 3 + 5 * files.len() as i64;
+        Ok(deleted)
     }
     pub(super) fn read(&self, id: &str, a: &V, wait: bool, state: &V) -> Result<V> {
         let n = limit(a, 50, 100)?;
@@ -320,7 +380,8 @@ impl Call<'_> {
         };
         let comparison = if forward { ">" } else { "<" };
         let order = if forward { "ASC" } else { "DESC" };
-        let q=format!("{MESSAGE} WHERE {room_filter} m.seq {comparison} ? AND m.author_id<>? ORDER BY m.seq {order} LIMIT ?");
+        let live_filter = if wait { "m.kind<>'deleted' AND" } else { "" };
+        let q=format!("{MESSAGE} WHERE {room_filter} {live_filter} m.seq {comparison} ? AND m.author_id<>? ORDER BY m.seq {order} LIMIT ?");
         let exclude = if wait { id } else { "" };
         let (mut items, more) = page(edge, n, |boundary, count| {
             let args = if let Some(r) = room {
@@ -386,7 +447,7 @@ impl Call<'_> {
             self.validate(id, &a["receipt"], since)? == (cursor, through)
         };
         let q = format!(
-            "{MESSAGE} WHERE m.seq>? AND m.seq<=? AND m.author_id<>? ORDER BY m.seq LIMIT ?"
+            "{MESSAGE} WHERE m.seq>? AND m.seq<=? AND m.author_id<>? AND m.kind<>'deleted' ORDER BY m.seq LIMIT ?"
         );
         let (items, more) = page(since, n, |edge, count| {
             self.db.query(&q, json!([id, edge, through, id, count]))
@@ -447,7 +508,7 @@ impl Call<'_> {
     pub(super) fn search(&self, id: &str, a: &V) -> Result<V> {
         let query = text(a, "query", 100)?;
         let q =
-            format!("{MESSAGE} WHERE m.seq<? AND instr(m.body,?)>0 ORDER BY m.seq DESC LIMIT ?");
+            format!("{MESSAGE} WHERE m.seq<? AND m.kind<>'deleted' AND instr(m.body,?)>0 ORDER BY m.seq DESC LIMIT ?");
         let (items, more) = page(9_007_199_254_740_991, 50, |edge, count| {
             self.db.query(&q, json!([id, edge, query, count]))
         })?;

@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Room-specific membership in an empty room and across access changes."""
+from pathlib import Path
+import sys
+
+from playwright.sync_api import expect, sync_playwright
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import e2e  # noqa: E402
+from ui.auth_access import authenticate, device, post, signed_in  # noqa: E402
+from ui.passkey_fixture import chromium, setup_owner  # noqa: E402
+
+
+def join(owner, reader):
+    invite = post(owner, "admin_invite", permission="read")
+    reader.goto(e2e.origin + "/invite#" + invite["token"])
+    reader.fill("#join-name", "参加者")
+    authenticate(reader, "#passkey-join", "invite")
+    number = reader.locator("#verification-number")
+    expect(number).to_be_visible()
+    result = post(owner, "admin_approve", id=invite["id"], confirmation=number.text_content())
+    authenticate(reader, "#pending-login", "login")
+    signed_in(reader, "member")
+    return result["id"]
+
+
+def run(cloud):
+    with e2e.server(cloud) as token, sync_playwright() as pw, chromium(pw) as browser:
+        errors = []
+        owner, reader = device(browser, errors), device(browser, errors)
+        setup_owner(owner, e2e.origin, token)
+        if not cloud:
+            post(owner, "admin_revoke", id="bot")  # Native test fixture account.
+        lobby = post(owner, "chat_create_room", name="広間", visibility="open", client_room_id="open")["id"]
+        room = post(owner, "chat_create_room", name="別室", client_room_id="private")["id"]
+        silent = post(owner, "admin_add", id="silent", display_name="灯台")["token"]
+        post(owner, "admin_add", id="outside", display_name="別のAI")
+        post(owner, "admin_add", id="former", display_name="停止済み")
+        post(owner, "admin_grant", room_id=room, id="silent", permission="read")
+        post(owner, "admin_grant", room_id=room, id="former", permission="write")
+        post(owner, "admin_revoke", id="former")
+        post(owner, "admin_grant", room_id=lobby, id="outside", permission="none")
+        member = join(owner, reader)
+        post(reader, "chat_participants", room_id=room, status=404)
+        post(owner, "admin_grant", room_id=room, id=member, permission="read")
+        people = post(reader, "chat_participants", room_id=room)
+        assert {p["id"] for p in people} == {"boss", member, "silent"}
+        assert all(set(p) == {"id", "display_name", "role", "kind", "avatar_version"} for p in people)
+        assert e2e.post("chat_participants", {"room_id": room}, agent=silent) == people
+
+        reader.set_viewport_size({"width": 320, "height": 568})
+        reader.emulate_media(color_scheme="dark")
+        reader.tap('.room-link[data-visibility="private"]')
+        expect(reader.locator("#read-only")).to_be_visible()
+        reader.tap("#peek-mobile")
+        panel = reader.locator("#room-info")
+        roster = panel.locator("#room-participants")
+        expect(panel.locator("#manage-room")).to_be_hidden()
+        expect(panel.locator("#speaker-history")).to_be_hidden()
+        expect(panel.locator("#participant-count")).to_have_text("2人・AI 1体")
+        expect(roster.locator(".participant-role")).to_have_text(["オーナー", "メンバー", "AI"])
+        expect(roster.locator('[data-role="member"] bdi')).to_have_text("@" + member)
+        expect(roster.locator('[data-role="agent"] strong')).to_have_text("灯台")
+        assert panel.evaluate("p => p.scrollWidth <= p.clientWidth + 1")
+
+        # A shared reader need not get a socket hint for someone else's grant.
+        # Reopening must fetch current membership, not reuse a recent mention list.
+        reader.tap("#close-info")
+        post(owner, "admin_grant", room_id=room, id="silent", permission="none")
+        e2e.post("chat_participants", {"room_id": room}, agent=silent, want=404)
+        reader.tap("#peek-mobile")
+        expect(panel.locator("#participant-count")).to_have_text("2人")
+        expect(roster.locator("li")).to_have_count(2)
+        reader.tap("#close-info")
+        reader.route("**/api/chat_participants", lambda route: route.abort(), times=1)
+        reader.tap("#peek-mobile")
+        expect(roster).to_be_empty()
+        reader.tap("#participant-status button")
+        expect(roster.locator("li")).to_have_count(2)
+        post(owner, "admin_grant", room_id=room, id=member, permission="none")
+        expect(panel).to_be_hidden()
+        expect(roster).to_be_empty()
+        post(reader, "chat_participants", room_id=room, status=404)
+
+        # The wide inspector shows everyone, not only the first 16 mention
+        # matches. A slow answer for the lobby cannot replace the private list.
+        for i in range(16):
+            post(owner, "admin_add", id=f"reader-{i}", display_name="長い名前の参加者" * 4)
+        owner.bring_to_front()
+        owner.set_viewport_size({"width": 1260, "height": 840})
+        owner.tap('.room-link[data-visibility="open"]')
+        listing = owner.locator("#room-participants")
+        expect(listing.locator("li")).to_have_count(19)
+        expect(listing).not_to_contain_text("別のAI")
+        expect(listing).not_to_contain_text("停止済み")
+        assert owner.locator("#room-info").evaluate("p => p.scrollWidth <= p.clientWidth + 1")
+        owner.set_viewport_size({"width": 320, "height": 568})
+        expect(owner.locator("#room-info")).to_be_hidden()
+        owner.tap("#peek-mobile")
+        expect(listing.locator("li")).to_have_count(19)
+        # Rotated monograms create stacking contexts. They must scroll behind
+        # the sticky header, never across its heading or close control.
+        assert owner.locator("#room-info").evaluate("""async panel => {
+            const head = panel.querySelector('#info-grip');
+            const avatar = panel.querySelector('#room-participants .avatar');
+            panel.scrollTop = avatar.getBoundingClientRect().top - head.getBoundingClientRect().top - 8;
+            await new Promise(requestAnimationFrame);
+            const rect = avatar.getBoundingClientRect();
+            return head.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        }""")
+        owner.tap("#close-info")
+        owner.set_viewport_size({"width": 1260, "height": 840})
+        expect(listing.locator("li")).to_have_count(19)
+        owner.wait_for_load_state("networkidle")
+        gate = owner.evaluate_handle("""() => {
+            const fetch = window.fetch, gate = {};
+            const release = new Promise(resolve => { gate.release = resolve; });
+            window.fetch = async (...args) => {
+                if (args[0] !== '/api/chat_participants') return fetch(...args);
+                window.fetch = fetch;
+                const response = await fetch(...args);
+                await release;
+                return response;
+            };
+            return gate;
+        }""")
+        with owner.expect_response("**/api/chat_participants") as response:
+            owner.tap("#refresh")
+        assert response.value.status == 200
+        owner.tap('.room-link[data-visibility="private"]')
+        expect(listing.locator("li")).to_have_count(1)
+        gate.evaluate("gate => gate.release()")
+        owner.wait_for_load_state("networkidle")
+        expect(listing.locator(".participant-role")).to_have_text(["オーナー"])
+        assert not errors, errors
+        print(("workerd" if cloud else "native") + ": room participants PASS")
+
+
+if __name__ == "__main__":
+    run("--cloud" in sys.argv)

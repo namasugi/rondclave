@@ -1,0 +1,50 @@
+-- Hosted only. No copies of chat, images, bearer tokens or callback URLs.
+CREATE TABLE IF NOT EXISTS inbox_agents (
+  agent_id TEXT PRIMARY KEY REFERENCES membership(id),
+  revision TEXT NOT NULL,
+  ai_mentions INTEGER NOT NULL CHECK(ai_mentions IN (0,1)),
+  mode TEXT NOT NULL CHECK(mode IN ('poll','notify')),
+  max_per_minute INTEGER NOT NULL CHECK(max_per_minute BETWEEN 1 AND 60)
+);
+-- channel_id is an opaque route scoped to one uninterrupted room grant.
+CREATE TABLE IF NOT EXISTS inbox_channels (
+  channel_id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES inbox_agents(agent_id) ON DELETE CASCADE,
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  watch_epoch INTEGER, watch_id TEXT, watch_run TEXT,
+  idle_until INTEGER NOT NULL DEFAULT 0,
+  live_until INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(agent_id,room_id)
+);
+CREATE INDEX IF NOT EXISTS inbox_room ON inbox_channels(room_id);
+-- Only policy changes cost a row. Re-reading a range must use the filter
+-- effective when each post arrived, not today's setting or a copy of its body.
+CREATE TABLE IF NOT EXISTS inbox_ai_policy (
+  channel_id TEXT NOT NULL REFERENCES inbox_channels(channel_id) ON DELETE CASCADE,
+  after_seq INTEGER NOT NULL,
+  enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+  PRIMARY KEY(channel_id,after_seq)
+) WITHOUT ROWID;
+-- One mutable tail per channel and epoch. Claim freezes its range forever.
+-- A null due time means a hint has been reserved, NOT that work is complete.
+CREATE TABLE IF NOT EXISTS inbox_batches (
+  batch_id TEXT PRIMARY KEY,
+  channel_id TEXT NOT NULL REFERENCES inbox_channels(channel_id) ON DELETE CASCADE,
+  epoch INTEGER NOT NULL,
+  first_seq INTEGER NOT NULL, through_seq INTEGER NOT NULL,
+  last_ms INTEGER NOT NULL, due_ms INTEGER, human_due_ms INTEGER,
+  open INTEGER NOT NULL DEFAULT 1,
+  attempt_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+  claim_id TEXT, run_id TEXT, claim_until INTEGER NOT NULL DEFAULT 0,
+  provisional INTEGER NOT NULL DEFAULT 0,
+  completion TEXT, reply_seq INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS inbox_tail ON inbox_batches(channel_id,epoch) WHERE open=1;
+CREATE INDEX IF NOT EXISTS inbox_pending ON inbox_batches(channel_id,epoch,first_seq) WHERE completion IS NULL;
+CREATE INDEX IF NOT EXISTS inbox_history ON inbox_batches(channel_id);
+CREATE INDEX IF NOT EXISTS inbox_reply ON inbox_batches(reply_seq) WHERE reply_seq IS NOT NULL;
+-- Keep previously charged attempts across configuration and permission changes.
+CREATE TABLE IF NOT EXISTS inbox_slots (
+  agent_id TEXT NOT NULL, sent_ms INTEGER NOT NULL, attempt_id TEXT PRIMARY KEY
+);
+CREATE INDEX IF NOT EXISTS inbox_slot_window ON inbox_slots(agent_id,sent_ms DESC);

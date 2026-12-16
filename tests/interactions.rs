@@ -264,6 +264,60 @@ fn reactions_are_idempotent_private_to_the_actor_and_do_not_create_unread_items(
 }
 
 #[test]
+fn reactions_accept_only_complete_picker_sequences() {
+    let mut h = fixture();
+    let token = agent(&mut h, "echo", "Echo");
+    h.call(OWNER, "chat_send", &send("one", "Hello")).unwrap();
+    let bot = Auth::Agent(&token);
+    for glyph in [
+        "👍",
+        "❤️",
+        "😂",
+        "🎉",
+        "👀",
+        "🙏",
+        "🔥",
+        "✅",
+        "🏳️‍🌈",
+        "👩🏽‍❤️‍💋‍👩🏼",
+        "🇯🇵",
+        "1️⃣",
+        "🧑‍💻",
+    ] {
+        let result = h
+            .call(bot, "chat_react", &reaction(1, glyph, true))
+            .unwrap();
+        assert_eq!(result.data["reactions"][0]["emoji"], glyph);
+        let undo = h
+            .call(bot, "chat_react", &reaction(1, glyph, false))
+            .unwrap();
+        assert_eq!(undo.data["reactions"], json!([]));
+    }
+    for invalid in [
+        "no",
+        "1",
+        "#",
+        "❤",
+        "🏿",
+        "💻💻",
+        "🇯",
+        "👍🏽🏽",
+        "🧑‍",
+        "👍\n",
+        "❤️\u{200b}",
+    ] {
+        assert_eq!(
+            h.call(bot, "chat_react", &reaction(1, invalid, true))
+                .err()
+                .unwrap()
+                .0,
+            "INVALID_INPUT",
+            "{invalid:?}"
+        );
+    }
+}
+
+#[test]
 fn high_activity_snapshots_remain_bounded_and_readable() {
     let mut h = fixture();
     let all = ["👍", "❤️", "😂", "🎉", "👀", "🙏", "🔥", "✅"];

@@ -1,6 +1,6 @@
 'use strict';
 
-// Apply before the first paint. Only this non-sensitive UI preference persists.
+// Apply the theme preference before the first paint.
 (() => {
   const key = 'rondclave.theme';
   const system = matchMedia('(prefers-color-scheme: dark)');

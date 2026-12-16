@@ -3,6 +3,7 @@
   "name": "rondclave",
   "main": "cloud/worker.js",
   "compatibility_date": "2025-11-01",
+  "compatibility_flags": ["enable_request_signal"],
   "build": { "command": "sh scripts/build-worker.sh" },
   "rules": [
     {"type":"Text","globs":["**/*.html","**/*.css","**/*.sql","**/*.js.txt","**/*.svg","**/*.webmanifest"],"fallthrough":true},

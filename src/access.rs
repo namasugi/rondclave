@@ -167,6 +167,13 @@ impl Call<'_> {
                     "UPDATE membership SET generation=generation+1 WHERE id=?",
                     json!([id]),
                 )?;
+                if p == "none" && self.db.inbox_host().is_some() {
+                    // The generation for this room ends, not the agent's other subscriptions.
+                    self.db.run(
+                        "DELETE FROM inbox_channels WHERE agent_id=? AND room_id=?",
+                        json!([id, room]),
+                    )?;
+                }
                 self.event(&format!("grant:{room}:{id}:{p}"))?;
             }
             _ => return Err(NOT_FOUND),
@@ -230,8 +237,10 @@ impl Call<'_> {
         self.db
             .run("DELETE FROM invitations WHERE id=?", json!([invite]))?;
         self.event(&format!("approve:{id}"))?;
-        Ok(Reply::ok(
+        let mut approved = Reply::ok(
             json!({"id":id,"display_name":pending["display_name"],"permission":pending["permission"]}),
-        ))
+        );
+        approved.change = Some(live::Change::Owner);
+        Ok(approved)
     }
 }

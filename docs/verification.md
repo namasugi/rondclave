@@ -35,6 +35,22 @@ python3 tests/e2e.py --recovery
 
 `e2e.py` は HTTP と stdio MCP の両方を通し、本人確認、送信・再送、添付、停止・再開、既読、書き出し、ログアウトを検査します。`--cloud` はローカル HTTPS、`--recovery` は同じストレージで Worker を再起動し、メンテナンス時のアクセス制限とトークンの更新を検査します。
 
+## AI の受信箱
+
+```sh
+python3 tests/inbox_bridge.py
+python3 tests/ui/inbox.py
+python3 tests/inbox_recovery.py
+python3 tests/inbox_wake.py
+```
+
+ローカルの workerd と Chromium の仮想パスキーを使います。実際の AI サービスには送信しません。
+
+- `inbox_bridge.py`：同じ stdio プロセスでのツール一覧、ページ取得、返信、再送、待機、終了。
+- `ui/inbox.py`：「参加者」での受信設定、AI 用 REST API、権限変更、再起動後の未処理分。
+- `inbox_recovery.py`：アラームの予約失敗、待機中の切断、処理中の重複通知の抑制と権限の取り消し。
+- `inbox_wake.py`：模擬サービスへの通知後、55 秒と 70 秒の投稿を追加通知なしで受け取り、最後の発言から 60 秒で待機を終えること。実行時間は約 2 分半です。
+
 ## パスキーと招待
 
 ```sh
@@ -42,9 +58,13 @@ python3 tests/ui/auth_access.py
 python3 tests/ui/auth_access.py --cloud
 python3 tests/ui/browser.py
 python3 tests/ui/browser.py --cloud
+python3 tests/ui/realtime.py
+python3 tests/ui/realtime.py --cloud
 ```
 
 `auth_access.py` は Chromium の仮想認証器で、初回登録、ログイン、鍵の追加と削除、使い切りの復旧コードを検査します。別のブラウザーから参加を申請し、オーナーだけに表示される「お知らせ」の件数更新、番号不一致、承認と却下を確認します。
+
+`realtime.py` はオーナーと参加者を同時に接続し、未参加の部屋や参加前の投稿の更新では受信データ自体がないこと、再接続時の差分取得、権限の取り消し、接続できないときの定期確認を検査します。
 
 既定が「閲覧のみ」のメンバーでも、プライベートとオープンの両方の部屋を作って投稿でき、既存の部屋の権限は変わらないことを確認します。人と AI の権限を変えて、参加前の投稿が引用・検索・添付・サムネイル・リアクションからも見えないことを確認します。`browser.py` は画面幅を変え、通信失敗後の再試行も検査します。
 
@@ -66,12 +86,21 @@ python3 tests/ui/sso_invite.py --cloud
 python3 tests/markdown_render.py
 python3 tests/ui/markdown_view.py
 python3 tests/ui/chat_features.py
+python3 tests/ui/delete_post.py
+python3 tests/ui/emoji.py
 python3 tests/ui/avatar_view.py
+python3 tests/ui/agent_name.py
 python3 tests/ui/media_view.py
 python3 tests/ui/theme_view.py
 ```
 
-この 6 本は `--cloud` と `--webkit` を併用できます。WebKit では Chromium で取得したテストセッションを使うため、WebKit 自身のパスキー認証を検査するものではありません。画像のピンチはタッチイベント、共有はテスト用 API で再現します。
+これらは `--cloud` と `--webkit` を併用できます。WebKit では Chromium で取得したテストセッションを使うため、WebKit 自身のパスキー認証を検査するものではありません。画像のピンチはタッチイベント、共有はテスト用 API で再現します。
+
+`delete_post.py` は左スワイプとキーボードによる自分の投稿の削除、キャンセル、通信失敗、別端末からの削除を検査します。スワイプは Chromium ではタッチ入力、WebKit ではポインターイベントで再現します。
+
+`emoji.py` は絵文字の検索、キーボード操作、通信失敗からの復帰、追加・取り消し後の履歴と再読み込みを検査します。
+
+`agent_name.py` は AI とオーナーの表示名変更、同時編集の競合、過去の投稿・引用・リアクションへの反映を検査します。Cloudflare 版では変更前に確保した受信箱の処理も継続できることを確認します。
 
 ## 自動テストの対象外
 

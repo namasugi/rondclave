@@ -66,8 +66,13 @@ function handle(id) {
 }
 function displayName(person) {
   const who = el('span', 'who');
-  who.append(el('strong', '', person.display_name), handle(person.id));
+  who.append(nameLabel(person), handle(person.id));
   return who;
+}
+function nameLabel(person) {
+  const label = el('strong', '', active?.names?.get(person.id) || person.display_name);
+  label.dataset.displayId = person.id;
+  return label;
 }
 
 function button(label, cls, fn) {
@@ -276,10 +281,13 @@ function remember(next, room, seq) {
 
 function setSheet(open) {
   const isRoom = page === 'room';
+  const wasHidden = $('room-info').hidden;
   sheet = open && isRoom && !inspector.matches;
   $('peek').hidden = !isRoom;
   $('bell').disabled = sheet;
   $('room-info').hidden = !isRoom || (!inspector.matches && !sheet);
+  if (!active || $('room-info').hidden) clearRoomParticipants();
+  else if (wasHidden) loadRoomParticipants();
   $('room-info').toggleAttribute('data-sheet', sheet);
   $('scrim').hidden = !sheet;
   for (const id of ['peek', 'peek-mobile']) $(id).setAttribute('aria-expanded', String(sheet));
@@ -310,6 +318,8 @@ inspector.addEventListener('change', () => {
 function navigate(next, room, seq) {
   if ((next === 'agents' || next === 'notifications') && !isOwner()) return;
   ++pageVersion;
+  closeEmojiDialog(active);
+  dismissSwipe();
   window.RondclaveMedia?.close();
   if (page !== next) {
     clearToken();
@@ -320,11 +330,17 @@ function navigate(next, room, seq) {
   if (page === 'settings' && next !== page) resetProfileForm();
   closeMentions();
   releasePreviews(active);
+  if (active) {
+    $('messages').replaceChildren();
+    $('reply-label').replaceChildren();
+  }
   const draft = active?.draft;
   if (draft && !draft.body && !draft.reply && !draft.quote && !draft.files.length && !draft.attempt) drafts.delete(active.id);
   remember(next, room, seq);
   page = next;
   active = null;
+  $('speaker-history').open = false;
+  $('speaker-history').hidden = true;
   setSheet(false);
   $('split').dataset.page = next;
   $('split').classList.toggle('detail', next !== 'welcome');
@@ -374,9 +390,10 @@ all('nav button').forEach(b => {
   b.onclick = () => b.dataset.open === 'welcome' ? showRooms() : navigate(b.dataset.open);
 });
 document.addEventListener('keydown', e => {
-  if (!me || e.isComposing || composing || e.defaultPrevented || $('media-viewer')?.open) return;
+  if (!me || e.isComposing || composing || e.defaultPrevented || $('media-viewer')?.open || active?.emojiDialog) return;
   if (e.key === 'Escape') {
     if (candidates.length) closeMentions();
+    else if (swipe) dismissSwipe();
     else if (document.querySelector('.action-menu')) closeActions(true);
     else if (sheet) closeSheet();
     else if (!$('create').hidden) editRoom(false);
@@ -390,6 +407,8 @@ document.addEventListener('keydown', e => {
 // No session credentials or drafts in web storage. Clear even a suspended
 // history entry (bfcache), and reject responses from the previous session.
 function endSession(message = '') {
+  closeEmojiDialog(active);
+  stopLive();
   ++sessionVersion;
   if (localLevel()) history.replaceState(null, '');
   navKey = crypto.randomUUID?.();
@@ -554,18 +573,92 @@ $('create').onsubmit = event => {
 // Never infer participants from arbitrary display names, addresses or URLs.
 const mentionPattern = /(^|[^a-zA-Z0-9_+./-])@([a-z0-9_-]{1,48})(?![a-zA-Z0-9_-])/g;
 let rosterGeneration = 0, roster, rosterRoom, rosterAt = 0, candidates = [], selected = 0, lookup = 0;
+
+// Membership comes from room_access, never from the account directory,
+// mention autocomplete's first 16 matches, or the loaded message window.
+function clearRoomParticipants() {
+  $('participant-count').textContent = '';
+  $('participant-status').replaceChildren();
+  $('room-participants').replaceChildren();
+}
+function loadRoomParticipants() {
+  if (!active) return;
+  roster = null;
+  if (!$('room-info').hidden) {
+    clearRoomParticipants();
+    $('participant-status').textContent = '読み込み中…';
+  }
+  void participants(true, active.id).catch(() => {}); // Render errors inline below.
+}
+function renderRoomParticipants(people) {
+  const labels = { owner: 'オーナー', member: 'メンバー', agent: 'AI' };
+  const order = { owner: 0, member: 1, agent: 2 };
+  const agents = people.filter(p => p.role === 'agent').length;
+  const rows = [...people].sort((a, b) => order[a.role] - order[b.role]).map(p => {
+    const row = el('li');
+    row.dataset.role = p.role;
+    row.title = p.display_name + ' @' + p.id;
+    const role = el('span', 'participant-role', labels[p.role]);
+    role.hidden = p.role === 'owner' && p.display_name === labels.owner;
+    row.append(portrait(p.id), displayName(p), role);
+    return row;
+  });
+  $('participant-status').replaceChildren();
+  $('participant-count').textContent = (people.length - agents) + '人' + (agents ? '・AI ' + agents + '体' : '');
+  $('room-participants').replaceChildren(...rows);
+}
 async function participants(force = false, room_id = active?.id) {
   if (!force && roster && rosterRoom === room_id && Date.now() - rosterAt < 30000) return roster;
   const version = ++rosterGeneration;
-  const people = await api('chat_participants', { room_id });
-  if (!Array.isArray(people) || !me) throw new Error('participants');
-  if (version === rosterGeneration && active?.id === room_id) {
+  const view = active;
+  const current = () => version === rosterGeneration && view === active && view?.id === room_id;
+  let people;
+  try {
+    people = await api('chat_participants', { room_id });
+    if (!Array.isArray(people) || !me || (room_id && !people.some(p => p.id === me.id))) throw new Error('participants');
+  } catch (error) {
+    if (current() && room_id) {
+      roster = null;
+      clearRoomParticipants();
+      if (!$('room-info').hidden) $('participant-status').append('参加者を取得できません。', button('再試行', 'mini', loadRoomParticipants));
+    }
+    throw error;
+  }
+  if (current()) {
+    if (room_id && !$('room-info').hidden && (!$('room-participants').childElementCount ||
+        rosterRoom !== room_id || JSON.stringify(people) !== JSON.stringify(roster))) {
+      renderRoomParticipants(people);
+    }
     roster = people;
     rosterRoom = room_id;
     rosterAt = Date.now();
     syncProfiles(people);
+    if (active) syncDisplayNames(active, people);
   }
   return people;
+}
+// A name change doesn't add a message. Update existing labels in place so it
+// never interrupts a draft, closes a menu or resets the reader's position.
+function syncDisplayNames(view, people) {
+  const old = view.names;
+  const names = new Map(people.map(p => [p.id, p.display_name]));
+  if (old?.size === names.size && people.every(p => old.get(p.id) === p.display_name)) return;
+  view.names = names;
+  for (const label of all('[data-display-id]')) {
+    const name = names.get(label.dataset.displayId);
+    if (name && label.textContent !== name) label.textContent = name;
+  }
+  for (const msg of view.entries.values()) {
+    const ref = view.entries.get(msg.reply_to || msg.quote_of) || msg.reference;
+    if (ref?.author && names.has(ref.author.id) && names.get(ref.author.id) !== old?.get(ref.author.id)) {
+      const quote = $('msg-' + msg.seq)?.querySelector('.quote');
+      if (quote) quote.textContent = referenceLabel(view, msg);
+    }
+    if (msg.reactions?.some(r => r.users.some(u => old?.get(u.id) !== names.get(u.id)))) {
+      updateReactions(view, msg);
+    }
+  }
+  if (view.draft.quote || view.draft.reply) updateComposer();
 }
 // Portraits are current profile data, not copies stored in each post.
 // Observe visible portraits; an address from a message is never an image URL.
@@ -901,7 +994,7 @@ $('mention').onclick = () => {
 $('body').onclick = suggest;
 document.addEventListener('pointerdown', e => {
   if (!e.target.closest('#mention-options, #body, #mention')) closeMentions();
-  if (!e.target.closest('.action-menu, .more')) closeActions();
+  if (!e.target.closest('.action-menu, .more, #emoji-dialog')) closeActions();
 });
 
 const BYTE_LIMIT = 1024 * 1024;
@@ -1107,7 +1200,7 @@ async function loadThumbnail(view, record) {
   }
 }
 
-function attachments(view, files) {
+function attachments(view, files, seq) {
   const list = el('div', 'attachments');
   for (const file of files) {
     const entry = el('div', 'attachment');
@@ -1153,13 +1246,20 @@ function attachments(view, files) {
       const name = file.name.replace(/[\u202a-\u202e\u2066-\u2069/\\]/gu, '_');
       if (!preview) return download([bytes], 'application/octet-stream', '', name);
       if (!file.previewable || !imageTypes.has(file.mime)) return notice('この形式は表示できません。');
+      view.previewSeq = seq;
       window.RondclaveMedia.open({ file: new File([bytes], name, { type: file.mime }), trigger: open });
     }
   }
   return list;
 }
 
-const emojiSet = ['👍', '❤️', '😂', '🎉', '👀', '🙏', '🔥', '✅'];
+function closeEmojiDialog(view, seq) {
+  const picker = view?.emojiDialog;
+  if (picker && (seq === undefined || picker.seq === seq)) picker.close();
+}
+function myEmoji(msg) {
+  return new Set((msg.reactions || []).filter(mine).map(r => r.emoji));
+}
 function closeActions(restore = false) {
   const owner = document.querySelector('.more[aria-expanded="true"]');
   if (!owner) return;
@@ -1183,7 +1283,8 @@ function mine(reaction) {
   return !!reaction?.users.some(user => user.id === me.id);
 }
 function whoReacted(reaction) {
-  return reaction.users.map(user => user.display_name + ' (@' + user.id + ')').join('、');
+  // Preserve stored snapshots, resolving current names for visible participants only.
+  return reaction.users.map(user => (active?.names?.get(user.id) || user.display_name) + ' (@' + user.id + ')').join('、');
 }
 function actionMenu(view, msg, trigger) {
   const wasOpen = trigger.getAttribute('aria-expanded') === 'true';
@@ -1194,15 +1295,31 @@ function actionMenu(view, msg, trigger) {
   const menu = el('div', 'action-menu');
   menu.id = 'actions-' + msg.seq;
   const picker = el('div', 'emoji-picker');
-  for (const emoji of emojiSet) {
+  const recent = window.RondclaveEmoji?.recent(me.id) || [];
+  const shortcuts = new Set([...recent, '👍', '❤️', '😂', '🎉', '👀', '🙏', '🔥']);
+  for (const emoji of [...shortcuts].slice(0, 7)) {
     const choice = button(emoji, 'plain emoji', () => react(view, msg, emoji));
     choice.dataset.emoji = emoji;
     choice.setAttribute('aria-label', emoji + ' でリアクション');
     picker.append(choice);
   }
+  const more = button('…', 'plain emoji-more', () => {
+    if (!window.RondclaveEmoji) return notice('絵文字を読み込めませんでした。画面を再読み込みしてください。');
+    if (active !== view || view.emojiDialog || view.reacting.has(msg.seq)) return;
+    const dialog = window.RondclaveEmoji.open({
+      trigger: more, pressed: myEmoji(msg),
+      choose: glyph => react(view, view.entries.get(msg.seq), glyph),
+      dismiss: () => { view.emojiDialog = null; }
+    });
+    view.emojiDialog = { seq: msg.seq, ...dialog };
+  });
+  more.setAttribute('aria-label', 'ほかの絵文字を選ぶ');
+  more.setAttribute('aria-haspopup', 'dialog');
+  picker.append(more);
   const quote = button('引用する', 'mini quote-action', () => startReference(view, msg, true));
   quote.prepend(icon('cite-icon'));
   menu.append(picker, quote, el('div', 'react-who'));
+  if (deletable(view, msg)) quote.after(deleteAction(view, msg));
   trigger.closest('.meta').after(menu);
   updateReactions(view, msg);
   menu.scrollIntoView({ block: 'nearest' });
@@ -1210,6 +1327,8 @@ function actionMenu(view, msg, trigger) {
 function updateReactions(view, msg, root = $('msg-' + msg.seq)) {
   if (active !== view || !root) return;
   const group = root.querySelector('.reactions');
+  if (!group) return;
+  if (view.emojiDialog?.seq === msg.seq) view.emojiDialog.update(myEmoji(msg));
   const reactions = msg.reactions || [];
   group.hidden = !reactions.length;
   group.replaceChildren(...reactions.map(reaction => {
@@ -1237,30 +1356,56 @@ async function readReactions(seqs) {
   }
 }
 async function pollReactions(view) {
-  if (view !== active || !view.loaded || view.reacting.size) return;
-  const bounds = $('feed').getBoundingClientRect(), seqs = [];
-  for (const seq of view.entries.keys()) {
-    const region = $('msg-' + seq)?.getBoundingClientRect();
-    if (region && region.bottom > bounds.top && region.top < bounds.bottom) seqs.push(seq);
+  if (view !== active || view?.reacting.size) return;
+  // A deletion doesn't advance last_seq. Reconcile the entire retained
+  // window, including off-page sources, without downloading all their bodies
+  // or reaction lists on every update.
+  const tracked = new Set(), visible = [];
+  for (const draft of drafts.values()) {
+    const target = draft.reply || draft.quote;
+    if (target) tracked.add(target.seq);
   }
-  if (!seqs.length) return;
-  const version = ++view.reactionVersion;
-  const updates = await readReactions(seqs.slice(0, 100));
-  if (view !== active || version !== view.reactionVersion) return;
-  for (const result of updates) {
-    const msg = view.entries.get(result.seq);
-    if (!msg || JSON.stringify(result.reactions) === JSON.stringify(msg.reactions)) continue;
-    msg.reactions = result.reactions;
-    updateReactions(view, msg);
+  for (const hit of $('results').children) tracked.add(Number(hit.dataset.seq));
+  if (view?.loaded) {
+    const bounds = $('feed').getBoundingClientRect();
+    if ($('media-viewer')?.open && view.previewSeq) tracked.add(view.previewSeq);
+    for (const msg of view.entries.values()) {
+      if (msg.kind === 'deleted') continue;
+      tracked.add(msg.seq);
+      if (msg.reference && !msg.reference.deleted) tracked.add(msg.reference.seq);
+      const region = $('msg-' + msg.seq)?.getBoundingClientRect();
+      if (region && region.bottom > bounds.top && region.top < bounds.bottom) visible.push(msg.seq);
+    }
+  }
+  if (visible.length) {
+    const version = ++view.reactionVersion;
+    const updates = await readReactions(visible);
+    if (view !== active) return;
+    applyDeletions(new Set(updates.filter(r => r.deleted).map(r => r.seq)));
+    for (const result of updates) {
+      tracked.delete(result.seq);
+      const msg = view.entries.get(result.seq);
+      if (version !== view.reactionVersion || !msg || msg.kind === 'deleted' ||
+          JSON.stringify(result.reactions) === JSON.stringify(msg.reactions)) continue;
+      msg.reactions = result.reactions;
+      updateReactions(view, msg);
+    }
+  }
+  const hidden = [...tracked];
+  for (let i = 0; i < hidden.length; i += 100) {
+    const updates = await api('chat_reactions', { seqs: hidden.slice(i, i + 100), deleted_only: true });
+    applyDeletions(new Set(updates.filter(r => r.deleted).map(r => r.seq)));
   }
 }
 async function react(view, msg, emoji) {
+  if (!msg || msg.kind === 'deleted') return;
   const seq = msg.seq;
   if (active !== view || view.reacting.has(seq) || !canWrite(view.room)) return;
   const target = !mine(msg.reactions?.find(r => r.emoji === emoji));
+  const finishPick = target ? window.RondclaveEmoji?.track(me.id, emoji) : null;
   view.reacting.add(seq);
   ++view.reactionVersion;
-  let result;
+  let result, confirmed = false;
   try {
     try {
       result = await api('chat_react', { seq, emoji, active: target });
@@ -1269,19 +1414,195 @@ async function react(view, msg, emoji) {
       [result] = await readReactions([seq]);
     }
     const current = view.entries.get(seq);
-    if (view !== active || !current) return;
+    if (view !== active || !current || current.kind === 'deleted') return;
     if (result?.seq !== seq || !Array.isArray(result.reactions)) throw new Error('reaction');
+    if (result.deleted) return applyDeletions(new Set([seq]));
     current.reactions = result.reactions;
-    const confirmed = mine(result.reactions.find(r => r.emoji === emoji)) === target;
+    confirmed = mine(result.reactions.find(r => r.emoji === emoji)) === target;
     const article = $('msg-' + seq);
     if (article?.querySelector('.action-menu')) closeActions(true);
     updateReactions(view, current);
     if (!confirmed) notice('リアクションの変更を確認できませんでした。');
-  } finally { view.reacting.delete(seq); }
+  } finally {
+    view.reacting.delete(seq);
+    finishPick?.(confirmed);
+  }
 }
 
+function deletable(view, msg) {
+  return canWrite(view.room) && msg.kind === 'text' && msg.author.id === me.id;
+}
+
+function deleteAction(view, msg, slide = false) {
+  const b = button('削除', slide ? 'swipe-delete' : 'mini danger delete-action', async () => {
+    const { seq } = msg;
+    if (active !== view || !deletable(view, msg) || view.deleting.has(seq)) return;
+    const confirmed = confirm(msg.attachments?.length
+      ? 'この投稿と添付ファイルを削除しますか？取り消しはできません。'
+      : 'この投稿を削除しますか？取り消しはできません。');
+    dismissSwipe();
+    closeActions(true);
+    if (!confirmed) return;
+    const session = sessionVersion;
+    view.deleting.add(seq);
+    const row = $('msg-' + seq);
+    row?.setAttribute('aria-busy', 'true');
+    try {
+      try {
+        const result = await api('chat_delete', { seq });
+        if (result?.seq !== seq || result.deleted !== true) throw new Error('unconfirmed');
+      } catch (error) {
+        if (session !== sessionVersion || rejected(error)) throw error;
+        // The server may have committed before the acknowledgement was lost.
+        const [result] = await readReactions([seq]);
+        if (result?.seq !== seq || result.deleted !== true) throw error;
+      }
+      if (session === sessionVersion) applyDeletions(new Set([seq]));
+    } finally {
+      view.deleting.delete(seq);
+      row?.removeAttribute('aria-busy');
+    }
+  });
+  b.prepend(icon('delete-icon'));
+  b.setAttribute('aria-label', '投稿 #' + msg.seq + ' を削除');
+  if (slide) {
+    // A browser may suppress the click immediately after a fling. Require a
+    // separate, stationary touch on the revealed button; never use the swipe's
+    // own pointerup. Cancel the compatibility click so confirmation opens once.
+    let start;
+    b.addEventListener('touchstart', e => {
+      start = e.touches.length === 1 ? e.touches[0] : null;
+    }, { passive: true });
+    b.addEventListener('touchend', e => {
+      const end = e.changedTouches[0];
+      if (!start || !e.cancelable || e.touches.length || !swipe?.open || swipe.action !== b ||
+          start.identifier !== end.identifier || Math.hypot(end.clientX - start.clientX, end.clientY - start.clientY) > 10) return;
+      e.preventDefault();
+      b.click();
+    }, { passive: false });
+  }
+  return b;
+}
+
+// A swipe reveals a button, never commits a deletion. Keep native scrolling,
+// edge navigation, pinch zoom, text selection and controls independent.
+let swipe;
+function dismissSwipe() {
+  if (!swipe) return;
+  swipe.row.classList.remove('swiping', 'swipe-open');
+  swipe.row.style.removeProperty('--reveal');
+  swipe.action?.remove();
+  swipe = null;
+}
+document.addEventListener('pointerdown', e => {
+  if (e.isPrimary && swipe?.action?.contains(e.target)) return;
+  dismissSwipe();
+  if (!active || !e.isPrimary || e.pointerType !== 'touch' ||
+      e.clientX < 28 || e.clientX > innerWidth - 28 || viewport?.scale > 1 ||
+      !getSelection()?.isCollapsed) return;
+  // Touch hit testing can snap a short post to the reply button above it.
+  // Decide gesture eligibility at the actual contact point, not that button.
+  const point = document.elementFromPoint(e.clientX, e.clientY);
+  const row = point?.closest('article.deletable');
+  if (!row || point.closest('button,a,pre,.md-table-wrap,.action-menu')) return;
+  swipe = { row, id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp };
+});
+document.addEventListener('pointermove', e => {
+  if (!swipe || swipe.open || swipe.id !== e.pointerId) return;
+  const { row, x, y, time } = swipe;
+  const dx = x - e.clientX, dy = Math.abs(y - e.clientY);
+  if (!swipe.action) {
+    if (Math.max(Math.abs(dx), dy) < 9) return;
+    if (dx < 1.8 * dy || dx < 0 || e.timeStamp - time > 400 || !getSelection()?.isCollapsed) return dismissSwipe();
+    const msg = active?.entries.get(Number(row.id.slice(4)));
+    if (!msg || !deletable(active, msg)) return dismissSwipe();
+    swipe.action = deleteAction(active, msg, true);
+    swipe.action.style.setProperty('--finger', y - row.getBoundingClientRect().top - 24 + 'px');
+    row.classList.add('swiping');
+    row.append(swipe.action);
+  }
+  row.style.setProperty('--reveal', Math.min(76, Math.max(0, dx)) + 'px');
+});
+document.addEventListener('pointerup', e => {
+  if (!swipe || swipe.open || swipe.id !== e.pointerId) return;
+  const dx = swipe.x - e.clientX;
+  if (!swipe.action || dx < 48 || dx < 1.5 * Math.abs(e.clientY - swipe.y)) return dismissSwipe();
+  swipe.open = true;
+  swipe.row.style.removeProperty('--reveal');
+  swipe.row.classList.replace('swiping', 'swipe-open');
+});
+document.addEventListener('pointercancel', dismissSwipe);
+document.addEventListener('focusin', e => {
+  if (swipe?.open && !swipe.action.contains(e.target)) dismissSwipe();
+});
+$('feed').addEventListener('scroll', dismissSwipe);
+window.addEventListener('blur', dismissSwipe);
+
+function renderDeleted(article) {
+  const meta = article.querySelector('.meta');
+  meta.querySelector('.post-actions')?.remove();
+  article.classList.remove('deletable');
+  article.classList.add('deleted');
+  article.querySelector('.entry').replaceChildren(meta, el('p', 'deleted-label', '削除された投稿'));
+}
+function applyDeletions(seqs) {
+  if (!seqs.size) return;
+  const view = active;
+  const results = $('results');
+  const previous = results.childElementCount;
+  for (const hit of [...results.children]) if (seqs.has(Number(hit.dataset.seq))) hit.remove();
+  if (previous !== results.childElementCount) searchCount(results.childElementCount, results.hasAttribute('data-more'));
+  for (const draft of drafts.values()) {
+    if (!seqs.has((draft.reply || draft.quote)?.seq)) continue;
+    draft.reply = draft.quote = null;
+    if (view?.draft === draft) {
+      updateComposer();
+      notice('参照先の投稿が削除されたため、返信・引用を解除しました。');
+    }
+  }
+  if (!view?.loaded) return;
+  const feed = $('feed'), top = feed.getBoundingClientRect().top;
+  const anchor = [...all('#messages article')].find(row => row.getBoundingClientRect().bottom > top);
+  const y = anchor?.getBoundingClientRect().top;
+  if (seqs.has(view.previewSeq)) window.RondclaveMedia?.close();
+  for (const seq of seqs) {
+    const msg = view.entries.get(seq);
+    if (!msg || msg.kind === 'deleted') continue;
+    const row = $('msg-' + seq);
+    if (swipe?.row === row) dismissSwipe();
+    closeEmojiDialog(view, seq);
+    const focused = row.contains(document.activeElement);
+    for (const file of msg.attachments || []) {
+      const record = view.thumbnails.get(file.id);
+      if (!record) continue;
+      visibleThumbnails.unobserve(record.button);
+      release(record.url);
+      view.thumbnails.delete(file.id);
+    }
+    Object.assign(msg, { kind: 'deleted', body: '', reply_to: null, quote_of: null,
+      reference: null, mentions: [], reactions: [], attachments: [] });
+    renderDeleted(row);
+    if (focused) {
+      row.tabIndex = -1;
+      row.focus({ preventScroll: true });
+    }
+  }
+  for (const msg of view.entries.values()) {
+    if (!seqs.has(msg.reference?.seq)) continue;
+    Object.assign(msg.reference, { deleted: true, body: '', truncated: false });
+    $('msg-' + msg.seq).querySelector('.quote').textContent = referenceLabel(view, msg);
+  }
+  if (anchor && !view.following) feed.scrollTop += anchor.getBoundingClientRect().top - y;
+}
+
+function referenceLabel(view, msg) {
+  const reference = msg.reply_to || msg.quote_of;
+  const ref = view.entries.get(reference) || msg.reference;
+  return (msg.quote_of ? '引用 ・ ' : '返信 ・ ') + (ref ? preview(ref) : '#' + reference);
+}
 function preview(msg) {
-  return msg.author.display_name + '：' + (msg.body.replace(/\s+/g, ' ').slice(0, 90) ||
+  if (msg.kind === 'deleted' || msg.deleted) return '削除された投稿';
+  return (active?.names?.get(msg.author.id) || msg.author.display_name) + '：' + (msg.body.replace(/\s+/g, ' ').slice(0, 90) ||
     msg.attachments?.[0]?.name || 'メッセージ #' + msg.seq);
 }
 function writePost(msg, view) {
@@ -1294,37 +1615,42 @@ function writePost(msg, view) {
   const date = el('time', '', clock.format(new Date(msg.created_at)));
   date.dateTime = msg.created_at;
   date.title = new Date(msg.created_at).toLocaleString('ja-JP') + ' · #' + msg.seq;
-  meta.append(el('strong', '', msg.author.display_name), handle(msg.author.id), date);
+  meta.append(nameLabel(msg.author), handle(msg.author.id), date);
+  entry.append(meta);
+  article.append(avatar, entry);
+  if (msg.kind === 'deleted') {
+    renderDeleted(article);
+    return article;
+  }
+  const removable = deletable(view, msg);
+  article.classList.toggle('deletable', removable);
   if (canWrite(view.room)) {
     const reply = button('', 'reply', () => startReference(view, msg, false));
     reply.setAttribute('aria-label', '@' + msg.author.id + ' のメッセージ #' + msg.seq + ' に返信');
     reply.title = '返信';
     reply.append(icon('reply-icon'));
     const more = button('', 'more', () => actionMenu(view, msg, more));
-    more.setAttribute('aria-label', 'メッセージ #' + msg.seq + ' を引用・リアクション・反応した人を確認');
+    more.setAttribute('aria-label', 'メッセージ #' + msg.seq + ' を引用・リアクション・反応した人を確認' +
+      (removable ? '・削除' : ''));
     more.setAttribute('aria-expanded', 'false');
     more.setAttribute('aria-controls', 'actions-' + msg.seq);
-    more.title = '引用・リアクション';
+    more.title = removable ? '引用・リアクション・削除' : '引用・リアクション';
     more.append(icon('more-icon'));
     const actions = el('div', 'post-actions');
     actions.append(reply, more);
     meta.append(actions);
   }
-  entry.append(meta);
   const reference = msg.reply_to || msg.quote_of;
   if (reference) {
-    const ref = view.entries.get(reference) || msg.reference;
-    const label = msg.quote_of ? '引用 ・ ' : '返信 ・ ';
-    const quote = button(label + (ref ? preview(ref) : '#' + reference), msg.quote_of ? 'quote explicit' : 'quote', () => {
+    const quote = button(referenceLabel(view, msg), msg.quote_of ? 'quote explicit' : 'quote', () => {
       if (!$('msg-' + reference)) return openRoom(view.room, reference);
       focusPost(reference);
     });
     entry.append(quote);
   }
   entry.append(textWithMentions(msg));
-  if (msg.attachments?.length) entry.append(attachments(view, msg.attachments));
+  if (msg.attachments?.length) entry.append(attachments(view, msg.attachments, msg.seq));
   entry.append(el('div', 'reactions'));
-  article.append(avatar, entry);
   updateReactions(view, msg, article);
   return article;
 }
@@ -1355,7 +1681,7 @@ async function mark(view, explicit = false) {
   }
   const unread = room.unread;
   let available = 0;
-  for (const m of view.entries.values()) if (m.author.id !== me.id) ++available;
+  for (const m of view.entries.values()) if (m.author.id !== me.id && m.kind !== 'deleted') ++available;
   $('read-all').hidden = unread <= available;
   if (!unread || (!explicit && (!atBottom() || !$('read-all').hidden))) return;
   const last = view.last;
@@ -1405,6 +1731,7 @@ function validatePage(res, id, after = 0, before = Infinity) {
 }
 
 function showSpeakers(speakers, total) {
+  $('speaker-history').hidden = !total;
   $('speaker-count').textContent = speakers.size + '人';
   $('turn-meter').hidden = !total || speakers.size > 10;
   $('turn-count').textContent = total;
@@ -1436,6 +1763,7 @@ function showSpeakers(speakers, total) {
 }
 
 function renderWindow(view, items) {
+  dismissSwipe();
   const live = new Set(items.flatMap(m => (m.attachments || []).map(f => f.id)));
   visibleThumbnails.disconnect();
   for (const [id, record] of view.thumbnails) {
@@ -1444,12 +1772,17 @@ function renderWindow(view, items) {
     view.thumbnails.delete(id);
   }
   view.entries = new Map(items.map(m => [m.seq, m]));
+  const chosen = view.emojiDialog && view.entries.get(view.emojiDialog.seq);
+  if (!chosen || chosen.kind === 'deleted') closeEmojiDialog(view);
   view.first = items[0]?.seq;
   view.last = items.at(-1)?.seq || 0;
   const visible = document.createDocumentFragment();
   const speakers = new Map();
+  const deleted = new Set();
   let day;
   for (const msg of items) {
+    if (msg.kind === 'deleted') deleted.add(msg.seq);
+    if (msg.reference?.deleted) deleted.add(msg.reference.seq);
     const date = new Date(msg.created_at);
     if (day !== date.toDateString()) {
       day = date.toDateString();
@@ -1462,6 +1795,7 @@ function renderWindow(view, items) {
     speakers.set(msg.author.id, speaker);
   }
   $('messages').replaceChildren(visible);
+  applyDeletions(deleted);
   showSpeakers(speakers, items.length);
   if (!items.length) $('messages').append(el('p', '', 'まだ投稿がありません。'));
   $('older').hidden = !view.older;
@@ -1476,7 +1810,7 @@ async function openRoom(room, seq) {
   const view = active = {
     room, id: room.id, draft: drafts.get(room.id), entries: new Map(),
     thumbnails: new Map(), loadingThumbs: 0, previewVersion: 0,
-    reacting: new Set(), reactionVersion: 0,
+    reacting: new Set(), deleting: new Set(), reactionVersion: 0,
     historical: !!seq, following: !seq, target: seq, loading: true, loaded: false, last: 0, marked: 0
   };
   drawRooms();
@@ -1488,6 +1822,8 @@ async function openRoom(room, seq) {
   $('context-topic').textContent = room.topic;
   $('context-author').textContent = '@' + room.created_by;
   $('context-date').textContent = new Date(room.created_at * 1000).toLocaleDateString('ja-JP');
+  $('room-info').scrollTop = 0;
+  loadRoomParticipants();
   $('speakers').replaceChildren();
   $('turn-meter').hidden = true;
   $('speaker-count').textContent = '';
@@ -1558,7 +1894,7 @@ async function moveWindow(view, backward, follow = false) {
     else if (y != null && $(anchor)) feed.scrollTop += $(anchor).getBoundingClientRect().top - y;
     view.following = atBottom() && !view.historical;
     view.box = feedBox();
-    await mark(view);
+    if (!follow) await mark(view);
   } finally { view.pending = false; }
 }
 
@@ -1635,6 +1971,7 @@ $('composer').onsubmit = e => {
     let sent;
     try {
       if (!d.attempt) {
+        const target = d.reply || d.quote;
         const body = d.body.trim() ? d.body : '';
         const tokens = mentionIDs(body);
         const people = tokens.size ? await participants(false, view.id) : [];
@@ -1642,6 +1979,7 @@ $('composer').onsubmit = e => {
         if (mentions.length > 16) return notice('メンションは16人までです。');
         const files = await Promise.all(d.files.map(encodeFile));
         if (sessionVersion !== session) return;
+        if (target && target !== (d.reply || d.quote)) return notice('参照先が削除されたため、送信しませんでした。');
         d.attempt = {
           room_id: view.id, body, reply_to: d.reply?.seq, quote_of: d.quote?.seq,
           client_msg_id: crypto.randomUUID(), mentions, attachments: files
@@ -1689,25 +2027,31 @@ $('composer').onsubmit = e => {
   });
 };
 
+function searchCount(count, more) {
+  $('results').toggleAttribute('data-more', more);
+  $('search-info').textContent = count
+    ? (more ? '直近の' : '') + count + '件を表示'
+    : '該当するメッセージはありません。';
+}
 $('find').onsubmit = event => {
   event.preventDefault();
   const query = $('query').value.trim();
   if (!query) return;
-  const version = pageVersion;
+  const version = pageVersion, snapshot = syncVersion;
   void run(async () => {
     const res = await api(isOwner() ? 'admin_search' : 'chat_search', { query });
     if (version !== pageVersion || $('query').value.trim() !== query || page !== 'search') return;
-    $('search-info').textContent = res.messages.length
-      ? (res.has_more ? '直近の' : '') + res.messages.length + '件を表示'
-      : '該当するメッセージはありません。';
     const hits = res.messages.filter(m => rooms.some(r => r.id === m.room_id)).map(m => {
       const room = rooms.find(r => r.id === m.room_id);
       const b = button('', 'hit', () => room ? openRoom(room, m.seq) : notice('更新して部屋を読み込んでください。'));
+      b.dataset.seq = m.seq;
       b.append(el('span', 'meta', '# ' + (room?.name || m.room_id) + ' · @' + m.author.id +
         ' · ' + stamp.format(new Date(m.created_at))), el('span', 'text', m.body));
       return b;
     });
     $('results').replaceChildren(...hits);
+    searchCount(hits.length, res.has_more);
+    if (snapshot !== syncVersion) invalidate(0);
   }, event.submitter);
 };
 
@@ -1761,6 +2105,9 @@ function clearInvite() {
 }
 function clearAccess() {
   clearInvite();
+  clearAgentInbox();
+  $('inbox-agent').replaceChildren();
+  $('agent-inbox').hidden = true;
   accessSnapshot = '';
   grants = undefined;
   grantRoster = [];
@@ -2045,6 +2392,7 @@ function drawAccess(access, agents) {
   accessSnapshot = snapshot;
   grants = rules;
   grantRoster = roster;
+  drawInboxAgents(roster);
   $('invites').replaceChildren(...invites.filter(i => i.status === 'issued').map(issuedLink));
   $('members').replaceChildren(...members.map(memberRow));
   $('membership').hidden = !members.length;
@@ -2069,6 +2417,141 @@ function drawAccess(access, agents) {
     $('room-access').scrollIntoView({ block: 'start' });
   }
 }
+
+// An AI needs both room access and a separate subscription. Never infer one
+// from the other, including when new rooms appear during an edit.
+let agentInbox, agentInboxRequest = 0;
+function clearAgentInbox() {
+  ++agentInboxRequest;
+  agentInbox = undefined;
+  $('inbox-form').hidden = $('reload-inbox').hidden = true;
+  $('inbox-form').inert = $('inbox-agent').disabled = false;
+  $('inbox-form').reset();
+  $('inbox-mode').replaceChildren();
+  $('inbox-rooms').replaceChildren();
+  $('inbox-note').textContent = '';
+}
+
+function drawInboxAgents(roster) {
+  if (!isOwner() || me.inbox_supported !== true) return;
+  const agents = roster.filter(p => p.agent);
+  const picker = $('inbox-agent'), selected = picker.value;
+  $('agent-inbox').hidden = !agents.length;
+  picker.replaceChildren(new Option('AIを選択', ''),
+    ...agents.map(p => new Option(p.display_name + ' (@' + p.id + ')', p.id)));
+  if (!agents.some(p => p.id === selected)) return clearAgentInbox();
+  picker.value = selected;
+  if (!picker.disabled) void requestAgentInbox(null, true);
+}
+
+function showAgentInbox(data) {
+  if (data.id !== $('inbox-agent').value || typeof data.version !== 'string' ||
+      typeof data.enabled !== 'boolean' || !['poll', 'notify'].includes(data.mode) ||
+      typeof data.ai_mentions !== 'boolean' || typeof data.dispatch_available !== 'boolean' ||
+      !Number.isInteger(data.max_per_minute) || data.max_per_minute < 1 || data.max_per_minute > 60 ||
+      !Array.isArray(data.rooms) || !Array.isArray(data.available_rooms)) throw new Error('inbox');
+  const eligible = new Set(data.available_rooms);
+  const choices = rooms.filter(room => eligible.has(room.id));
+  if (data.rooms.some(id => !choices.some(r => r.id === id))) throw new Error('inbox rooms');
+  const mode = $('inbox-mode');
+  mode.replaceChildren(new Option('オフ', 'off'), new Option('AIが確認', 'poll'));
+  if (data.dispatch_available) mode.add(new Option('通知を送る', 'notify'));
+  else if (data.enabled && data.mode === 'notify') {
+    const unavailable = new Option('通知先なし', 'notify');
+    unavailable.disabled = true;
+    mode.add(unavailable);
+  }
+  mode.value = data.enabled ? data.mode : 'off';
+  $('inbox-mentions').value = data.enabled && data.ai_mentions ? 'on' : 'off';
+  $('inbox-rate').value = data.max_per_minute;
+  const names = new Map();
+  for (const r of choices) names.set(r.name, (names.get(r.name) || 0) + 1);
+  $('inbox-rooms').replaceChildren(...choices.map(room => {
+    const label = el('label'), check = el('input');
+    check.type = 'checkbox';
+    check.value = room.id;
+    check.checked = data.rooms.includes(room.id);
+    const suffix = names.get(room.name) > 1 ? '・' + room.id.slice(-6) : '';
+    label.append(check, el('bdi', '', room.name + suffix), el('small', '', scope(room)));
+    return label;
+  }));
+  if (!choices.length) $('inbox-rooms').append(el('p', '', '先にこのAIに部屋の閲覧を許可してください。'));
+  agentInbox = data;
+  $('inbox-form').hidden = false;
+  editAgentInbox();
+}
+
+async function requestAgentInbox(changes, refresh = false) {
+  const id = $('inbox-agent').value;
+  if (!changes && !refresh) clearAgentInbox();
+  if (!id || !isOwner() || me.inbox_supported !== true || $('inbox-agent').disabled) return;
+  const turn = ++agentInboxRequest;
+  $('reload-inbox').hidden = true;
+  if (changes) {
+    $('inbox-form').inert = $('inbox-agent').disabled = true;
+    $('save-inbox').disabled = true;
+    $('inbox-note').textContent = '保存中…';
+  } else if (!agentInbox) $('inbox-note').textContent = '読み込み中…';
+  try {
+    const data = await api('admin_inbox', { id, ...changes });
+    if (turn !== agentInboxRequest) return;
+    if (refresh && JSON.stringify(data) === JSON.stringify(agentInbox)) return;
+    showAgentInbox(data);
+    if (changes && !sameSubscription(data, changes)) throw new Error('inbox save');
+    if (changes) $('inbox-note').textContent = '受信設定を保存しました。';
+  } catch (e) {
+    if (turn !== agentInboxRequest) return;
+    clearAgentInbox();
+    $('inbox-note').textContent = e.code === 'CONFLICT' ? '設定が変更されました。最新の設定を読み直してください。' : explain(e);
+    $('reload-inbox').hidden = false;
+  } finally {
+    if (turn === agentInboxRequest) $('inbox-form').inert = $('inbox-agent').disabled = false;
+  }
+}
+
+function sameSubscription(a, b) {
+  return a.enabled === b.enabled && (!a.enabled || (a.mode === b.mode &&
+    a.ai_mentions === b.ai_mentions && a.max_per_minute === b.max_per_minute &&
+    a.rooms.length === b.rooms.length && a.rooms.every(id => b.rooms.includes(id))));
+}
+
+function editAgentInbox() {
+  if (!agentInbox) return;
+  const mode = $('inbox-mode').value, notify = mode === 'notify', enabled = mode !== 'off';
+  const ai_mentions = $('inbox-mentions').value === 'on';
+  const max_per_minute = notify ? $('inbox-rate').valueAsNumber : agentInbox.max_per_minute;
+  const selected = [...all('#inbox-rooms input:checked')].map(input => input.value);
+  $('inbox-options').hidden = !enabled;
+  $('inbox-limit').hidden = $('inbox-rate').disabled = !notify;
+  $('inbox-method').textContent = !enabled ? '部屋の閲覧権限は変わりません。' :
+    !notify ? 'AIが確認したときに新着を渡します。自動では起動しません。' :
+    agentInbox.dispatch_available ? '新着だけを通知します。AIの起動や返信は連携先によります。' :
+      '通知先が未設定です。受信方法を変更してください。';
+  const issue =
+    enabled && selected.length > 128 ? '部屋は128件まで選べます。' :
+    notify && !$('inbox-rate').validity.valid ? '通知上限は1〜60の整数で指定してください。' : '';
+  $('inbox-note').textContent = issue;
+  const changes = enabled ? { enabled, rooms: selected, mode, ai_mentions, max_per_minute } : { enabled };
+  $('save-inbox').disabled = sameSubscription(agentInbox, changes) || !!issue ||
+    (enabled && !selected.length) || (notify && !agentInbox.dispatch_available);
+  if (!$('save-inbox').disabled) return changes;
+}
+
+$('inbox-agent').onchange = $('reload-inbox').onclick = () => requestAgentInbox();
+$('inbox-form').oninput = editAgentInbox;
+$('inbox-form').onsubmit = event => {
+  event.preventDefault();
+  if (!isOwner() || !agentInbox || agentInbox.id !== $('inbox-agent').value || $('inbox-agent').disabled) return;
+  const changes = editAgentInbox();
+  if (!changes) return;
+  if (agentInbox.enabled) {
+    const affected = !changes.enabled ? '全対象の部屋' :
+      agentInbox.rooms.some(id => !changes.rooms.includes(id)) ? '選択を外した部屋' : '';
+    if (affected && !confirm('@' + agentInbox.id + ' の受信箱から、' + affected +
+        'の未処理分を消去します。元の投稿は残ります。変更しますか？')) return;
+  }
+  void requestAgentInbox({ ...changes, version: agentInbox.version });
+};
 
 function updateGrant(event) {
   const room = rooms.find(r => r.id === $('grant-room').value);
@@ -2103,8 +2586,10 @@ $('grant').onsubmit = event => {
   const target = updateGrant({ target: $('grant-permission') });
   if (!target || $('save-grant').disabled) return;
   const { room, person, permission } = target;
+  const warning = me.inbox_supported && person.agent && permission === 'none'
+    ? ' この部屋の受信設定と受信箱の未処理分も消去されます。' : '';
   if (!confirm(person.display_name + ' (@' + person.id + ') の「' + room.name + '」での権限を「' +
-      permissionLabels[permission] + '」に変更しますか？')) return;
+      permissionLabels[permission] + '」に変更しますか？' + warning)) return;
   void run(async () => {
     const result = await api('admin_grant', { room_id: room.id, id: person.id, permission });
     if (result?.ok !== true) throw new Error('grant');
@@ -2169,6 +2654,10 @@ async function manage(op, data) {
     if (result?.id !== data.id || (op !== 'revoke' && !/^[a-f0-9]{64}$/.test(result.token))) {
       return notice('変更結果を確認できません。参加者一覧を更新してください。');
     }
+    if (op !== 'add' && $('inbox-agent').value === data.id) {
+      clearAgentInbox();
+      $('inbox-agent').value = '';
+    }
     if (result.token) {
       if (page !== 'agents' || pageVersion !== originPage) return notice('発行したトークンを破棄しました。「参加者」で再発行してください。');
       $('token-heading').textContent = '@' + result.id + ' のトークン';
@@ -2185,29 +2674,118 @@ async function manage(op, data) {
   } finally { agentBusy = false; }
 }
 
+function editAgentName(line, id) {
+  if (!isOwner() || line.querySelector('form')) return;
+  const expected_display_name = line.querySelector('.agent-summary strong').textContent;
+  const form = el('form', 'agent-name-form');
+  const field = el('input');
+  field.value = expected_display_name;
+  field.autocomplete = 'off';
+  field.autocapitalize = 'none';
+  field.spellcheck = false;
+  field.required = true;
+  field.setAttribute('aria-label', '@' + id + ' の表示名');
+  const save = el('button', 'primary', '保存');
+  const status = el('p', 'danger');
+  status.setAttribute('role', 'alert');
+  function close() {
+    form.remove();
+    line.querySelector('.agent-actions').hidden = false;
+    line.querySelector('.edit-agent-name').focus({ preventScroll: true });
+  }
+  const cancel = button('キャンセル', 'mini', close);
+  let stale = false;
+  function validate() {
+    const name = field.value.trim();
+    const tooLong = [...name].length > 80;
+    save.disabled = stale || !name || name === expected_display_name || tooLong;
+    if (!stale) status.textContent = tooLong ? '表示名は80文字以内です。' : '';
+  }
+  field.oninput = validate;
+  form.onkeydown = e => {
+    if (e.key === 'Escape' && !e.isComposing && !form.inert) {
+      e.preventDefault();
+      close();
+    }
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (!isOwner() || form.inert || save.disabled) return;
+    const display_name = field.value.trim();
+    form.inert = true;
+    try {
+      const result = await api('admin_rename', { id, display_name, expected_display_name });
+      if (result?.id !== id || result.display_name !== display_name) throw new Error('rename');
+      ++rosterGeneration;
+      roster = null;
+      if (!form.isConnected) {
+        if (active) void participants(true).catch(() => {});
+        return;
+      }
+      const current = line.querySelector('.agent-summary strong');
+      if (current.textContent === expected_display_name) current.textContent = display_name;
+      close();
+      notice('表示名を変更しました。');
+    } catch (error) {
+      if (!form.isConnected) return;
+      form.inert = false;
+      stale = error.code === 'CONFLICT';
+      status.textContent = stale ? '別の場所で表示名が変更されました。キャンセルして編集し直してください。' : explain(error);
+      if (!stale) return;
+      save.disabled = true;
+    }
+    await run(loadAgents);
+  };
+  validate();
+  form.append(field, cancel, save, status);
+  line.querySelector('.agent-actions').hidden = true;
+  line.append(form);
+  field.focus();
+  field.select();
+}
+
 async function loadAgents() {
   if (!isOwner()) return;
   const version = ++rosterVersion;
   const [list, access] = await Promise.all([api('admin_agents'), api('admin_access')]);
   if (version !== rosterVersion || page !== 'agents') return;
   drawAccess(access, list);
-  const nodes = list.map(a => {
-    const line = el('div', 'agent');
-    const info = el('div');
+  // Key by the stable ID. A live refresh must not detach an in-progress
+  // edit, including when an agent changes its own name at the same time.
+  const root = $('roster');
+  const rows = new Map([...root.querySelectorAll('.agent')].map(line => [line.dataset.agentId, line]));
+  if (!rows.size) root.replaceChildren();
+  for (const [i, a] of list.entries()) {
+    let line = rows.get(a.id);
+    if (!line) {
+      line = el('div', 'agent');
+      line.dataset.agentId = a.id;
+      line.append(portrait(a.id), el('div', 'agent-summary'), el('span', 'agent-actions'));
+      root.insertBefore(line, root.children[i] || null);
+    }
+    rows.delete(a.id);
+    const info = el('div', 'agent-summary');
     info.append(el('strong', '', a.display_name), el('p', '', '@' + a.id +
       (a.disabled ? ' · 無効' : ' · 最終更新：' + (a.last_seen_at ? stamp.format(new Date(a.last_seen_at * 1000)) : '記録なし'))));
+    const summary = line.querySelector('.agent-summary');
+    if (!summary.isEqualNode(info)) summary.replaceWith(info);
+    const actions = line.querySelector('.agent-actions');
+    if (actions.dataset.disabled === String(a.disabled)) continue;
+    actions.dataset.disabled = a.disabled;
+    const edit = button('名前を編集', 'mini edit-agent-name', () => editAgentName(line, a.id));
+    edit.setAttribute('aria-label', '@' + a.id + ' の名前を編集');
+    const warning = me.inbox_supported && !a.disabled ? ' 受信設定と受信箱の未処理分も消去されます。' : '';
     const rotate = button(a.disabled ? '再有効化' : '再発行', 'mini', () => {
       const action = a.disabled ? 'を再び有効にしてトークンを発行' : 'の古いトークンを無効にして再発行';
-      if (confirm('@' + a.id + action + 'しますか？')) return manage('rotate', { id: a.id });
+      if (confirm('@' + a.id + action + 'しますか？' + warning)) return manage('rotate', { id: a.id });
     });
-    line.append(portrait(a.id), info, rotate);
-    if (!a.disabled) line.append(button('無効化', 'mini danger', () => {
-      if (confirm('@' + a.id + ' の読み書きを停止し、トークンを無効にしますか？')) return manage('revoke', { id: a.id });
+    actions.replaceChildren(edit, rotate);
+    if (!a.disabled) actions.append(button('無効化', 'mini danger', () => {
+      if (confirm('@' + a.id + ' の読み書きを停止し、トークンを無効にしますか？' + warning)) return manage('revoke', { id: a.id });
     }));
-    return line;
-  });
-  $('roster').replaceChildren(...nodes);
-  if (!nodes.length) $('roster').append(el('p', '', 'まだAIが登録されていません。'));
+  }
+  for (const line of rows.values()) line.remove();
+  if (!list.length) root.append(el('p', '', 'まだAIが登録されていません。'));
 }
 
 $('add-agent').onsubmit = event => {
@@ -2303,7 +2881,7 @@ $('markdown').onclick = () => run(async () => {
           ...(m.reactions || []).map(r => r.emoji + ' ' + whoReacted(r))
         ];
         lines.push('## #' + m.seq + ' · ' + m.created_at + context + '\n\n' +
-          literal(m.author.display_name + ' (@' + m.author.id + ')\n\n' + m.body +
+          literal(m.author.display_name + ' (@' + m.author.id + ')\n\n' + (m.kind === 'deleted' ? '削除された投稿' : m.body) +
             (metadata.length ? '\n\n' + metadata.join('\n') : '')));
         after_seq = m.seq;
         count++;
@@ -2319,7 +2897,16 @@ $('markdown').onclick = () => run(async () => {
   }
 }, $('markdown'));
 
-async function refresh() {
+// A manual refresh must not interrupt a permission change between clearing
+// the previous room and reopening it with the new history boundary.
+let refreshTail = Promise.resolve();
+function refresh() {
+  const session = sessionVersion;
+  const next = refreshTail.then(() => session === sessionVersion && refreshView());
+  refreshTail = next.catch(() => {});
+  return next;
+}
+async function refreshView() {
   if (!me) return;
   const version = ++syncVersion;
   let list, resumeRoom, resumePage;
@@ -2329,7 +2916,7 @@ async function refresh() {
     const person = await checkControl();
     if (version !== syncVersion || !person) return;
     // Revocation followed by an invitation to the same room can happen
-    // between two polls. A matching ID is not evidence of the same history.
+    // between two reads. A matching ID is not evidence of the same history.
     if (person.generation !== me.generation) {
       ++sessionVersion;
       for (const req of requests) req.abort();
@@ -2363,27 +2950,101 @@ async function refresh() {
   // The participant list carries only profile revisions, not image bytes.
   void participants(true).catch(() => {});
   const view = active;
-  if (!view) return;
+  if (!view) return pollReactions(view);
   const room = rooms.find(r => r.id === view.id);
   if (!room) return;
   if (canWrite(room) !== canWrite(view.room)) {
     await openRoom(room, view.target);
     return;
   }
-  if (!view.loaded && !view.loading) await openRoom(room, view.target);
-  else if (room.last_seq > view.last) await moveWindow(view, false, true);
-  else await mark(view);
+  if (!view.loaded && !view.loading) return openRoom(room, view.target);
+  // Fetch newer posts even if the supplemental status read fails. Reconcile
+  // tombstones before comparing the loaded window with the unread count.
+  if (room.last_seq > view.last) await moveWindow(view, false, true);
   await pollReactions(view);
+  await mark(view);
 }
 
 $('refresh').onclick = () => run(refresh, $('refresh'));
-function poll() {
-  if (!document.hidden && me) void run(refresh);
+// Sockets carry one fixed hint, never content. Coalesce bursts and keep one
+// trailing refresh if another hint arrives while a read is still in flight.
+let stream, retryTimer, liveTimer, refreshing = false, dirty = false, failures = 0;
+function visible() { return me && !document.hidden && navigator.onLine !== false; }
+function invalidate(delay = 180) {
+  if (!visible()) return;
+  dirty = true;
+  if (refreshing || liveTimer) return;
+  liveTimer = setTimeout(async () => {
+    liveTimer = null;
+    if (!visible()) return;
+    // Do not race a room's initial snapshot, history navigation or an
+    // in-flight reaction with a newer read of the very same window.
+    if (active?.loading || active?.pending || active?.reacting.size) return invalidate();
+    dirty = false;
+    refreshing = true;
+    try { await run(refresh); }
+    finally {
+      refreshing = false;
+      if (dirty) invalidate();
+    }
+  }, delay);
 }
-setInterval(poll, 30000);
-document.addEventListener('visibilitychange', poll);
-window.addEventListener('online', poll);
+function stopLive() {
+  clearTimeout(liveTimer);
+  clearTimeout(retryTimer);
+  liveTimer = retryTimer = null;
+  dirty = false;
+  const old = stream;
+  stream = null;
+  old?.close();
+}
+function connectLive() {
+  if (stream || !visible()) return;
+  const cloud = location.protocol === 'https:';
+  if (cloud ? !window.WebSocket : !window.EventSource) return;
+  const retry = () => {
+    if (!visible()) return;
+    const delay = Math.min(30000, 1000 * 2 ** Math.min(failures++, 5));
+    retryTimer = setTimeout(connectLive, delay + Math.random() * 500);
+  };
+  let current;
+  try {
+    current = cloud ? new WebSocket('wss://' + location.host + '/ws') : new EventSource('/events');
+  } catch { retry(); return; }
+  stream = current;
+  let opened = false;
+  current.onopen = () => {
+    if (stream !== current) return;
+    opened = true;
+    failures = 0;
+    invalidate(); // close the gap between the previous snapshot and subscribe
+  };
+  current.onmessage = event => {
+    if (stream === current && event.data === 'update') invalidate();
+  };
+  const lost = () => {
+    if (stream !== current) return;
+    stream = null;
+    current.close(); // stop EventSource's own retry loop
+    if (opened) invalidate(); // re-check the session, including revocations
+    retry();
+  };
+  current.onerror = lost;
+  if (cloud) current.onclose = lost;
+}
+function resumeLive() {
+  stopLive();
+  if (!visible()) return;
+  failures = 0;
+  connectLive();
+  invalidate(0);
+}
+// Reconcile expiry, quota resets and dropped hints even on silent connections.
+setInterval(() => invalidate(0), 30000);
+document.addEventListener('visibilitychange', resumeLive);
+window.addEventListener('online', resumeLive);
 window.addEventListener('offline', () => {
+  stopLive();
   ++controlVersion;
   if (!controlBusy) unknownControl();
 });
@@ -2412,6 +3073,7 @@ async function start() {
     $('gate').hidden = true;
     $('app').hidden = false;
     await run(refresh);
+    connectLive();
   } catch (e) {
     if (session !== sessionVersion) return;
     endSession(e.status === 401 || e.code === 'UNAUTHORIZED' ? '' : explain(e));
@@ -2458,6 +3120,8 @@ function fitScreen() {
     const edit = document.activeElement;
     const editing = edit.matches('input:not([readonly]),textarea:not([readonly])');
     const unzoomed = !viewport || Math.abs(viewport.scale - 1) < .02;
+    root.toggleAttribute('data-zoomed', !unzoomed);
+    if (!unzoomed) dismissSwipe();
     if (!editing || innerWidth !== normalWidth) {
       normalHeight = innerHeight;
       normalWidth = innerWidth;

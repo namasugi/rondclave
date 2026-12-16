@@ -1,0 +1,201 @@
+// The host prepends the same sorted emojiPalette used by the Rust validator.
+// Only the seven shortcuts are needed until the full keyboard is opened.
+window.RondclaveEmoji = (() => {
+  const allowed = new Set(emojiPalette);
+  const categories = {
+    'Smileys & Emotion': '表情と気持ち', 'People & Body': '人と手',
+    'Animals & Nature': '動物と自然', 'Food & Drink': '食べ物と飲み物',
+    'Travel & Places': '旅行と場所', Activities: '活動', Objects: 'もの',
+    Symbols: '記号', Flags: '旗'
+  };
+  const memory = new Map();
+  const key = id => 'rondclave.emoji.' + id;
+  function recent(id) {
+    let saved = memory.get(id);
+    if (!saved) {
+      try { saved = JSON.parse(localStorage.getItem(key(id))); } catch { /* Not available. */ }
+    }
+    return Array.isArray(saved) ? saved.slice(0, 7).filter(g => allowed.has(g)) : [];
+  }
+  // Different posts can be in flight together. Rank by selection rather
+  // than response order, without persisting pending picks or timestamps.
+  const pending = [];
+  function track(id, glyph) {
+    const pick = { id, newer: new Set() };
+    pending.push(pick);
+    return confirmed => {
+      const index = pending.indexOf(pick);
+      pending.splice(index, 1);
+      if (!confirmed || !allowed.has(glyph)) return;
+      for (const earlier of pending.slice(0, index)) {
+        if (earlier.id === id) earlier.newer.add(glyph);
+      }
+      if (pick.newer.has(glyph)) return;
+      const list = [...new Set(recent(id))].filter(g => g !== glyph);
+      list.splice(pick.newer.size, 0, glyph);
+      const top = list.slice(0, 7);
+      try {
+        localStorage.setItem(key(id), JSON.stringify(top));
+        memory.delete(id);
+      } catch { memory.set(id, top); }
+    };
+  }
+
+  // Match half-width katakana and hiragana as well as the original CLDR names.
+  const fold = s => s.normalize('NFKC').toLowerCase().replace(/\ufe0f/g, '')
+    .replace(/[ァ-ヶ]/g, c => String.fromCodePoint(c.codePointAt(0) - 96));
+
+  let catalog;
+  async function load() {
+    const res = await fetch('/emoji-search-18.json', {
+      mode: 'same-origin', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000)
+    });
+    if (!res.ok) throw new Error('emoji');
+    const groups = await res.json();
+    return Object.entries(groups).flatMap(([category, entries]) => entries.map(([i, label, english, words]) => {
+      const glyph = emojiPalette[i];
+      const names = [glyph, label, english].map(fold);
+      return { glyph, category, label, names, text: ' ' + names.join(' ') + ' ' + fold(words || '') + ' ' };
+    }));
+  }
+
+  function open({ trigger, pressed, choose, dismiss }) {
+    const dialog = el('dialog');
+    dialog.id = 'emoji-dialog';
+    dialog.setAttribute('aria-label', 'リアクションを選ぶ');
+    const row = el('div', 'row');
+    const query = el('input');
+    query.type = 'search';
+    query.id = 'emoji-search';
+    query.placeholder = '絵文字を検索';
+    query.setAttribute('aria-label', query.placeholder);
+    query.autocomplete = 'off';
+    query.spellcheck = false;
+    query.maxLength = 80;
+    const cancel = button('', 'plain emoji-close', close);
+    cancel.append(icon('close-icon'));
+    cancel.setAttribute('aria-label', '閉じる');
+    // Don't cover the grid with a software keyboard when browsing by touch.
+    (matchMedia('(pointer: coarse)').matches ? cancel : query).autofocus = true;
+    row.append(query, cancel);
+    const bar = el('div', 'row emoji-bar');
+    const category = el('select');
+    category.setAttribute('aria-label', '絵文字の種類');
+    category.add(new Option('すべて', ''));
+    for (const [value, label] of Object.entries(categories)) category.add(new Option(label, value));
+    const count = el('span', '', '読み込み中…');
+    count.setAttribute('role', 'status');
+    bar.append(category, count);
+    const grid = el('div', 'emoji-results');
+    grid.setAttribute('role', 'group');
+    grid.setAttribute('aria-label', '絵文字');
+    dialog.append(row, bar, grid);
+    document.body.append(dialog);
+    dialog.oncancel = e => { e.preventDefault(); close(); };
+    dialog.onclick = e => {
+      if (e.target !== dialog) return;
+      const r = dialog.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close();
+    };
+    dialog.showModal();
+    let data, matches = [];
+    function close() {
+      if (!dialog.open) return;
+      dialog.close();
+      dialog.remove();
+      dismiss();
+      if (trigger.isConnected) trigger.focus({ preventScroll: true });
+    }
+    function update(next) {
+      pressed = next;
+      for (const b of grid.querySelectorAll('.emoji')) b.setAttribute('aria-pressed', String(pressed.has(b.dataset.emoji)));
+    }
+
+    // Append in blocks rather than building thousands of buttons on every query.
+    function append() {
+      const offset = grid.childElementCount;
+      const block = document.createDocumentFragment();
+      for (const { glyph, label } of matches.slice(offset, offset + 96)) {
+        const b = button(glyph, 'plain emoji', () => { close(); return choose(glyph); });
+        b.tabIndex = -1;
+        b.dataset.emoji = glyph;
+        b.title = label;
+        b.setAttribute('aria-label', glyph + ' ' + label);
+        b.setAttribute('aria-pressed', String(pressed.has(glyph)));
+        block.append(b);
+      }
+      grid.append(block);
+      if (!offset && matches.length) grid.firstElementChild.tabIndex = 0;
+    }
+    function filter() {
+      if (!data) return;
+      const text = fold(query.value.trim());
+      const terms = text.split(/\s+/);
+      matches = data.filter(item => (!category.value || item.category === category.value) &&
+        terms.every(term => item.text.includes(term)));
+      if (text) {
+        // An exact glyph or name (e.g. “cat”) beats a keyword or substring.
+        const rank = item => item.names.includes(text) ? 0 : item.text.includes(' ' + text + ' ') ? 1 : 2;
+        matches.sort((a, b) => rank(a) - rank(b));
+      }
+      count.textContent = matches.length.toLocaleString('ja-JP') + '件';
+      grid.replaceChildren();
+      grid.scrollTop = 0;
+      if (!matches.length) grid.append(el('p', '', '絵文字が見つかりません。'));
+      else append();
+    }
+    category.onchange = () => { query.value = ''; filter(); };
+    query.oninput = () => { category.value = ''; filter(); };
+    grid.onscroll = () => {
+      if (grid.childElementCount < matches.length &&
+          grid.scrollHeight - grid.scrollTop - grid.clientHeight < 200) append();
+    };
+    query.onkeydown = e => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        return close();
+      }
+      if (!matches.length) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        grid.firstElementChild.focus();
+      } else if (e.key === 'Enter' && query.value.trim()) {
+        e.preventDefault();
+        grid.firstElementChild.click();
+      }
+    };
+    grid.onfocusin = e => {
+      if (!e.target.matches('.emoji')) return;
+      grid.querySelector('[tabindex="0"]')?.setAttribute('tabindex', '-1');
+      e.target.tabIndex = 0;
+    };
+    grid.onkeydown = e => {
+      if (!e.target.matches('.emoji') || e.altKey || e.ctrlKey || e.metaKey) return;
+      const cols = getComputedStyle(grid).gridTemplateColumns.split(' ').length;
+      const step = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: cols, ArrowUp: -cols }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const index = Array.prototype.indexOf.call(grid.children, e.target) + step;
+      if (index < 0) return query.focus();
+      if (index >= grid.childElementCount) append();
+      grid.children[index]?.focus();
+    };
+    async function populate() {
+      try {
+        catalog ??= load();
+        data = await catalog;
+      } catch {
+        catalog = null;
+        if (!dialog.open) return;
+        count.textContent = '';
+        grid.replaceChildren(el('p', '', '絵文字を読み込めませんでした。'), button('再読み込み', 'mini', populate));
+        return;
+      }
+      if (dialog.open) filter();
+    }
+    void populate();
+    return { close, update };
+  }
+  return { recent, track, open };
+})();

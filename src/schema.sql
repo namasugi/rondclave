@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS attachment_data (
   message_seq INTEGER NOT NULL REFERENCES messages(seq),
   data_base64 TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS attachments_by_message ON attachment_data(message_seq);
 CREATE TABLE IF NOT EXISTS message_reactions (
   seq INTEGER PRIMARY KEY REFERENCES messages(seq),
   reactions_json TEXT NOT NULL

@@ -6,8 +6,11 @@ import { ceremony, validOrigin } from "./passkeys.js";
 import { callbackPath, callbackResult, handleSSO, labelRequests } from "./oidc.js";
 import access from "./build/access.js.txt";
 import schema from "../src/schema.sql";
+import inboxSchema from "../src/inbox.sql";
 import html from "../web/index.html";
 import js from "./build/app.js.txt";
+import emoji from "./build/emoji.js.txt";
+import emojiSearch from "./build/emoji-search.js.txt";
 import markdown from "./build/markdown.js.txt";
 import media from "./build/media.js.txt";
 import theme from "./build/theme.js.txt";
@@ -44,6 +47,8 @@ const assets = new Map([
   ["/access.js", [access, "text/javascript; charset=utf-8"]],
   ["/style.css", [css, "text/css; charset=utf-8"]],
   ["/app.js", [js, "text/javascript; charset=utf-8"]],
+  ["/emoji.js", [emoji, "text/javascript; charset=utf-8"]],
+  ["/emoji-search-18.json", [emojiSearch, "application/json; charset=utf-8"]],
   ["/media.js", [media, "text/javascript; charset=utf-8"]],
   ["/theme.js", [theme, "text/javascript; charset=utf-8"]],
   ["/media.css", [mediaCss, "text/css; charset=utf-8"]],
@@ -57,6 +62,14 @@ const assets = new Map([
   ["/icon-512.png", [icon512, "image/png"]],
   ["/icon-maskable.png", [maskableIcon, "image/png"]],
 ]);
+
+function browserCookie(req) {
+  return /(?:^|;\s*)__Host-rondclave=([a-f0-9]{64})(?:;|$)/.exec(req.headers.get("Cookie") || "")?.[1];
+}
+
+function hub(env) {
+  return env.HUB.get(env.HUB.idFromName("main"), { locationHint: env.RONDCLAVE_LOCATION_HINT || "apac-ne" });
+}
 
 async function boundedJSON(req, op) {
   const max = (op === "chat_send" ? 1792 : op === "chat_set_avatar" ? 192 : 96) * 1024;
@@ -85,13 +98,29 @@ export default {
     if (!callback && origin && origin !== url.origin) return fail(403, "FORBIDDEN");
     const asset = assets.get(url.pathname);
     if (req.method === "GET" && asset) {
-      return new Response(asset[0], { headers: { ...headers, "Content-Type": asset[1] } });
+      const h = { ...headers, "Content-Type": asset[1] };
+      // Some browsers do not match wss: against an https: 'self' source.
+      if (asset[0] === html) h["Content-Security-Policy"] =
+        h["Content-Security-Policy"].replace("connect-src 'self'", `connect-src 'self' wss://${url.host}`);
+      return new Response(asset[0], { headers: h });
     }
     // During restore, first close all APIs, then reopen just the owner plane.
     // Unknown maintenance values must never accidentally reopen agent access.
     const maintenance = env.MAINTENANCE || "0";
     if (typeof env.OWNER_SECRET !== "string" || env.OWNER_SECRET.trim().length < 32 ||
         !["0", "owner-only"].includes(maintenance)) return fail(503, "UNAVAILABLE");
+    if (req.method === "GET" && url.pathname === "/ws") {
+      if (origin !== url.origin) return fail(403, "FORBIDDEN");
+      if (url.search || req.headers.get("Upgrade")?.toLowerCase() !== "websocket") return fail(400, "INVALID_INPUT");
+      const token = browserCookie(req);
+      if (req.headers.has("Authorization") || !token) return fail(401, "UNAUTHORIZED");
+      try {
+        // Do not forward arbitrary headers, subprotocols or URL parameters.
+        return await hub(env).fetch("https://hub.internal/ws", {
+          headers: { Upgrade: "websocket", "X-Browser-Session": token }, redirect: "manual",
+        });
+      } catch { return fail(503, "UNAVAILABLE"); }
+    }
     // No public remote MCP or implicit OAuth fallback.
     const isCeremony = url.pathname === "/auth/begin" || url.pathname === "/auth/finish";
     const isSSO = callback || url.pathname === "/auth/sso/providers" || url.pathname === "/auth/sso/start";
@@ -111,7 +140,7 @@ export default {
     } else {
       if (!callback && origin !== url.origin) return fail(403, "FORBIDDEN");
       const cookies = req.headers.get("Cookie") || "";
-      session = /(?:^|;\s*)__Host-rondclave=([a-f0-9]{64})(?:;|$)/.exec(cookies)?.[1];
+      session = browserCookie(req);
       if (isCeremony || isSSO) {
         auth = isSSO ? "sso" : "ceremony";
         token = req.headers.get("CF-Connecting-IP") || "unknown";
@@ -128,8 +157,8 @@ export default {
     try { args = callback ? { query: url.search } : await boundedJSON(req, op); }
     catch (e) { return e instanceof RangeError ? fail(413, "TOO_LONG") : fail(400, "INVALID_INPUT"); }
     try {
-      const stub = env.HUB.get(env.HUB.idFromName("main"), { locationHint: env.RONDCLAVE_LOCATION_HINT || "apac-ne" });
-      return await stub.fetch("https://hub.internal/", {
+      return await hub(env).fetch("https://hub.internal/", {
+        signal: op === "inbox_wait" ? req.signal : undefined,
         method: "POST", redirect: "manual", body: JSON.stringify({ op, args, auth, token, browser, session: isCeremony || isSSO ? session : undefined }),
       });
     } catch { return callback ? callbackResult(headers) : fail(503, "UNAVAILABLE"); }
@@ -181,15 +210,34 @@ export class Hub extends DurableObject {
     this.run = bind(ctx.storage.sql);
     ctx.storage.transactionSync(() => {
       // Schema statements are static, contain no embedded semicolons.
-      for (const stmt of schema.split(";")) if (stmt.trim()) ctx.storage.sql.exec(stmt);
+      for (const ddl of [schema, inboxSchema])
+        for (const stmt of ddl.split(";")) if (stmt.trim()) ctx.storage.sql.exec(stmt);
+    });
+    // Only a deployment-owned service binding can receive hints. During
+    // maintenance there must be no background operation on the agent plane.
+    this.dispatchAvailable = typeof env.INBOX_WAKE?.fetch === "function" &&
+      (env.MAINTENANCE || "0") === "0" && typeof env.OWNER_SECRET === "string" &&
+      env.OWNER_SECRET.trim().length >= 32 && validOrigin(env.RCLV_ORIGIN);
+    this.armedFor = Infinity;
+    this.recheckAlarm = false;
+    if (this.dispatchAvailable) ctx.blockConcurrencyWhile(async () => {
+      try {
+        this.armedFor = await this.storage.getAlarm() ?? Infinity;
+        // Reconcile a lost earlier reservation without replacing a firing alarm.
+        if (this.armedFor > Date.now()) await this.#arm(await this.owner);
+      } catch {
+        // Alarm availability must not gate read access or the owner's stop button.
+        this.recheckAlarm = true;
+      }
     });
   }
   transact(input) {
     try {
-      const entropy = random();
+      const entropy = random(), now = Date.now();
       return this.storage.transactionSync(() => {
         const reply = this.run({
-          ...input, random: entropy, guard: this.guard, now: Math.floor(Date.now() / 1000),
+          ...input, random: entropy, guard: this.guard, now: Math.floor(now / 1000),
+          now_ms: now, dispatch_available: this.dispatchAvailable,
           storage_bytes: this.storage.sql.databaseSize, storage_limit: this.storageLimit,
         });
         if (!reply.commit) throw new Abort(reply);
@@ -202,10 +250,34 @@ export class Hub extends DurableObject {
     }
   }
   async fetch(req) {
+    const owner_hash = await this.owner;
+    if (req.method === "GET" && req.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+      const auth = { owner_hash, owner_only: this.env.MAINTENANCE === "owner-only" };
+      const result = this.transact({ ...auth, live: "subscribe", token: req.headers.get("X-Browser-Session") });
+      if (result.status !== 200) return fail(401, "UNAUTHORIZED");
+      const tag = "viewer:" + result.data.viewer;
+      if (this.ctx.getWebSockets().length >= 32 || this.ctx.getWebSockets(tag).length >= 6) {
+        // Reclaim expired sessions when a new tab needs the slot. Do not
+        // disconnect an expired tab just because a private post arrived.
+        this.#publish("Sessions", auth);
+        if (this.ctx.getWebSockets().length >= 32 || this.ctx.getWebSockets(tag).length >= 6)
+          return fail(429, "RATE_LIMITED");
+      }
+      const [client, server] = Object.values(new WebSocketPair());
+      this.ctx.acceptWebSocket(server, [tag]);
+      server.serializeAttachment(result.data);
+      return new Response(null, { status: 101, webSocket: client });
+    }
     const input = await req.json();
-    input.owner_hash = await this.owner;
+    input.owner_hash = owner_hash;
     const { op, args } = input;
     const started = Date.now();
+    if (op === "inbox_wait") {
+      if (req.signal.aborted) return fail(499, "DISCONNECTED");
+      if (this.waiters.size >= 32) return fail(429, "RATE_LIMITED");
+      input.wait_deadline_ms = started + (Number.isInteger(args?.timeout_s) &&
+        args.timeout_s >= 1 && args.timeout_s <= 20 ? args.timeout_s : 20) * 1000;
+    }
     let reply;
     input.origin = this.env.RCLV_ORIGIN;
     input.owner_only = this.env.MAINTENANCE === "owner-only";
@@ -223,21 +295,46 @@ export class Hub extends DurableObject {
     } else {
       reply = this.transact(input);
     }
-    if (op === "chat_wait" && reply.status === 200) {
-      const deadline = started + Math.min(20, args?.timeout_s ?? 20) * 1000;
+    if (reply.commit && reply.change) {
+      // The write has committed. A transport failure must never turn it into
+      // an ambiguous POST failure. Reconnect and periodic refresh repair gaps.
+      try { this.#publish(reply.change, { owner_hash, owner_only: input.owner_only }); }
+      catch { /* no privileged fallback broadcast */ }
+    }
+    if (this.dispatchAvailable && reply.commit &&
+        (this.recheckAlarm || reply.wake || op === "inbox_claim" || op === "inbox_wait")) {
+      // Do not await between the SQL snapshot and waiter registration.
+      this.ctx.waitUntil(this.#arm(owner_hash));
+    }
+    if (reply.wake) for (const wake of this.waiters) wake();
+    if ((op === "chat_wait" || op === "inbox_wait") && reply.status === 200) {
+      const end = input.wait_deadline_ms ?? (started + Math.min(20, args?.timeout_s ?? 20) * 1000);
       const epoch = reply.data.epoch;
-      while (reply.status === 200 && !reply.data.messages.length && reply.data.epoch === epoch && Date.now() < deadline) {
+      while (reply.status === 200) {
+        if (op === "inbox_wait" ? reply.data.status !== "waiting" :
+            reply.data.messages.length || reply.data.epoch !== epoch) break;
+        const deadline = Math.min(end, reply.data.idle_until_ms ?? end);
+        if (Date.now() >= deadline) break;
         if (this.waiters.size >= 32) return fail(429, "RATE_LIMITED");
         // No await between the snapshot and waiter registration. Always re-authenticate on wake.
         await new Promise(resolve => {
-          const wake = () => { clearTimeout(timer); this.waiters.delete(wake); resolve(); };
+          const wake = () => {
+            clearTimeout(timer);
+            this.waiters.delete(wake);
+            req.signal.removeEventListener("abort", wake);
+            resolve();
+          };
           const timer = setTimeout(wake, Math.max(1, deadline - Date.now()));
           this.waiters.add(wake);
+          if (op === "inbox_wait") req.signal.addEventListener("abort", wake, { once: true });
         });
+        // Never let a disconnected poll acquire a full processing lease.
+        if (op === "inbox_wait" && req.signal.aborted) return fail(499, "DISCONNECTED");
         reply = this.transact(input);
+        if (reply.wake) for (const wake of this.waiters) wake();
+        if (op === "inbox_wait" && this.dispatchAvailable && reply.commit)
+          this.ctx.waitUntil(this.#arm(owner_hash));
       }
-    } else if (reply.wake) {
-      for (const wake of this.waiters) wake();
     }
     if (op === "admin_access" && args?.pending_only === true && reply.status === 200) {
       labelRequests(this.env, reply.data.invites);
@@ -256,5 +353,88 @@ export class Hub extends DurableObject {
       h["Set-Cookie"] = "__Host-rondclave=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict";
     }
     return Response.json(reply.data, { status: reply.status, headers: h });
+  }
+
+  #dispatch(owner_hash, dispatch, args = {}) {
+    const reply = this.transact({ owner_hash, dispatch, args });
+    if (!reply.commit) throw new Error("Inbox alarm transaction failed");
+    if (reply.wake) for (const wake of this.waiters) wake();
+    if (reply.change) this.#publish(reply.change, { owner_hash, owner_only: false });
+    return reply.data;
+  }
+
+  async #arm(owner_hash) {
+    // A failed reservation is safe to retry, unlike an ambiguous delivery.
+    // Re-read SQL each time: a concurrent stop, claim or new post can change it.
+    for (let attempt = 0; ; attempt++) {
+      let due;
+      try {
+        due = this.#dispatch(owner_hash, "schedule");
+        this.recheckAlarm = false;
+        if (due === null || due >= this.armedFor) return;
+        this.armedFor = due;
+        await this.storage.setAlarm(due);
+        return;
+      } catch (error) {
+        if (due !== undefined && this.armedFor !== due) return;
+        this.armedFor = Infinity;
+        this.recheckAlarm = true;
+        if (attempt >= 2) throw error;
+      }
+    }
+  }
+
+  async alarm() {
+    this.armedFor = Infinity;
+    if (!this.dispatchAvailable) return;
+    const owner_hash = await this.owner;
+    // Bound work per alarm and re-arm from SQL. No external URL or user data
+    // is accepted by this transport. An ambiguous delivery is left pullable.
+    for (let i = 0; i < 8; ++i) {
+      const ready = this.#dispatch(owner_hash, "take");
+      if (!ready) break;
+      let retry = false;
+      try {
+        const response = await this.env.INBOX_WAKE.fetch("https://inbox.internal/wake", {
+          method: "POST", redirect: "manual", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(ready.event), signal: AbortSignal.timeout(5000),
+        });
+        retry = response.status === 429;
+        await response.body?.cancel();
+      } catch { /* unknown acceptance is not permission to resend */ }
+      this.#dispatch(owner_hash, "settle", {
+        attempt_id: ready.attempt_id, batch_id: ready.event.batch_id, retry,
+      });
+    }
+    await this.#arm(owner_hash);
+  }
+
+  #publish(change, auth) {
+    // Discover peers from the runtime after hibernation, not a constructor Map.
+    const peers = [];
+    for (const socket of this.ctx.getWebSockets()) {
+      try {
+        const subscriber = socket.deserializeAttachment();
+        if (subscriber && socket.readyState === WebSocket.OPEN) peers.push({ socket, subscriber });
+      } catch { /* skip a disconnected peer */ }
+    }
+    if (!peers.length) return;
+    const reply = this.transact({
+      ...auth, live: "publish", change, subscribers: peers.map(peer => peer.subscriber),
+    });
+    if (reply.status !== 200 || reply.data.length !== peers.length) return;
+    for (const [i, { socket }] of peers.entries()) {
+      try {
+        if (reply.data[i] === "Refresh") socket.send("update");
+        if (reply.data[i] === "Close") socket.close(4001);
+      } catch { /* races with disconnect must not affect the other listeners */ }
+    }
+  }
+
+  // This is a one-way invalidation channel. Settle Close frames explicitly
+  // for the hibernation API without echoing client-provided data.
+  webSocketMessage(socket) { socket.close(4000); }
+  webSocketClose(socket, code) {
+    if (code !== 1006 && socket.readyState !== WebSocket.CLOSED) socket.close();
   }
 }

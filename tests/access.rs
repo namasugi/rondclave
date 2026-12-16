@@ -933,5 +933,70 @@ fn members_create_rooms_without_inheriting_owner_or_other_room_permissions() {
     );
 }
 
+#[path = "access/agent_name.rs"]
+mod agent_name;
+#[path = "access/deletion.rs"]
+mod deletion;
 #[path = "access/oidc.rs"]
 mod oidc;
+
+#[test]
+fn live_recipient_policy_survives_rehydration_but_not_expiry_or_logout() {
+    use rondclave::live::{Change, Signal, Subscriber};
+    let h = &mut hub(":memory:");
+    let own = owner(h);
+    let owner = h
+        .observer(NOW)
+        .subscribe(own["session"].as_str().unwrap(), true)
+        .unwrap();
+    let (id, token) = member(h, "guest", "read");
+    assert!(h.observer(NOW).subscribe(&token, true).is_err());
+    let mut saved = json!(h.observer(NOW).subscribe(&token, false).unwrap());
+    assert!(!saved.to_string().contains(&token));
+    let guest: Subscriber = serde_json::from_value(saved.clone()).unwrap();
+    saved["viewer"] = json!(owner.viewer);
+    let forged: Subscriber = serde_json::from_value(saved).unwrap();
+    let r = room(h, "secret", false);
+    let note = call(h, OWNER, "chat_send", post(&r, "before"), NOW);
+    let event = note.change.as_ref().unwrap();
+    assert!(call(h, OWNER, "chat_send", post(&r, "before"), NOW)
+        .change
+        .is_none());
+    assert_eq!(
+        h.observer(NOW).signal(&owner, event, false),
+        Signal::Refresh
+    );
+    assert_eq!(h.observer(NOW).signal(&guest, event, false), Signal::Skip);
+    assert_eq!(h.observer(NOW).signal(&forged, event, false), Signal::Skip);
+    grant(h, &r, &id, "read");
+    assert_eq!(h.observer(NOW).signal(&guest, event, false), Signal::Skip);
+    let after = call(h, OWNER, "chat_send", post(&r, "after"), NOW);
+    let event = after.change.as_ref().unwrap();
+    assert_eq!(h.observer(NOW).signal(&guest, event, true), Signal::Skip);
+    assert_eq!(
+        h.observer(NOW + 43199).signal(&guest, event, false),
+        Signal::Refresh
+    );
+    assert_eq!(
+        h.observer(NOW + 43200).signal(&guest, event, false),
+        Signal::Skip
+    );
+    assert_eq!(
+        h.observer(NOW + 43200)
+            .signal(&guest, &Change::Sessions, false),
+        Signal::Close
+    );
+    grant(h, &r, &id, "none");
+    grant(h, &r, &id, "read");
+    assert_eq!(h.observer(NOW).signal(&guest, event, false), Signal::Skip);
+    let second = sign_in(h, "guest");
+    let peer = h.observer(NOW).subscribe(&second, false).unwrap();
+    let logout = call(h, Auth::Session(&token), "logout", json!({}), NOW);
+    let event = logout.change.as_ref().unwrap();
+    assert_eq!(h.observer(NOW).signal(&guest, event, false), Signal::Close);
+    assert_eq!(h.observer(NOW).signal(&peer, event, false), Signal::Skip);
+    assert_eq!(
+        h.observer(NOW).signal(&peer, &Change::Control, false),
+        Signal::Refresh
+    );
+}

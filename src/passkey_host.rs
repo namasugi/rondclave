@@ -109,7 +109,12 @@ pub fn handle(
         owner_only: false,
     };
     // Never hold the in-process mutex or a database transaction during crypto.
-    let step = |op, input: &V| shared.hub.lock().map_err(|_| DB)?.call(auth, op, input);
+    let step = |op, input: &V| {
+        let mut hub = shared.hub.lock().map_err(|_| DB)?;
+        let reply = hub.call(auth, op, input)?;
+        shared.streams.publish(&hub, &reply);
+        Ok::<_, Fault>(reply)
+    };
     match operation {
         "begin" => {
             let start = step(

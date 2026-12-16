@@ -3,7 +3,10 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 
-pub(crate) const EMOJI: [&str; 8] = ["👍", "❤️", "😂", "🎉", "👀", "🙏", "🔥", "✅"];
+// Exact, fully-qualified sequences shared with the web picker. Do not accept
+// arbitrary strings of emoji code points (e.g. two flags or a dangling ZWJ).
+const EMOJI: &[&str] = &include!("../web/vendor/emoji-18.json");
+pub(crate) const MAX_EMOJI_LEN: usize = 10;
 const MAX_FILES: usize = 4;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_MENTIONS: usize = 16;
@@ -209,7 +212,7 @@ impl<'a> Extra<'a> {
                 "INSERT INTO attachment_data(id,message_seq,data_base64) VALUES(?,?,?)",
                 json!([id, seq, data.original]),
             )?;
-            *cost += 2;
+            *cost += 3;
             if let Some(thumb) = data.thumbnail {
                 ctx.db.run(
                     "INSERT INTO attachment_thumbnails(id,message_seq,data_base64) VALUES(?,?,?)",
@@ -244,11 +247,11 @@ impl Call<'_> {
         let sql = if thumbnail {
             "SELECT d.data_base64,x.files_json FROM attachment_thumbnails d
              JOIN message_features x ON x.seq=d.message_seq JOIN messages m ON m.seq=d.message_seq
-             JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq WHERE d.id=? AND a.viewer=?"
+             JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq WHERE d.id=? AND a.viewer=? AND m.kind='text'"
         } else {
             "SELECT d.data_base64,x.files_json FROM attachment_data d
              JOIN message_features x ON x.seq=d.message_seq JOIN messages m ON m.seq=d.message_seq
-             JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq WHERE d.id=? AND a.viewer=?"
+             JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq WHERE d.id=? AND a.viewer=? AND m.kind='text'"
         };
         let mut row = self.db.one(sql, json!([id, viewer]))?;
         let files = list_json(&row["files_json"])?;
@@ -275,11 +278,14 @@ impl Call<'_> {
         Ok(result)
     }
     fn reaction_row(&self, seq: i64) -> Result<V> {
-        let row=self.db.one("SELECT m.seq,r.reactions_json FROM messages m LEFT JOIN message_reactions r ON r.seq=m.seq WHERE m.seq=?",json!([seq]))?;
+        let row=self.db.one("SELECT m.seq,r.reactions_json FROM messages m LEFT JOIN message_reactions r ON r.seq=m.seq WHERE m.seq=? AND m.kind='text'",json!([seq]))?;
         Ok(json!({"seq":seq,"reactions":list_json(&row["reactions_json"])?}))
     }
     pub(super) fn reactions(&self, viewer: &str, a: &V) -> Result<V> {
         let seqs = a["seqs"].as_array().ok_or(INVALID)?;
+        let deleted_only = a
+            .get("deleted_only")
+            .map_or(Ok(false), |v| v.as_bool().ok_or(INVALID))?;
         if seqs.len() > 100 {
             return Err(Fault("TOO_LONG", "At most 100 message ids"));
         }
@@ -296,14 +302,27 @@ impl Call<'_> {
         // One bounded snapshot per message. No GROUP BY over participant rows on poll.
         for chunk in ids.chunks(16) {
             let marks = vec!["?"; chunk.len()].join(",");
-            let sql=format!("SELECT m.seq,r.reactions_json FROM messages m LEFT JOIN message_reactions r ON r.seq=m.seq
+            // Off-screen entries and quoted targets need only the marker.
+            // Still authorize every requested seq, including live messages.
+            let source = if deleted_only {
+                "SELECT m.seq,m.kind FROM messages m"
+            } else {
+                "SELECT m.seq,m.kind,r.reactions_json FROM messages m LEFT JOIN message_reactions r ON r.seq=m.seq"
+            };
+            let sql=format!("{source}
                 JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq WHERE a.viewer=? AND m.seq IN ({marks})");
             let mut args = vec![json!(viewer)];
             args.extend(chunk.iter().map(|seq| json!(seq)));
             let found = self.db.query(&sql, V::Array(args))?;
             for &seq in chunk {
                 let row = found.iter().find(|r| r["seq"] == seq).ok_or(NOT_FOUND)?;
-                let obj = json!({"seq":seq,"reactions":list_json(&row["reactions_json"])?});
+                let obj = if row["kind"] == "deleted" {
+                    json!({"seq":seq,"deleted":true,"reactions":[]})
+                } else if deleted_only {
+                    continue;
+                } else {
+                    json!({"seq":seq,"reactions":list_json(&row["reactions_json"])?})
+                };
                 size += obj.to_string().len() + usize::from(!rows.is_empty());
                 if size > super::chat::BYTE_LIMIT {
                     return Err(Fault("TOO_LONG", "Request fewer message ids"));
@@ -315,8 +334,8 @@ impl Call<'_> {
     }
     pub(super) fn react(&self, id: &str, a: &V, state: &V, cost: &mut i64) -> Result<V> {
         let seq = number(&a["seq"])?;
-        let emoji = text(a, "emoji", 8)?;
-        if !EMOJI.contains(&emoji) {
+        let emoji = text(a, "emoji", MAX_EMOJI_LEN)?;
+        if EMOJI.binary_search(&emoji).is_err() {
             return Err(Fault("INVALID_INPUT", "Unsupported reaction"));
         }
         let active = a["active"].as_bool().ok_or(INVALID)?;

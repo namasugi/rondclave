@@ -114,4 +114,15 @@ impl Hub {
         tx.commit().map_err(storage_error)?;
         Ok(out)
     }
+
+    /// Read-only observer context. Never used for mutations or entropy.
+    pub fn observer(&self, now: i64) -> Call<'_> {
+        Call {
+            db: &self.conn,
+            owner_hash: &self.owner_hash,
+            guard: self.guard,
+            now,
+            random: "",
+        }
+    }
 }

@@ -50,7 +50,7 @@ def fixture_connection(timeout):
 
 
 @contextlib.contextmanager
-def server(cloud, *, persist=None, variables=None, local_tls=None):
+def server(cloud, *, persist=None, variables=None, local_tls=None, wrangler_config=None, log_path=None):
     global port, origin, cookie, token_file
     with tempfile.TemporaryDirectory(prefix="rondclave-test-") as directory:
         home = Path(directory)
@@ -69,6 +69,8 @@ def server(cloud, *, persist=None, variables=None, local_tls=None):
                    "--inspector-port", str(free_port()), "--env-file", str(dev_vars),
                    "--local-protocol", "https",
                    "--persist-to", str(persist or home / "state")]
+            if wrangler_config is not None:
+                cmd.extend(["--config", str(wrangler_config)])
             for key, value in (variables or {}).items():
                 cmd.extend(["--var", f"{key}:{value}"])
         else:
@@ -86,7 +88,7 @@ def server(cloud, *, persist=None, variables=None, local_tls=None):
             assert dev_vars.stat().st_mode & 0o777 == 0o600
             with dev_vars.open("a") as stream:
                 stream.write("\nOWNER_SECRET=" + secrets.token_hex(32) + "\n")
-        with (home / "test.log").open("w") as log:
+        with (log_path or home / "test.log").open("w") as log:
             proc = sp.Popen(cmd, env=env, start_new_session=True, stdout=log, stderr=log,
                             stdin=sp.DEVNULL)
             try:
@@ -186,11 +188,12 @@ def mcp_endpoint():
 
         def do_POST(self):
             size = int(self.headers.get("Content-Length", -1))
-            if not re.fullmatch(r"/api/chat_[a-z_]+", self.path) or not 0 <= size <= 2 * 1024**2:
+            allowed = r"/api/(chat_[a-z_]+|inbox_(claim|page|finish|wait|close))"
+            if not re.fullmatch(allowed, self.path) or not 0 <= size <= 2 * 1024**2:
                 return self.send_error(400)
             headers = {"Content-Type": "application/json",
                        "Authorization": self.headers.get("Authorization", "")}
-            with contextlib.closing(fixture_connection(timeout=10)) as conn:
+            with contextlib.closing(fixture_connection(timeout=25)) as conn:
                 conn.request("POST", self.path, self.rfile.read(size), headers)
                 response = conn.getresponse()
                 body = response.read()
@@ -210,7 +213,7 @@ def mcp_endpoint():
             worker.join()
 
 
-def stdio(create, room):
+def stdio(create, room, cloud):
     params = [
         ("initialize", {"protocolVersion": "2025-11-25", "clientInfo": {"name": "test", "version": "1"}, "capabilities": {}}),
         ("notifications/initialized", {}),
@@ -232,8 +235,16 @@ def stdio(create, room):
     assert frames[0]["result"]["serverInfo"]["name"] == "rondclave"
     package = (ROOT / "Cargo.toml").read_text()
     assert frames[0]["result"]["serverInfo"]["version"] == re.search(r'^version = "([^"]+)"', package, re.M)[1]
-    assert len(frames)==8 and len(frames[1]["result"]["tools"])==12
+    assert len(frames) == 8
     schemas = {tool["name"]: tool["inputSchema"]["properties"] for tool in frames[1]["result"]["tools"]}
+    inbox = {"inbox_claim", "inbox_page", "inbox_finish", "inbox_wait", "inbox_close"}
+    assert len(schemas) == len(frames[1]["result"]["tools"]) == (19 if cloud else 14)
+    assert set(schemas["chat_delete"]) == {"seq", "epoch"}
+    delete = next(t for t in frames[1]["result"]["tools"] if t["name"] == "chat_delete")
+    assert delete["annotations"]["destructiveHint"] and delete["annotations"]["idempotentHint"]
+    assert "chat_set_name" in schemas
+    assert "deleted_only" in schemas["chat_reactions"]
+    assert {op for op in schemas if not op.startswith("chat_")} == (inbox if cloud else set())
     assert set(schemas["chat_create_room"]["visibility"]["enum"]) == {"private", "open"}
     assert "room_id" in schemas["chat_participants"]
     assert json.loads(frames[2]["result"]["content"][0]["text"])["id"]=="bot"
@@ -375,6 +386,11 @@ def rich_stdio(secret, room, target, epoch):
         out.write(secret)
     posted={"room_id":room,"client_msg_id":"mcp-rich","body":"@boss","quote_of":target,
             "mentions":["boss"],"epoch":epoch,"attachments":[{"name":"file.txt","data_base64":"YWJj"},thumbnail_upload()]}
+    remove = dict(posted, client_msg_id="erase", body="retracted via stdio")
+    before = post("chat_send", remove, secret)
+    seq = before["seq"]
+    post("chat_delete", {"seq":seq}, want=403)  # not even the owner can delete an agent's post
+    erase = {"seq":seq, "epoch":epoch}
     actions=[
         ("chat_participants",{"room_id":room}),("chat_send",posted),("chat_send",posted),
         ("chat_react",{"seq":target,"emoji":"👀","active":True,"epoch":epoch}),
@@ -383,6 +399,10 @@ def rich_stdio(secret, room, target, epoch):
         ("chat_set_avatar",{"clear":True,"id":"boss","epoch":epoch}),
         ("chat_whoami",{}),
         ("chat_set_avatar",{"clear":True,"epoch":epoch}),
+        ("chat_delete", {"seq":target,"epoch":epoch}),
+        ("chat_delete", dict(erase, author_id="boss")),
+        ("chat_delete", erase), ("chat_delete", erase),
+        ("chat_reactions", {"seqs":[target,seq],"deleted_only":True}),
     ]
     calls=[{"jsonrpc":"2.0","method":"initialize","id":0,"params":{"protocolVersion":"2025-11-25"}},
            {"jsonrpc":"2.0","method":"notifications/initialized"}]
@@ -405,6 +425,24 @@ def rich_stdio(secret, room, target, epoch):
     assert frames[8]["error"]["code"] == -32602
     assert result(9)["avatar_version"] == result(7)["avatar_version"]
     assert result(10) == {"id": "demo", "avatar_version": None}
+    assert frames[11]["result"]["isError"]
+    assert frames[12]["error"]["code"] == -32602
+    assert result(13) == result(14) == {"seq":seq, "deleted":True}
+    assert result(15) == [{"seq":seq, "deleted":True, "reactions":[]}]
+    post("chat_send", remove, secret, want=409)
+    for variant in ["original", "thumbnail"]:
+        post("chat_attachment", {"id":before["attachments"][1]["id"],"variant":variant}, want=404)
+    post("chat_delete", {"seq":target}, page_origin="https://example.invalid", want=403)
+    assert post("chat_delete", {"seq":target}) == {"seq":target,"deleted":True}
+    assert post("chat_delete", {"seq":target}) == {"seq":target,"deleted":True}
+    read = post("chat_read", {"room_id":room}, secret)["messages"]
+    source = next(m for m in read if m["seq"] == target)
+    reply = next(m for m in read if m["seq"] == result(2)["seq"])
+    assert source["kind"] == "deleted" and not source["body"]
+    assert reply["reference"]["deleted"] and not reply["reference"]["body"]
+    assert not post("chat_search", {"query":remove["body"]})["messages"]
+    assert remove["body"] not in str(post("admin_export"))
+    print("deletion: PASS (owner REST + agent stdio, retries, quote and attachment erasure)")
 
 
 def avatars(demo, epoch):
@@ -566,7 +604,7 @@ def exercise(cloud):
         assert seq==post("chat_send",msg,token)["seq"]
         post("chat_send",dict(msg,body="different"),token,want=409)
         post("chat_send",dict(msg,room_id=other,reply_to=seq,client_msg_id="bad"),token,want=404)
-        stdio(a, room)
+        stdio(a, room, cloud)
         with futures.ThreadPoolExecutor() as pool:
             fut=pool.submit(post,"chat_wait",{"after_seq":seq,"timeout_s":4},token)
             time.sleep(.3)
@@ -634,6 +672,11 @@ def recovery():
             query = {"id": original["attachments"][1]["id"], "variant": "thumbnail"}
             expected = post("chat_attachment", query, bot)
             assert expected["data_base64"] == avatar_image()["data_base64"]
+            gone = dict(message, client_msg_id="deleted-before-restart", body="must not reappear")
+            removed = post("chat_send", gone)
+            post("chat_delete", {"seq":removed["seq"]})
+            marker = post("chat_read", {"room_id":room, "limit":1})["messages"][0]
+            assert marker["kind"] == "deleted" and marker["attachments"] == []
         with server(True,persist=state,variables={"MAINTENANCE":"1"}):
             post("auth/begin",{"mode":"login"},want=503)
             post("chat_attachment",query,bot,want=503)
@@ -647,7 +690,10 @@ def recovery():
             post("admin_control",{"paused":True})
             rotated=post("admin_rotate",{"id":"bot"})["token"]
             assert post("chat_attachment",query)==expected
-            assert post("admin_export")["messages"]==[original]
+            assert post("admin_export")["messages"]==[original,marker]
+            post("chat_send", gone, want=409)
+            for variant in ("original", "thumbnail"):
+                post("chat_attachment", {"id":removed["attachments"][1]["id"], "variant":variant}, want=404)
             assert post("chat_attachment",{"id":original["attachments"][0]["id"]})["data_base64"]=="YWJj"
         with server(True,persist=state,variables={"RONDCLAVE_STORAGE_LIMIT":"1"}):
             use_session(login_owner(page, origin))
@@ -665,9 +711,10 @@ def recovery():
             new=dict(message,client_msg_id="new",body="not committed",epoch=resumed["epoch"])
             post("chat_send",new,rotated,want=507)
             post("chat_send",new,want=507)
-            assert post("admin_export")["messages"]==[original]
+            assert post("chat_delete", {"seq":removed["seq"]})["deleted"]
+            assert post("admin_export")["messages"]==[original,marker]
             assert post("chat_attachment",{"id":original["attachments"][0]["id"]})["data_base64"]=="YWJj"
-    print("workerd recovery: PASS (4 starts, same SQLite, maintenance, rotation, capacity, replay)")
+    print("workerd recovery: PASS (4 starts, same SQLite, maintenance, rotation, capacity, replay, deletion)")
 
 
 if __name__=="__main__":

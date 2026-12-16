@@ -10,6 +10,9 @@ mod ceremony;
 mod chat;
 mod features;
 mod images;
+mod inbox;
+pub use inbox::{InboxHost, INBOX_SCHEMA};
+pub mod live;
 pub mod mcp;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
@@ -55,6 +58,11 @@ const NOT_FOUND: Fault = Fault("NOT_FOUND", "Record does not exist");
 const CONFLICT: Fault = Fault("CONFLICT", "Idempotency key reused or state changed");
 
 pub trait Store {
+    /// Supplied only by the hosted runtime and its deterministic test harness.
+    fn inbox_host(&self) -> Option<InboxHost> {
+        None
+    }
+
     /// Optional host-provided SQLite watermark in bytes; never read from request args.
     fn capacity(&self) -> Option<(i64, i64)> {
         None
@@ -150,6 +158,8 @@ pub struct Reply {
     pub data: V,
     /// Transport hint, not an API field. Notify only after a successful commit.
     pub wake: bool,
+    /// Private browser invalidation scope. Never part of the response body.
+    pub change: Option<live::Change>,
 }
 impl Reply {
     fn ok(data: V) -> Self {
@@ -157,6 +167,7 @@ impl Reply {
             status: 200,
             data,
             wake: false,
+            change: None,
         }
     }
     pub fn error(f: Fault) -> Self {
@@ -164,6 +175,7 @@ impl Reply {
             status: f.status(),
             data: f.val(),
             wake: false,
+            change: None,
         }
     }
 }
@@ -244,6 +256,9 @@ impl Call<'_> {
                     json!([id]),
                 )?;
                 let info=who.as_object_mut().ok_or(DB)?;
+                if (agent || owner) && self.db.inbox_host().is_some() {
+                    info.insert("inbox_supported".into(), json!(true));
+                }
                 // Reuse the visible owner's regular refresh. The badge needs neither
                 // invitee names nor the whole grants list on every chat poll.
                 if owner {
@@ -266,6 +281,8 @@ impl Call<'_> {
             "chat_participants" => self.participants(&id,a)?,
             "chat_avatar" => self.avatar(&id,a)?,
             "chat_set_avatar" => self.set_avatar(&id,a,&state,&mut cost)?,
+            "chat_set_name" if agent => self.set_agent_name(&id,a,&state,&mut cost)?,
+            "chat_set_name" => return Err(FORBIDDEN),
             "chat_attachment" => self.attachment(&id,a)?,
             "chat_reactions" => self.reactions(&id,a)?,
             "chat_react" => self.react(&id,a,&state,&mut cost)?,
@@ -275,12 +292,20 @@ impl Call<'_> {
             "chat_read_updates" => self.updates(&id,a,&state)?,
             "chat_wait" => self.read(&id,a,true,&state)?,
             "chat_send" => self.send(&id,a,&state,&mut cost)?,
+            "chat_delete" => self.delete(&id,a,&state,&mut cost)?,
             "chat_mark_read" if agent => self.mark(&id,a,&mut cost)?,
+            op if op.starts_with("inbox_") && self.db.inbox_host().is_some() => {
+                if !agent {
+                    return Err(FORBIDDEN);
+                }
+                self.inbox(&id,op,a,&state,&mut cost)?
+            }
             "owner_mark" if !agent => self.owner_mark(&id,a)?,
             "chat_search" if !agent => self.search(&id,a)?,
             "my_passkeys" | "remove_passkey" | "logout" if session.is_some() =>
                 self.key_action(&id,session.as_deref().ok_or(UNAUTH)?,op,a)?,
             _ if !owner => return Err(Fault("FORBIDDEN","Chat tools only")),
+            "admin_inbox" if self.db.inbox_host().is_some() => self.admin_inbox(a,&state["epoch"],&mut cost)?,
             "admin_invite" | "admin_cancel_invite" | "admin_access" | "admin_member" | "admin_grant" => self.access(op,a)?,
             "admin_approve" => return self.approve(a),
             "admin_control" => self.control(a,&state)?,
@@ -289,6 +314,7 @@ impl Call<'_> {
                 json!([]),
             )?),
             "admin_add" | "admin_revoke" | "admin_rotate" => self.agent(op,a)?,
+            "admin_rename" => self.set_agent_name(&id,a,&state,&mut cost)?,
             "admin_export" => self.export(a)?,
             "admin_search" => self.search(&id,a)?,
             _ => return Err(NOT_FOUND),
@@ -303,9 +329,36 @@ impl Call<'_> {
         }
         let quota_changed = cost > 0 && self.guard > 0 && self.meter(cost + 1)?;
         let mut reply = Reply::ok(out);
+        use live::Change;
+        reply.change = match op {
+            "admin_control" if reply.data["epoch"] != state["epoch"] => Some(Change::Control),
+            "admin_inbox" if cost > 0 => Some(Change::Owner),
+            "inbox_finish" if cost > 0 && !reply.data["reply_seq"].is_null() => {
+                Some(Change::Message(number(&reply.data["reply_seq"])?))
+            }
+            "chat_send" | "chat_delete" if cost > 0 => {
+                Some(Change::Message(number(&reply.data["seq"])?))
+            }
+            "chat_react" if cost > 0 => Some(Change::Message(number(&a["seq"])?)),
+            "chat_create_room" if cost > 0 => {
+                Some(Change::Room(text(&reply.data, "id", 64)?.into()))
+            }
+            "chat_set_avatar" | "chat_set_name" if cost > 0 => Some(Change::Profile(id)),
+            "admin_rename" if cost > 0 => Some(Change::Profile(text(a, "id", 48)?.into())),
+            "admin_grant" | "admin_member" => Some(Change::Access(text(a, "id", 48)?.into())),
+            "admin_invite"
+            | "admin_cancel_invite"
+            | "admin_revoke"
+            | "admin_add"
+            | "admin_rotate" => Some(Change::Owner),
+            "logout" | "remove_passkey" => Some(Change::Sessions),
+            _ => None,
+        };
         reply.wake = quota_changed
             || match op {
-                "chat_send" => cost > 0,
+                "chat_send" | "chat_delete" | "inbox_finish" | "inbox_close" | "admin_inbox" => {
+                    cost > 0
+                }
                 "admin_control" => reply.data["epoch"] != state["epoch"],
                 "admin_revoke" | "admin_rotate" | "logout" | "remove_passkey" | "admin_member"
                 | "admin_grant" => true,
@@ -431,6 +484,11 @@ impl Call<'_> {
                 "SELECT i.id,i.disabled FROM identities i JOIN membership h ON h.id=i.id WHERE i.id=? AND h.role='agent'",
                 json!([id]),
             )?;
+            if self.db.inbox_host().is_some() {
+                // Revocation or a replacement credential is not an opt-in for the next holder.
+                self.db
+                    .run("DELETE FROM inbox_agents WHERE agent_id=?", json!([id]))?;
+            }
             if op == "admin_revoke" {
                 self.db.run(
                     "UPDATE identities SET disabled=1,token_hash=NULL WHERE id=?",

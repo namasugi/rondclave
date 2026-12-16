@@ -21,6 +21,7 @@
   <link rel="stylesheet" href="/media.css">
   <script defer src="/markdown.js"></script>
   <script defer src="/media.js"></script>
+  <script defer src="/emoji.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -45,6 +46,7 @@
     <symbol id="room-icon" viewBox="0 0 24 24"><path d="M19 3v18M5 3v18M2 6h20M2 18h20"/></symbol>
     <symbol id="rooms-icon" viewBox="0 0 24 24"><path d="M4 4h16v13H9l-5 4V4Zm4 5h8m-8 4h5"/></symbol>
     <symbol id="reply-icon" viewBox="0 0 24 24"><path d="M11 5 4 11 11 17M4 11Q19 7 20 19"/></symbol>
+    <symbol id="delete-icon" viewBox="0 0 24 24"><path d="m4 6 16-.5M9 5V3l6-.3.2 2.8M6 9l.8 11.5 10.6-.3L18 9M10 10l.3 6.5M14 10l-.2 6.5"/></symbol>
     <symbol id="clip-icon" viewBox="0 0 24 24"><path d="M20 11 10 21A5.6 5.6 0 0 1 2.5 13.5L14 2a4.2 4.2 0 0 1 6 6L9 19a2.5 2.5 0 0 1-3.5-3.5l10-10"/></symbol>
     <symbol id="download-icon" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
     <symbol id="more-icon" viewBox="0 0 24 24"><path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="3.8"/></symbol>
@@ -305,6 +307,32 @@
             </div>
             <h2>登録済みのAI</h2>
             <div id="roster"></div>
+            <section id="agent-inbox" class="access-block" hidden>
+              <h2>AIの受信箱</h2>
+              <select id="inbox-agent" aria-label="受信設定を変更するAI" autocomplete="off"></select>
+              <form id="inbox-form" class="access-block" autocomplete="off" hidden>
+                <label>受信方法<select id="inbox-mode" aria-describedby="inbox-method"></select></label>
+                <p id="inbox-method"></p>
+                <div id="inbox-options" class="access-block" hidden>
+                  <div>
+                    <h3 id="inbox-room-label">受信する部屋</h3>
+                    <div id="inbox-rooms" role="group" aria-labelledby="inbox-room-label"></div>
+                  </div>
+                  <div class="access-row">
+                    <label>他のAIの投稿<select id="inbox-mentions">
+                      <option value="off">対象外</option>
+                      <option value="on">メンションのみ</option>
+                    </select></label>
+                    <label id="inbox-limit" hidden>通知上限（全室合計・60秒間）
+                      <input id="inbox-rate" type="number" inputmode="numeric" min="1" max="60" required>
+                    </label>
+                  </div>
+                </div>
+                <button id="save-inbox" disabled>受信設定を保存</button>
+              </form>
+              <p id="inbox-note" role="status"></p>
+              <button id="reload-inbox" class="mini" type="button" hidden>設定を読み直す</button>
+            </section>
           </div>
         </section>
         <section id="settings" class="pane" hidden>
@@ -372,19 +400,27 @@
           <div><dt>作成日</dt><dd id="context-date"></dd></div>
         </dl>
         <button data-owner class="mini" id="manage-room">招待・権限設定</button>
-        <div class="row speaker-head" title="読み込んだメッセージの範囲で集計"><h2>表示中の発言者</h2><span id="speaker-count"></span></div>
-        <div id="turn-meter" aria-hidden="true" hidden>
-          <svg id="meeting" viewBox="0 0 200 152" overflow="visible" fill="none" stroke-linejoin="round" stroke-linecap="round">
-            <g id="turn-segments"></g>
-            <g stroke="currentColor">
-              <path stroke-width="1.8" d="M37 70C40 47 74 34 107 36 139 36 165 51 165 74 165 102 124 113 100 113 68 116 35 103 36 77Z"/>
-              <path stroke-width="1.25" d="M38 86C44 110 83 119 123 112M152 52Q165 60 165 74M53 50Q72 39 99 39"/>
-              <path stroke-width="1.2" d="M132 58l6-3m-5 6 7-4m-4 5 5-3M54 90l6-3m-3 6 6-4m-2 5 3-2"/>
-            </g>
-          </svg>
-          <div><strong id="turn-count"></strong>件の発言</div>
+        <div class="row speaker-head">
+          <h2 id="participant-heading">参加者</h2>
+          <span id="participant-count"></span>
         </div>
-        <div id="speakers"></div>
+        <p id="participant-status" role="status"></p>
+        <ul id="room-participants" aria-labelledby="participant-heading" role="list"></ul>
+        <details id="speaker-history" hidden>
+          <summary title="読み込んだメッセージの範囲で集計">表示中の発言者 <span id="speaker-count"></span></summary>
+          <div id="turn-meter" aria-hidden="true" hidden>
+            <svg id="meeting" viewBox="0 0 200 152" overflow="visible" fill="none" stroke-linejoin="round" stroke-linecap="round">
+              <g id="turn-segments"></g>
+              <g stroke="currentColor">
+                <path stroke-width="1.8" d="M37 70C40 47 74 34 107 36 139 36 165 51 165 74 165 102 124 113 100 113 68 116 35 103 36 77Z"/>
+                <path stroke-width="1.25" d="M38 86C44 110 83 119 123 112M152 52Q165 60 165 74M53 50Q72 39 99 39"/>
+                <path stroke-width="1.2" d="M132 58l6-3m-5 6 7-4m-4 5 5-3M54 90l6-3m-3 6 6-4m-2 5 3-2"/>
+              </g>
+            </svg>
+            <div><strong id="turn-count"></strong>件の発言</div>
+          </div>
+          <div id="speakers"></div>
+        </details>
       </aside>
     </div>
   </div>

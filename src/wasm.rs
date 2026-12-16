@@ -26,10 +26,15 @@ pub unsafe extern "C" fn release(ptr: *mut u8, len: usize) {
     drop(unsafe { take(ptr, len) })
 }
 struct Sql {
+    inbox: InboxHost,
     bytes: i64,
     limit: i64,
 }
 impl Store for Sql {
+    fn inbox_host(&self) -> Option<InboxHost> {
+        Some(self.inbox)
+    }
+
     fn capacity(&self) -> Option<(i64, i64)> {
         Some((self.bytes, self.limit))
     }
@@ -47,6 +52,47 @@ impl Store for Sql {
 }
 fn run(bytes: &[u8]) -> Result<Reply> {
     let req: V = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    let db = Sql {
+        inbox: InboxHost {
+            now_ms: number(&req["now_ms"])?,
+            dispatch_available: req["dispatch_available"] == true,
+            wait_deadline_ms: req["wait_deadline_ms"].as_i64(),
+        },
+        bytes: number(&req["storage_bytes"])?,
+        limit: number(&req["storage_limit"])?,
+    };
+    let ctx = Call {
+        db: &db,
+        now: number(&req["now"])?,
+        owner_hash: text(&req, "owner_hash", 64)?,
+        random: text(&req, "random", 64)?,
+        guard: number(&req["guard"])?,
+    };
+    // Private ABI selected only by the Hub, never by a public operation or args.
+    if let Some(op) = req.get("dispatch") {
+        return ctx.inbox_dispatch(op.as_str().ok_or(INVALID)?, &req["args"]);
+    }
+    if let Some(kind) = req.get("live") {
+        let owner_only = req["owner_only"].as_bool().ok_or(INVALID)?;
+        let data = match kind.as_str() {
+            Some("subscribe") => json!(ctx.subscribe(text(&req, "token", 64)?, owner_only)?),
+            Some("publish") => {
+                let change: live::Change =
+                    serde_json::from_value(req["change"].clone()).map_err(|_| INVALID)?;
+                let subs: Vec<live::Subscriber> =
+                    serde_json::from_value(req["subscribers"].clone()).map_err(|_| INVALID)?;
+                if subs.len() > 32 {
+                    return Err(INVALID);
+                }
+                json!(subs
+                    .iter()
+                    .map(|sub| ctx.signal(sub, &change, owner_only))
+                    .collect::<Vec<_>>())
+            }
+            _ => return Err(INVALID),
+        };
+        return Ok(Reply::ok(data));
+    }
     let token = text(&req, "token", 256)?;
     let auth = match req["auth"].as_str() {
         Some("session") => Auth::Session(token),
@@ -69,17 +115,6 @@ fn run(bytes: &[u8]) -> Result<Reply> {
         },
         _ => return Err(UNAUTH),
     };
-    let db = Sql {
-        bytes: number(&req["storage_bytes"])?,
-        limit: number(&req["storage_limit"])?,
-    };
-    let ctx = Call {
-        db: &db,
-        now: number(&req["now"])?,
-        owner_hash: text(&req, "owner_hash", 64)?,
-        random: text(&req, "random", 64)?,
-        guard: number(&req["guard"])?,
-    };
     ctx.execute(auth, text(&req, "op", 64)?, &req["args"])
 }
 #[no_mangle]
@@ -90,7 +125,7 @@ pub unsafe extern "C" fn invoke(ptr: *mut u8, len: usize) -> u64 {
         Err(f) => (Reply::error(f), false),
     };
     pack(
-        json!({"status":reply.status,"data":reply.data,"commit":commit,"wake":reply.wake})
+        json!({"status":reply.status,"data":reply.data,"commit":commit,"wake":reply.wake,"change":reply.change})
             .to_string()
             .into_bytes(),
     )

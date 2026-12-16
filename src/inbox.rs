@@ -1,0 +1,272 @@
+//! Hosted agent Inbox. Every transition runs inside the enclosing Hub's
+//! synchronous SQLite transaction. A delivery hint never acknowledges a range.
+use super::*;
+
+mod dispatch;
+mod processing;
+
+pub const INBOX_SCHEMA: &str = include_str!("inbox.sql");
+
+#[derive(Clone, Copy)]
+pub struct InboxHost {
+    pub now_ms: i64,
+    pub dispatch_available: bool,
+    /// Set once by the trusted host, not extended by spurious long-poll wakes.
+    pub wait_deadline_ms: Option<i64>,
+}
+
+const BATCH_MS: i64 = 20_000;
+const IDLE_MS: i64 = 60_000;
+const LEASE_MS: i64 = 120_000;
+const WAIT_RECEIPT_MS: i64 = 10_000;
+const HANDOFF_MS: i64 = 3_000;
+
+fn optional_bool(a: &V, key: &str) -> Result<bool> {
+    a.get(key).map_or(Ok(false), |v| v.as_bool().ok_or(INVALID))
+}
+
+fn bounded(a: &V, key: &str, default: i64, max: i64) -> Result<i64> {
+    let value = a.get(key).map_or(Ok(default), number)?;
+    if !(1..=max).contains(&value) {
+        return Err(INVALID);
+    }
+    Ok(value)
+}
+
+impl Call<'_> {
+    fn inbox_config(&self, id: &str) -> Result<V> {
+        let row = self.db.one(
+            "SELECT h.generation,i.token_hash,c.revision,c.ai_mentions,c.max_per_minute,c.mode
+             FROM membership h JOIN identities i ON h.id=i.id
+             LEFT JOIN inbox_agents c ON c.agent_id=h.id
+             WHERE h.id=? AND h.role='agent' AND i.disabled=0",
+            json!([id]),
+        )?;
+        let mut available = vec![];
+        let mut rooms = vec![];
+        for room in self.db.query(
+            "SELECT a.room_id,c.channel_id FROM room_access a
+             JOIN rooms r ON r.id=a.room_id AND r.archived=0
+             LEFT JOIN inbox_channels c ON c.room_id=a.room_id AND c.agent_id=a.viewer
+             WHERE a.viewer=? ORDER BY a.room_id",
+            json!([id]),
+        )? {
+            available.push(room["room_id"].clone());
+            if !room["channel_id"].is_null() {
+                rooms.push(room["room_id"].clone());
+            }
+        }
+        // Compare-and-save guards a stale editor, including a grant revoked while open.
+        let version = sign(
+            self.owner_hash,
+            json!([
+                "inbox-config",
+                id,
+                row["generation"],
+                row["revision"],
+                row["token_hash"]
+            ]),
+        );
+        Ok(json!({
+            "id":id, "enabled":!rooms.is_empty(), "rooms":rooms,
+            "available_rooms":available, "version":version,
+            "ai_mentions":row["ai_mentions"]==1,
+            "mode":row["mode"].as_str().unwrap_or("poll"),
+            "max_per_minute":row["max_per_minute"].as_i64().unwrap_or(3),
+            "dispatch_available":self.db.inbox_host().ok_or(DB)?.dispatch_available,
+        }))
+    }
+
+    pub(super) fn admin_inbox(&self, a: &V, epoch: &V, cost: &mut i64) -> Result<V> {
+        if a.as_object().ok_or(INVALID)?.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "id" | "enabled" | "version" | "rooms" | "mode" | "ai_mentions" | "max_per_minute"
+            )
+        }) {
+            return Err(INVALID);
+        }
+        let id = text(a, "id", 48)?;
+        let current = self.inbox_config(id)?;
+        if a.get("enabled").is_none() {
+            return if a.as_object().ok_or(INVALID)?.len() == 1 {
+                Ok(current)
+            } else {
+                Err(INVALID)
+            };
+        }
+        if a.get("version").is_some() && a["version"] != current["version"] {
+            return Err(CONFLICT);
+        }
+        let enabled = a["enabled"].as_bool().ok_or(INVALID)?;
+        let ai = enabled && optional_bool(a, "ai_mentions")?;
+        let rate = if enabled {
+            bounded(a, "max_per_minute", 3, 60)?
+        } else {
+            3
+        };
+        let mode = match (enabled, a.get("mode")) {
+            (false, _) | (true, None) => "poll",
+            (true, Some(v)) if v == "poll" => "poll",
+            (true, Some(v)) if v == "notify" && current["dispatch_available"] == true => "notify",
+            _ => return Err(INVALID),
+        };
+        let old = current["rooms"].as_array().ok_or(DB)?;
+        let mut rooms = vec![];
+        if enabled {
+            let requested = a["rooms"].as_array().ok_or(INVALID)?;
+            if !(1..=128).contains(&requested.len()) {
+                return Err(INVALID);
+            }
+            for r in requested {
+                if r.as_str().is_none() || rooms.contains(r) {
+                    return Err(INVALID);
+                }
+                if !current["available_rooms"].as_array().ok_or(DB)?.contains(r) {
+                    return Err(FORBIDDEN);
+                }
+                rooms.push(r.clone());
+            }
+            rooms.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        }
+        let filter_changed = current["ai_mentions"] != ai;
+        if !filter_changed
+            && old == &rooms
+            && current["mode"] == mode
+            && current["max_per_minute"] == rate
+        {
+            return Ok(current);
+        }
+        self.db.run(
+            "INSERT INTO inbox_agents(agent_id,revision,ai_mentions,mode,max_per_minute) VALUES(?,?,?,?,?)
+             ON CONFLICT(agent_id) DO UPDATE SET revision=excluded.revision,ai_mentions=excluded.ai_mentions,
+             mode=excluded.mode,max_per_minute=excluded.max_per_minute",
+            json!([id,self.random,ai as i64,mode,rate]),
+        )?;
+        *cost = 2;
+        // Only an actual unsubscription destroys the room's work and route.
+        for r in old {
+            if !rooms.contains(r) {
+                self.db.run(
+                    "DELETE FROM inbox_channels WHERE agent_id=? AND room_id=?",
+                    json!([id, r]),
+                )?;
+                *cost += 4;
+            }
+        }
+        let edge = self.head()?;
+        for r in rooms {
+            let added = !old.contains(&r);
+            if added {
+                let channel = sign(self.random, json!(["inbox-channel", id, r]));
+                self.db.run(
+                    "INSERT INTO inbox_channels(channel_id,agent_id,room_id) VALUES(?,?,?)",
+                    json!([channel, id, r]),
+                )?;
+                *cost += 4;
+            }
+            if (added && ai) || (!added && filter_changed) {
+                self.db.run(
+                    "INSERT INTO inbox_ai_policy(channel_id,after_seq,enabled)
+                     SELECT channel_id,?,? FROM inbox_channels WHERE agent_id=? AND room_id=?
+                     ON CONFLICT(channel_id,after_seq) DO UPDATE SET enabled=excluded.enabled",
+                    json!([edge, ai as i64, id, r]),
+                )?;
+                *cost += 1;
+            }
+        }
+        if filter_changed && !ai && enabled {
+            // Keep queued work pullable, but cancel unsent AI-only notifications
+            // and restore a human's original deadline (or any later retry).
+            let changed = self.db.query(
+                "UPDATE inbox_batches SET due_ms=MAX(due_ms,human_due_ms),
+                   attempt_id=CASE WHEN human_due_ms IS NULL THEN NULL ELSE attempt_id END
+                 WHERE channel_id IN (SELECT channel_id FROM inbox_channels WHERE agent_id=?)
+                   AND epoch=? AND completion IS NULL
+                   AND (due_ms IS NOT NULL OR attempt_id IS NOT NULL) RETURNING batch_id",
+                json!([id, epoch]),
+            )?;
+            *cost += changed.len() as i64;
+        }
+        self.inbox_config(id)
+    }
+
+    pub(super) fn enqueue(&self, msg: &V, state: &V, cost: &mut i64) -> Result<()> {
+        let Some(host) = self.db.inbox_host() else {
+            return Ok(());
+        };
+        if state["paused"] == true || msg["kind"] != "text" {
+            return Ok(());
+        }
+        let now = host.now_ms;
+        let sender = &msg["author"]["id"];
+        let mentions = msg["mentions"].as_array().ok_or(DB)?;
+        let channels = self.db.query(
+            "SELECT c.channel_id,c.agent_id,c.watch_epoch,c.idle_until,g.ai_mentions,h.role AS sender_role
+             FROM inbox_channels c JOIN inbox_agents g ON g.agent_id=c.agent_id
+             JOIN room_access a ON a.viewer=c.agent_id AND a.room_id=c.room_id
+             JOIN membership h ON h.id=?
+             WHERE c.room_id=? AND a.role='agent' AND a.since_seq<?",
+            json!([sender,msg["room_id"],msg["seq"]]),
+        )?;
+        for c in channels {
+            let own = sender == &c["agent_id"];
+            let mention = mentions.contains(&c["agent_id"]);
+            if !own && c["sender_role"] == "agent" && !(c["ai_mentions"] == 1 && mention) {
+                continue;
+            }
+            // Strict boundary: an arrival at +60s cannot resurrect an old run.
+            // Idle eligibility is not evidence of a live waiter (see dispatch).
+            if c["watch_epoch"] == state["epoch"] && number(&c["idle_until"])? > now {
+                self.db.run(
+                    "UPDATE inbox_channels SET idle_until=? WHERE channel_id=?",
+                    json!([now + IDLE_MS, c["channel_id"]]),
+                )?;
+                *cost += 1;
+            }
+            if own {
+                continue;
+            }
+            let batch = sign(
+                self.random,
+                json!(["inbox-batch", c["channel_id"], msg["seq"]]),
+            );
+            let due = if mention { now } else { now + BATCH_MS };
+            let human_due = (c["sender_role"] != "agent").then_some(due);
+            // One wake covers the mutable tail. Never slide the first deadline.
+            // If a previous hint left the Hub, start a fresh window for new input.
+            self.db.run(
+                "INSERT INTO inbox_batches(batch_id,channel_id,epoch,first_seq,through_seq,last_ms,due_ms,human_due_ms)
+                 VALUES(?,?,?,?,?,?,?,?)
+                 ON CONFLICT(channel_id,epoch) WHERE open=1 DO UPDATE SET
+                   through_seq=excluded.through_seq,last_ms=excluded.last_ms,
+                   due_ms=MIN(COALESCE(due_ms,excluded.due_ms),excluded.due_ms),
+                   human_due_ms=CASE
+                     WHEN due_ms IS NULL OR human_due_ms IS NULL THEN excluded.human_due_ms
+                     WHEN excluded.human_due_ms IS NULL THEN human_due_ms
+                     ELSE MIN(human_due_ms,excluded.human_due_ms) END,
+                   attempts=CASE WHEN due_ms IS NULL THEN 0 ELSE attempts END,
+                   attempt_id=CASE WHEN due_ms IS NULL THEN NULL ELSE attempt_id END",
+                json!([batch,c["channel_id"],state["epoch"],msg["seq"],msg["seq"],now,due,human_due]),
+            )?;
+            *cost += 5;
+            // A previously claimed head stays immutable. Carry a newer trigger
+            // to that head so a failed or abandoned run cannot hide its tail.
+            let promoted = self.db.query(
+                "UPDATE inbox_batches SET
+                   due_ms=MIN(COALESCE(due_ms,?1),?1),
+                   human_due_ms=CASE
+                     WHEN due_ms IS NULL OR human_due_ms IS NULL THEN ?2
+                     WHEN ?2 IS NULL THEN human_due_ms ELSE MIN(human_due_ms,?2) END,
+                   attempts=CASE WHEN due_ms IS NULL THEN 0 ELSE attempts END,
+                   attempt_id=CASE WHEN due_ms IS NULL THEN NULL ELSE attempt_id END
+                 WHERE channel_id=?3 AND epoch=?4 AND completion IS NULL AND open=0
+                   AND (due_ms IS NULL OR due_ms>?1 OR (?2 IS NOT NULL AND (human_due_ms IS NULL OR human_due_ms>?2)))
+                 RETURNING batch_id",
+                json!([due,human_due,c["channel_id"],state["epoch"]]),
+            )?;
+            *cost += promoted.len() as i64;
+        }
+        Ok(())
+    }
+}

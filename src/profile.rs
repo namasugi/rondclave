@@ -1,4 +1,4 @@
-//! The target of an avatar change is always the authenticated principal.
+//! Avatars are self-only. Agent display names can also be changed by the owner.
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 
@@ -26,8 +26,57 @@ fn version(mime: &str, encoded: &str) -> Result<String> {
 }
 
 impl Call<'_> {
-    pub(super) fn avatar(&self, viewer: &str, a: &V) -> Result<V> {
-        let id = text(a, "id", 48)?;
+    pub(super) fn set_agent_name(
+        &self,
+        actor: &str,
+        a: &V,
+        state: &V,
+        cost: &mut i64,
+    ) -> Result<V> {
+        // Bearer requests have no target field, even for their own ID.
+        let owner = actor == OWNER;
+        let extra = if owner { "id" } else { "epoch" };
+        if a.as_object().ok_or(INVALID)?.keys().any(|key| {
+            key != extra && !matches!(key.as_str(), "display_name" | "expected_display_name")
+        }) {
+            return Err(INVALID);
+        }
+        let id = if owner { text(a, "id", 48)? } else { actor };
+        let name = text(a, "display_name", 80)?;
+        if name.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        }) || name.chars().all(|c| {
+            c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}')
+        }) {
+            return Err(INVALID);
+        }
+        let name = name.trim();
+        let expected = a
+            .get("expected_display_name")
+            .map(|_| text(a, "expected_display_name", 80))
+            .transpose()?;
+        self.check_write(actor, a, state)?;
+        // Only membership distinguishes AI agents from invited humans.
+        // Profile edits must not take the credential rotation path.
+        let current = self.db.one(
+            "SELECT i.display_name FROM identities i JOIN membership h ON i.id=h.id
+             WHERE i.id=? AND h.role='agent'",
+            json!([id]),
+        )?;
+        if current["display_name"] != name {
+            if expected.is_some_and(|previous| current["display_name"] != previous) {
+                return Err(CONFLICT);
+            }
+            self.db.run(
+                "UPDATE identities SET display_name=? WHERE id=?",
+                json!([name, id]),
+            )?;
+            *cost = 1;
+        }
+        Ok(json!({"id":id,"display_name":name}))
+    }
+
+    pub(super) fn profile_access(&self, viewer: &str, id: &str) -> Result<()> {
         if viewer != OWNER && id != viewer && id != OWNER {
             self.db.one(
                 "SELECT 1 FROM room_access mine JOIN room_access theirs
@@ -35,6 +84,12 @@ impl Call<'_> {
                 json!([viewer, id]),
             )?;
         }
+        Ok(())
+    }
+
+    pub(super) fn avatar(&self, viewer: &str, a: &V) -> Result<V> {
+        let id = text(a, "id", 48)?;
+        self.profile_access(viewer, id)?;
         self.db.one(
             "SELECT i.id,a.avatar_version,a.mime,a.data_base64 FROM avatars a
              JOIN identities i ON i.id=a.identity_id WHERE i.id=? AND i.disabled=0",

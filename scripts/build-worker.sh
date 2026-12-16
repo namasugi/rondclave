@@ -13,6 +13,15 @@ cp web/app.js cloud/build/app.js.txt
 cp web/access.js cloud/build/access.js.txt
 cp web/media.js cloud/build/media.js.txt
 cp web/theme.js cloud/build/theme.js.txt
+{
+    printf '/*\n'
+    cat web/vendor/unicode-LICENSE.txt
+    printf '\n*/\n"use strict";\nconst emojiPalette = '
+    cat web/vendor/emoji-18.json
+    printf ';\n'
+    cat web/emoji.js
+} > cloud/build/emoji.js.txt
+cp web/vendor/emoji-search-18.json cloud/build/emoji-search.js.txt
 # Keep the license in the response and match the native /markdown.js bytes.
 {
     printf '/*\n'
