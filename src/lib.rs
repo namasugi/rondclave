@@ -14,6 +14,8 @@ mod inbox;
 pub use inbox::{InboxHost, INBOX_SCHEMA};
 pub mod live;
 pub mod mcp;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod muse_web;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
 mod profile;
@@ -38,11 +40,11 @@ impl Fault {
     }
     pub fn status(&self) -> u16 {
         match self.0 {
-            "UNAUTHORIZED" => 401,
+            "UNAUTHORIZED" | "SCREEN_LOCKED" => 401,
             "FORBIDDEN" | "REAUTH_REQUIRED" => 403,
             "NOT_FOUND" => 404,
             "RATE_LIMITED" => 429,
-            "INTERNAL" | "UNAVAILABLE" => 503,
+            "INTERNAL" | "UNAVAILABLE" | "MUSE_ROLLOUT_PENDING" => 503,
             "STORAGE_FULL" => 507,
             "CONFLICT" | "HANDLE_TAKEN" | "PAUSED" | "STALE_EPOCH" | "QUOTA_GUARD"
             | "ACCESS_CHANGED" => 409,

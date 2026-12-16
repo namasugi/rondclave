@@ -5,6 +5,10 @@ import module from "./build/rondclave.wasm";
 import { ceremony, validOrigin } from "./passkeys.js";
 import { callbackPath, callbackResult, handleSSO, labelRequests } from "./oidc.js";
 import { inboxMcp } from "./inbox-mcp.js";
+import { MUSE_ABI, MUSE_CLIENT, MUSE_OWNER, museTarget, museWeb } from "./muse-web.js";
+import museSetup from "../web/muse-setup.html";
+import museStyle from "../web/muse-setup.css";
+import museScript from "./build/muse-setup.js.txt";
 import { wakeAgents } from "./wake-routes.js";
 import access from "./build/access.js.txt";
 import schema from "../src/schema.sql";
@@ -42,6 +46,11 @@ const headers = {
 };
 const isFull = e => String(e?.message || "").includes("SQLITE_FULL");
 const fail = (status, code) => Response.json({ error: { code, message: code } }, { status, headers });
+const museAssets = new Map([
+  ["/connectors/muse/setup", [museSetup,"text/html; charset=utf-8"]],
+  ["/connectors/muse/setup.css", [museStyle,"text/css; charset=utf-8"]],
+  ["/connectors/muse/setup.js", [museScript,"text/javascript; charset=utf-8"]],
+]);
 const assets = new Map([
   ["/", [html, "text/html; charset=utf-8"]],
   ["/ui", [html, "text/html; charset=utf-8"]],
@@ -124,6 +133,36 @@ export default {
           headers: { Upgrade: "websocket", "X-Browser-Session": token }, redirect: "manual",
         });
       } catch { return fail(503, "UNAVAILABLE"); }
+    }
+    if (url.pathname.startsWith("/connectors/muse/")) {
+      const target = museTarget(env);
+      if (!target) return fail(404,"NOT_FOUND");
+      if (maintenance !== "0") return fail(503,"UNAVAILABLE");
+      const execute = async input => {
+        const reply = await hub(env).fetch("https://hub.internal/", {
+          method:"POST", redirect:"manual",
+          body:JSON.stringify({...input, muse_expected:{...target, origin:url.origin}}),
+        });
+        // An older Hub can see a new Worker for a short period after deploy.
+        // No legacy auth fallback, and no internal capability headers leak.
+        if (reply.headers.get(MUSE_ABI) !== "1") return fail(503,"UNAVAILABLE");
+        const h = new Headers(reply.headers);
+        h.delete(MUSE_ABI);
+        return new Response(reply.body,{status:reply.status,headers:h});
+      };
+      const setup = museAssets.get(url.pathname);
+      if (setup) {
+        if (req.method !== "GET" || url.search || req.body || req.headers.has("Authorization"))
+          return fail(400,"INVALID_INPUT");
+        const token = browserCookie(req);
+        if (!token) return fail(401,"UNAUTHORIZED");
+        try {
+          const probe = await execute({auth:MUSE_OWNER, token, op:"shell", args:{}});
+          if (probe.status !== 200) return probe;
+        } catch { return fail(503,"UNAVAILABLE"); }
+        return new Response(setup[0],{headers:{...headers,"Content-Type":setup[1]}});
+      }
+      return museWeb(req, url, headers, browserCookie, boundedJSON, execute);
     }
     if (url.pathname === "/mcp") {
       if (!env.RCLV_INBOX_MCP) return fail(404, "NOT_FOUND");
@@ -303,6 +342,16 @@ export class Hub extends DurableObject {
     const input = await req.json();
     input.owner_hash = owner_hash;
     if (input.auth === "inbox_mcp") input.connector_binding = this.env.RCLV_INBOX_MCP;
+    const muse = input.auth === MUSE_OWNER || input.auth === MUSE_CLIENT;
+    if (muse) {
+      const target = museTarget(this.env), expected = input.muse_expected;
+      // Never use the outer scope alone or the Hub's potentially older/wider
+      // scope alone. Only the harmless owner shell can load while they differ.
+      input.muse_target = target && expected?.agent === target.agent &&
+        expected.room === target.room && expected.origin === this.env.RCLV_ORIGIN &&
+        (this.env.MAINTENANCE || "0") === "0" ? target : null;
+      delete input.muse_expected;
+    }
     const { op, args } = input;
     const started = Date.now();
     if (op === "inbox_wait") {
@@ -341,7 +390,8 @@ export class Hub extends DurableObject {
     if (uploading) this.purgeAt = uploadAt;
     if (reply.commit && (purging || uploading || this.recheckAlarm ||
         (this.dispatchAvailable && (reply.wake || op === "inbox_claim" || op === "inbox_wait" ||
-         (input.auth === "inbox_mcp" && args.params?.name === "inbox_claim"))))) {
+         (input.auth === "inbox_mcp" && args.params?.name === "inbox_claim") ||
+         (input.auth === MUSE_CLIENT && op === "pull"))))) {
       // Do not await between the SQL snapshot and waiter registration.
       this.ctx.waitUntil(this.#arm(owner_hash));
     }
@@ -379,6 +429,7 @@ export class Hub extends DurableObject {
       labelRequests(this.env, reply.data.invites);
     }
     const h = { ...headers };
+    if (muse) h[MUSE_ABI] = "1";
     if (op === "chat_attachment" && reply.status === 200) {
       h["Content-Disposition"] = 'attachment; filename="attachment.json"';
     }

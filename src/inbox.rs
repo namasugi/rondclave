@@ -144,6 +144,17 @@ impl Call<'_> {
             json!([id,self.random,ai as i64,mode,rate]),
         )?;
         *cost = 2;
+        if current["mode"] == "poll" && mode != "poll" {
+            // Switching away from a manual connector retires its credentials
+            // without losing any queued work or changing another agent.
+            let revoked = self.db.query(
+                "UPDATE muse_web_bindings SET key_hash=NULL,expires=0
+                 WHERE key_hash IS NOT NULL AND channel_id IN (
+                    SELECT channel_id FROM inbox_channels WHERE agent_id=?) RETURNING 1 AS revoked",
+                json!([id]),
+            )?;
+            *cost += 2 * revoked.len() as i64;
+        }
         // Only an actual unsubscription destroys the room's work and route.
         for r in old {
             if !rooms.contains(r) {

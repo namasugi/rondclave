@@ -180,6 +180,16 @@ impl Call<'_> {
                         json!([id, room]),
                     )?;
                 }
+                if p == "read" && self.db.inbox_host().is_some() {
+                    // Restoring a room grant must not silently restore reply
+                    // permission on a previously downgraded external key.
+                    self.db.run(
+                        "UPDATE muse_web_bindings SET permission='read'
+                         WHERE permission='write' AND channel_id IN (
+                           SELECT channel_id FROM inbox_channels WHERE agent_id=? AND room_id=?)",
+                        json!([id, room]),
+                    )?;
+                }
                 if p == "none" && self.db.inbox_host().is_some() {
                     // The generation for this room ends, not the agent's other subscriptions.
                     self.db.run(

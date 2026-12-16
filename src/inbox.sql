@@ -48,3 +48,22 @@ CREATE TABLE IF NOT EXISTS inbox_slots (
   agent_id TEXT NOT NULL, sent_ms INTEGER NOT NULL, attempt_id TEXT PRIMARY KEY
 );
 CREATE INDEX IF NOT EXISTS inbox_slot_window ON inbox_slots(agent_id,sent_ms DESC);
+
+-- Web connector routes follow the uninterrupted room subscription. Only
+-- hashes of provider chat IDs and bearer credentials remain at rest.
+CREATE TABLE IF NOT EXISTS muse_web_bindings (
+  channel_id TEXT PRIMARY KEY REFERENCES inbox_channels(channel_id) ON DELETE CASCADE,
+  chat_hash TEXT NOT NULL UNIQUE,
+  key_hash TEXT UNIQUE,
+  identity_key TEXT NOT NULL,
+  generation INTEGER NOT NULL DEFAULT 0,
+  origin TEXT NOT NULL,
+  permission TEXT NOT NULL CHECK(permission IN ('read','write')),
+  expires INTEGER NOT NULL
+);
+-- No route, credential, or owner data remains after subscription removal.
+-- A fingerprint prevents reopening a private chat for a different grant.
+CREATE TABLE IF NOT EXISTS muse_web_used_chats (
+  chat_hash TEXT PRIMARY KEY,
+  channel_id TEXT NOT NULL
+) WITHOUT ROWID;

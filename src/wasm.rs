@@ -94,6 +94,38 @@ fn run(bytes: &[u8]) -> Result<Reply> {
         return Ok(Reply::ok(data));
     }
     let token = text(&req, "token", 256)?;
+    if matches!(req["auth"].as_str(), Some("muse_owner_v1" | "muse_web_v1")) {
+        let scope = &req["muse_target"];
+        let target = if scope.is_object() && req["owner_only"] == false {
+            Some(muse_web::Target {
+                agent: text(scope, "agent", 48)?,
+                room: if scope["room"].is_null() {
+                    None
+                } else {
+                    Some(text(scope, "room", 64)?)
+                },
+            })
+        } else {
+            None
+        };
+        if req["auth"] == "muse_owner_v1" {
+            return ctx.muse_admin(
+                target,
+                text(&req, "origin", 300)?,
+                token,
+                text(&req, "op", 32)?,
+                &req["args"],
+            );
+        }
+        return ctx.muse_inbox(
+            target.ok_or(muse_web::UNAVAILABLE)?,
+            text(&req, "origin", 300)?,
+            token,
+            text(&req, "chat_id", 36)?,
+            text(&req, "op", 32)?,
+            &req["args"],
+        );
+    }
     if req["auth"] == "inbox_mcp" && req["owner_only"] == false {
         return ctx.poll_mcp(
             &req["args"],

@@ -1,0 +1,17 @@
+:root{color-scheme:light dark;font:16px/1.55 system-ui,-apple-system,sans-serif;background:Canvas;color:CanvasText}
+body{margin:0;min-height:100dvh}
+main{width:min(33rem,100%);box-sizing:border-box;margin:auto;padding:calc(1.5rem + env(safe-area-inset-top)) 1.25rem calc(2rem + env(safe-area-inset-bottom))}
+header{margin-bottom:1.6rem}
+h1{font-size:1.65rem;font-weight:650;letter-spacing:.015em;margin:.55rem 0 0}
+.back{color:inherit;text-underline-offset:.2em}
+form{display:grid;gap:.8rem}
+input,select,button{font:inherit;color:inherit;border-radius:.45rem}
+select,input:not([type=checkbox]),button{min-height:44px;padding:.45rem .7rem;border:1px solid color-mix(in srgb,CanvasText 34%,Canvas);background:Canvas;box-sizing:border-box}
+label:not(.check){font-size:.92rem;font-weight:600;margin-top:.4rem}
+.check{display:flex;gap:.5rem;align-items:center;min-height:44px}
+.buttons{display:flex;gap:.63rem;flex-wrap:wrap;align-items:center}
+button{cursor:pointer}
+button:disabled{opacity:.48;cursor:default}
+#issue:not(:disabled){background:CanvasText;color:Canvas}
+[id=notice]{min-height:1.5rem}
+[hidden]{display:none!important}

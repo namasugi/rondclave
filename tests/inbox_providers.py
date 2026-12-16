@@ -20,10 +20,11 @@ from websockets.sync.client import connect
 sys.dont_write_bytecode = True
 import e2e  # noqa: E402
 import inbox_http  # noqa: E402
+import muse_web_http  # noqa: E402
 from e2e import post  # noqa: E402
 from inbox_wake import local_binding  # noqa: E402
 from ui.inbox import claim, create_room, lease, read_one, send  # noqa: E402
-from ui.passkey_fixture import login_owner, owner_page, setup_owner  # noqa: E402
+from ui.passkey_fixture import login_owner, manage_people, owner_page, setup_owner  # noqa: E402
 
 # This lexical binding replaces the outbound network in a disposable copy of the router.
 # Log only synthetic event signatures, never the key, token or a message.
@@ -50,7 +51,8 @@ def fixture(root, signing_key, relay_key, muse):
     cfg = json.loads(path.read_text())
     cfg["vars"].update(hub["vars"])
     cfg["vars"].update(router["vars"])
-    cfg["vars"].update(DOTS_SIGNING_KEY=base64.b64encode(signing_key).decode(),
+    cfg["vars"].update(RCLV_MUSE_WEB="1", RCLV_MUSE_WEB_AGENT="lyra",
+                       DOTS_SIGNING_KEY=base64.b64encode(signing_key).decode(),
                        DOTS_SITE_ACCESS=json.dumps({"origin": "https://test.example.chatgpt.site",
                                                    "token": "mock-access", "agent_id": "ada"}))
     # Self-bind the *named* entrypoints, keeping the normal public fetch path separate.
@@ -101,8 +103,11 @@ def check_site(log, signing_key):
 
 
 def inspect_modes(page, muse):
+    # A dedicated manual agent may coexist with the Dots route. Explicitly
+    # reserving that same agent for a relay must disable the manual route.
+    muse_web_http.call("me", want=404 if muse else 401)
     page.goto(e2e.origin + "/ui")
-    page.tap('[data-open="agents"]')
+    manage_people(page)
     for agent, allowed in [("ada", True), ("lyra", muse), ("bot", False)]:
         assert post("admin_inbox", {"id": agent})["dispatch_available"] is allowed
         page.select_option("#inbox-agent", agent)
