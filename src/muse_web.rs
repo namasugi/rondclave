@@ -261,8 +261,14 @@ impl Call<'_> {
         Ok(reply)
     }
 
-    fn muse_scope(&self, target: Target<'_>, origin: &str, token: &str, chat: &str) -> Result<V> {
-        if !valid_chat(chat)
+    fn muse_scope(
+        &self,
+        target: Target<'_>,
+        origin: &str,
+        token: &str,
+        chat: Option<&str>,
+    ) -> Result<V> {
+        if chat.is_some_and(|value| !valid_chat(value))
             || !token
                 .strip_prefix(PREFIX)
                 .is_some_and(|suffix| suffix.len() == 64 && suffix.bytes().all(lower_hex))
@@ -271,8 +277,9 @@ impl Call<'_> {
         }
         let q = format!(
             "{SCOPE} AND EXISTS (
-             SELECT 1 FROM muse_web_bindings k WHERE k.channel_id=c.channel_id AND k.key_hash=?
-               AND k.chat_hash=? AND k.origin=? AND k.expires>? AND k.identity_key=i.token_hash)"
+             SELECT 1 FROM muse_web_bindings k WHERE k.channel_id=c.channel_id AND k.key_hash=?3
+               AND (?4 IS NULL OR k.chat_hash=?4) AND k.origin=?5 AND k.expires>?6
+               AND k.identity_key=i.token_hash)"
         );
         let scope = self
             .db
@@ -282,7 +289,7 @@ impl Call<'_> {
                     target.agent,
                     target.room,
                     hash(token),
-                    hash(chat),
+                    chat.map(hash),
                     origin,
                     self.now
                 ]),
@@ -301,6 +308,22 @@ impl Call<'_> {
         }))
     }
 
+    /// Verify that the connector sent a live credential. This ABI cannot
+    /// disclose its room, claim work, record a read, or submit an action.
+    pub(super) fn muse_probe(
+        &self,
+        target: Target<'_>,
+        origin: &str,
+        token: &str,
+        a: &V,
+    ) -> Result<Reply> {
+        self.validate_input(a)?;
+        self.db.inbox_host().ok_or(NOT_FOUND)?;
+        strict(a, &[])?;
+        self.muse_scope(target, origin, token, None)?;
+        Ok(Reply::ok(json!({"authenticated":true})))
+    }
+
     /// Narrow, grant-bound ABI for one existing side chat. Its UUID is an
     /// operator-supplied routing check, not an attestation from the provider.
     /// The credential, not the caller-provided chat ID, is the boundary.
@@ -315,7 +338,7 @@ impl Call<'_> {
     ) -> Result<Reply> {
         self.validate_input(a)?;
         self.db.inbox_host().ok_or(NOT_FOUND)?;
-        let mut scope = self.muse_scope(target, origin, token, chat)?;
+        let mut scope = self.muse_scope(target, origin, token, Some(chat))?;
         strict(
             a,
             match op {
@@ -587,6 +610,31 @@ mod tests {
                 }),
             )
             .unwrap();
+        let batches = || db.query("SELECT * FROM inbox_batches", json!([])).unwrap();
+        let ready = batches();
+        assert!(!ready.is_empty());
+        assert_eq!(
+            at(102)
+                .muse_probe(target, origin, &key, &json!({}))
+                .unwrap()
+                .data,
+            json!({"authenticated":true})
+        );
+        assert_eq!(batches(), ready);
+        assert!(db
+            .query("SELECT seq FROM message_reads", json!([]))
+            .unwrap()
+            .is_empty());
+        for (t, site) in [(103, "https://else.invalid"), (400, origin)] {
+            assert_eq!(
+                at(t)
+                    .muse_probe(target, site, &key, &json!({}))
+                    .err()
+                    .unwrap()
+                    .0,
+                "UNAUTHORIZED"
+            );
+        }
         let old = at(103)
             .muse_inbox(target, origin, &key, cid, "pull", &json!({"run_id":"one"}))
             .unwrap()
@@ -632,6 +680,9 @@ mod tests {
         }
         assert!(at(226)
             .muse_inbox(target, origin, &key, cid, "me", &json!({}))
+            .is_err());
+        assert!(at(226)
+            .muse_probe(target, origin, &key, &json!({}))
             .is_err());
         // A revoked or expired key cannot be reclaimed by posting its hash.
         let digest = hash(&key);

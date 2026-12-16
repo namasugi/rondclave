@@ -5,7 +5,7 @@ import module from "./build/rondclave.wasm";
 import { ceremony, validOrigin } from "./passkeys.js";
 import { callbackPath, callbackResult, handleSSO, labelRequests } from "./oidc.js";
 import { inboxMcp } from "./inbox-mcp.js";
-import { MUSE_ABI, MUSE_CLIENT, MUSE_OWNER, museTarget, museWeb } from "./muse-web.js";
+import { MUSE_ABI, MUSE_CLIENT, MUSE_OWNER, MUSE_PROBE, museTarget, museWeb } from "./muse-web.js";
 import museSetup from "../web/muse-setup.html";
 import museStyle from "../web/muse-setup.css";
 import museScript from "./build/muse-setup.js.txt";
@@ -342,7 +342,7 @@ export class Hub extends DurableObject {
     const input = await req.json();
     input.owner_hash = owner_hash;
     if (input.auth === "inbox_mcp") input.connector_binding = this.env.RCLV_INBOX_MCP;
-    const muse = input.auth === MUSE_OWNER || input.auth === MUSE_CLIENT;
+    const muse = input.auth === MUSE_OWNER || input.auth === MUSE_CLIENT || input.auth === MUSE_PROBE;
     if (muse) {
       const target = museTarget(this.env), expected = input.muse_expected;
       // Never use the outer scope alone or the Hub's potentially older/wider

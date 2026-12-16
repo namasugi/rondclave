@@ -45,7 +45,11 @@ def call(path, body=None, *, token=None, chat=None, want=200, extra=None, method
         assert not resp.getheader("Set-Cookie")
         assert not resp.getheader("X-Rondclave-Muse-ABI")
         assert token is None or token.encode() not in raw
-        return json.loads(raw)
+        data = json.loads(raw)
+        if want == 401 and not path.startswith("owner/"):
+            assert resp.getheader("WWW-Authenticate") == 'Bearer realm="Rondclave Muse"'
+            assert data == {"error":{"code":"UNAUTHORIZED"}}
+        return data
 
 
 def mkroom(n):
@@ -128,7 +132,7 @@ def run():
             call("me", token=key, chat=chat, extra={"Cookie": e2e.cookie}, want=403)
             call("me", token=key, chat=chat, extra={"Origin": "https://else.invalid"}, want=403)
             call("me?x=one", token=key, chat=chat, method="GET", want=400)
-            call("me", token=key, chat=chat, method="POST", want=405)
+            call("me", token=key, chat=chat, method="PUT", want=405)
             call("me", token=mcp_key, chat=chat, want=401)
             call("me", token=agent, chat=chat, want=401)
             mcp_request({"jsonrpc": "2.0", "id": 1, "method": "ping"}, key, 401)
@@ -136,6 +140,23 @@ def run():
             who = call("me", token=key, chat=chat)
             assert who["id"] == "tulip" and who["room_id"] == a and not who["allow_reply"]
             assert "channel_id" not in who and "key_hash" not in who
+            # Same proven Bearer-only GET as a basic protected form, followed
+            # by chat alignment through the ordinary JSON payload. Neither
+            # check acquires work or exposes authorization failure details.
+            assert call("me", token=key) == {"authenticated":True}
+            assert call("me", token=key, extra={"Authorization":"bearer " + key}) == {"authenticated":True}
+            call("me", want=401)
+            call("me", token="rm1_" + "0" * 64, want=401)
+            call("me", token=key, extra={"Authorization":"Bearer Bearer " + key}, want=401)
+            call("me", token=key, extra={"Authorization":"Bearer " + key + ", Bearer " + key}, want=401)
+            assert call("me", {"chat_id":chat}, token=key, method="POST") == who
+            assert call("me", {"chat_id":chat}, token=key, chat=chat, method="POST") == who
+            call("me", {"chat_id":other_chat}, token=key, method="POST", want=401)
+            call("me", {"chat_id":other_chat}, token=key, chat=chat, method="POST", want=401)
+            call("me", {"chat_id":None}, token=key, chat=chat, method="POST", want=401)
+            call("me", {}, token=key, method="POST", want=401)
+            call("me", {"chat_id":chat,"room_id":b}, token=key, method="POST", want=400)
+            call("me", [], token=key, method="POST", want=400)
             next_status = call("owner/status", dict(args, room_id=b))
             call("owner/issue", dict(spec, room_id=b, expected_version=next_status["version"]), want=409)
             r = page.goto(e2e.origin + "/connectors/muse/setup")
@@ -145,6 +166,13 @@ def run():
             page.get_by_role("button", name="キーを発行", exact=True).click()
             expect(page.get_by_role("status")).to_contain_text("対象のMuseサイドチャット")
             page.locator("#chat").fill("https://muse.ai/thread/" + other_chat)
+            page.context.grant_permissions(["clipboard-read","clipboard-write"], origin=e2e.origin)
+            page.get_by_role("button", name="接続手順をコピー").click()
+            expect(page.get_by_role("status")).to_contain_text("接続手順をコピーしました")
+            steps = page.evaluate("navigator.clipboard.readText()")
+            assert steps.index("GET me") < steps.index("POST me") < steps.index("POST pull")
+            assert f'{{"chat_id":"{other_chat}"}}' in steps and key not in steps
+            page.context.clear_permissions()
             with page.expect_response("**/connectors/muse/v1/owner/issue") as issued:
                 page.get_by_role("button", name="キーを発行", exact=True).click()
             assert issued.value.status == 200
@@ -162,9 +190,12 @@ def run():
             opts = {"token": key, "chat": chat}
             call("pull", {"run_id": "r", "room_id": b}, **opts, want=400)
             call("pull", {"run_id": "r"}, **opts, extra={"Content-Type": "text/plain"}, want=415)
+            call("pull", {"run_id":"no-marker"}, token=key, want=401)
+            call("pull", {"run_id":"wrong","chat_id":other_chat}, token=key, want=401)
+            call("pull", {"run_id":"no-auth","chat_id":chat}, want=401)
             call("pull", {"run_id": "x" * (96 * 1024)}, **opts, want=413)
             first = call("pull", {"run_id": "read"}, **opts)
-            assert call("pull", {"run_id": "read"}, **opts) == first
+            assert call("pull", {"run_id":"read","chat_id":chat}, token=key) == first
             assert call("pull", {"run_id": "busy"}, **opts)["status"] == "empty"
             assert first["status"] == "claimed"
             assert [x["body"] for x in first["page"]["messages"]] == ["safe to read but not reply"]
@@ -179,24 +210,27 @@ def run():
             key2 = call("owner/issue", dict(spec, allow_reply=True, expected_version=version))["key"]
             call("owner/issue", dict(spec, expected_version=version), want=409)
             call("me", token=key, chat=chat, want=401)
+            call("me", token=key, want=401)
             mcp_identity(mcp_key)
             send(a, "一" * 8000)
             send(a, "答えてください")
             opts = {"token": key2, "chat": chat}
-            second = call("pull", {"run_id": "write"}, **opts)
+            second = call("pull", {"run_id":"write","chat_id":chat}, token=key2)
             assert [x["body"] for x in second["page"]["messages"]] == ["一" * 8000]
             assert second["page"]["has_more"]
             fence = {k: second[k] for k in ("batch_id", "claim_id")}
             page_args = dict(fence, receipt=second["page"]["receipt"], run_id="write")
             # An incomplete read cannot skip or reply as if it finished.
             call("finish", page_args, **opts, want=409)
-            continuation = call("page", page_args, **opts)
+            call("page", page_args, token=key2, want=401)
+            continuation = call("page", dict(page_args,chat_id=chat), token=key2)
             assert [x["body"] for x in continuation["messages"]] == ["答えてください"]
             assert not continuation["has_more"]
             done = dict(fence, receipt=continuation["receipt"], run_id="write", reply={"body": "reply once"})
             assert call("finish", dict(done, reply=None), **opts, want=400)
             call("finish", dict(done, reply={"body":"ignored","room_id":b}), **opts, want=400)
-            recorded = call("finish", done, **opts)["reply_seq"]
+            call("finish", done, token=key2, want=401)
+            recorded = call("finish", dict(done,chat_id=chat), token=key2)["reply_seq"]
             call("finish", dict(done, reply={"body":"edited"}), **opts, want=409)
             assert recorded and call("finish", done, **opts)["reply_seq"] == recorded
             assert [m["body"] for m in post("chat_read", {"room_id":a,"after_seq":recorded-1})["messages"]] == ["reply once"]
@@ -219,6 +253,8 @@ def run():
             assert [r["room_id"] for r in call("owner/list", {})["rows"]] == [a]
             assert call("me", **opts)["room_id"] == a
             call("me", token=other_key, chat=other_chat, want=401)
+            call("me", token=other_key, want=401)
+            assert call("me",token=key2) == {"authenticated":True}
             call("owner/status", dict(args, room_id=b), want=404)
             mcp_identity(mcp_key)
         with (patch.object(e2e, "free_port", side_effect=[other_port, e2e.free_port()]),
@@ -239,6 +275,7 @@ def run():
             current=call("owner/status",args)["version"]
             assert call("owner/revoke", dict(args,expected_version=current))=={"active":False}
             call("me", **opts, want=401)
+            call("me", token=key2, want=401)
             assert not call("owner/status",args)["active"]
             rotate = dict(spec, expected_version=call("owner/status", args)["version"])
             call("owner/issue", rotate)
@@ -286,13 +323,21 @@ def run():
             expect(page.locator("#room option").first).to_contain_text("テスト (@tulip)")
             page.evaluate("window.dispatchEvent(new Event('pagehide'))")
             expect(page.locator("#room option")).to_have_count(0)
-    print("PASS: loopback Muse room scope, pagination, reply/skip, rotation, pause, restart, browser setup/lock and separate MCP")
+    print("PASS: loopback Muse Bearer-only probe, JSON/legacy alignment, room scope, reply/skip, rotation, restart, UI and separate MCP")
 
 # The wrapper only exists in this loopback fixture. It changes the outer
 # Worker's policy and leaves the imported real Hub on its configured policy,
 # deterministically representing the mixed-version interval during deploy.
 SKEW = """
-import worker from './cloud/worker.js';
+import worker, {Hub as CurrentHub} from './cloud/worker.js';
+export class Hub extends CurrentHub {
+  async fetch(req) {
+    if (this.env.FIXTURE_OLD_PROBE === "1" && req.method === "POST" &&
+        (await req.clone().json()).auth === "muse_web_probe_v1")
+      return Response.json({error:{code:"UNAUTHORIZED"}},{status:401});
+    return super.fetch(req);
+  }
+}
 export default {
   fetch(req, env) {
     const room = req.headers.get("X-Fixture-Outer-Room");
@@ -309,8 +354,7 @@ def readiness():
         root.mkdir()
         config = local_binding(root)
         fixture = root / "fixture.mjs"
-        fixture.write_text(fixture.read_text().replace(
-            "export {default, Hub}", "export {Hub}") + SKEW)
+        fixture.write_text(fixture.read_text().split("\n",1)[1] + SKEW)
         state, port = Path(tmp) / "state", e2e.free_port()
         options = {"RCLV_MUSE_WEB": "1", "RCLV_MUSE_WEB_AGENT": "tulip"}
         entry = "/connectors/muse/setup"
@@ -345,7 +389,7 @@ def readiness():
             finally:
                 page.unroute(lists, counted)
 
-        with same(), host() as setup:
+        with same(), host(FIXTURE_OLD_PROBE="1") as setup:
             e2e.use_session(setup_owner(page, e2e.origin, setup))
             pending("agent_unavailable", "Muse専用AIが見つかりません")
             post("admin_add", {"id":"tulip","display_name":"試用コネクタ"})
@@ -380,6 +424,8 @@ def readiness():
             assert a not in json.dumps(err) and b not in json.dumps(err)
             valid = call("owner/issue",dict(args_b,chat_id=chat,expected_version=prev["version"]))["key"]
             assert call("me",token=valid,chat=chat)["room_id"] == b
+            assert call("me",{"chat_id":chat},token=valid,method="POST")["room_id"] == b
+            assert call("me",token=valid,want=503)["error"]["code"] == "UNAVAILABLE"
             disabled = call("me",token=valid,chat=chat,extra=skew,want=503)
             assert disabled["error"]["code"] == "UNAVAILABLE"
             page.goto("about:blank")

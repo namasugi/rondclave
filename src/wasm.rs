@@ -94,7 +94,10 @@ fn run(bytes: &[u8]) -> Result<Reply> {
         return Ok(Reply::ok(data));
     }
     let token = text(&req, "token", 256)?;
-    if matches!(req["auth"].as_str(), Some("muse_owner_v1" | "muse_web_v1")) {
+    if matches!(
+        req["auth"].as_str(),
+        Some("muse_owner_v1" | "muse_web_v1" | "muse_web_probe_v1")
+    ) {
         let scope = &req["muse_target"];
         let target = if scope.is_object() && req["owner_only"] == false {
             Some(muse_web::Target {
@@ -117,8 +120,12 @@ fn run(bytes: &[u8]) -> Result<Reply> {
                 &req["args"],
             );
         }
+        let target = target.ok_or(muse_web::UNAVAILABLE)?;
+        if req["auth"] == "muse_web_probe_v1" {
+            return ctx.muse_probe(target, text(&req, "origin", 300)?, token, &req["args"]);
+        }
         return ctx.muse_inbox(
-            target.ok_or(muse_web::UNAVAILABLE)?,
+            target,
             text(&req, "origin", 300)?,
             token,
             text(&req, "chat_id", 36)?,
