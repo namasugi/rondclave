@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "rondclave",
+  "preview_urls": false,
   "main": "cloud/worker.js",
   "compatibility_date": "2025-11-01",
   "compatibility_flags": ["enable_request_signal"],
