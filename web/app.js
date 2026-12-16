@@ -3114,9 +3114,21 @@ function growComposer() {
 const root = document.documentElement;
 const viewport = window.visualViewport;
 let frame, normalHeight = innerHeight, normalWidth = innerWidth;
+let composerAtZero = false, pendingZero, probeUntil = 0, layoutRequested = false;
 function fitScreen() {
-  cancelAnimationFrame(frame);
-  frame = requestAnimationFrame(() => {
+  layoutRequested = true;
+  scheduleScreenFit();
+}
+function scheduleScreenFit() {
+  if (frame !== undefined) return;
+  frame = requestAnimationFrame(now => {
+    frame = undefined;
+    const probing = !layoutRequested && composerAtZero && Math.round(viewport.offsetTop) <= 0;
+    layoutRequested = false;
+    if (probing) {
+      if (now < probeUntil) scheduleScreenFit();
+      return;
+    }
     const edit = document.activeElement;
     const editing = edit.matches('input:not([readonly]),textarea:not([readonly])');
     const unzoomed = !viewport || Math.abs(viewport.scale - 1) < .02;
@@ -3130,9 +3142,29 @@ function fitScreen() {
     const overlay = editing && unzoomed && innerHeight - height > 55;
     const keyboard = overlay || (editing && unzoomed && normalHeight - innerHeight > 90);
     root.toggleAttribute('data-typing', keyboard);
+
+    const top = overlay ? Math.max(0, Math.round(viewport.offsetTop)) : 0;
+    const zero = overlay && edit === $('body') && top === 0;
+    // WebKit #237851: the keyboard can shrink the viewport ~50ms before
+    // offsetTop catches up, without a second event. Hold the last geometry
+    // briefly on a new zero, with margin for slower paints (96ms replay);
+    // accept a real pan immediately rather than waiting out that window.
+    if (zero && !composerAtZero) {
+      pendingZero ??= { since: now, frames: 0 };
+      if (++pendingZero.frames <= 3 || now - pendingZero.since < 96) {
+        scheduleScreenFit();
+        return;
+      }
+      // Zero may be correct. Apply it now, but keep reading the offset
+      // briefly in case WebKit still has a pan to report without an event.
+      probeUntil = now + 100;
+    }
+    pendingZero = undefined;
+    composerAtZero = zero;
+    if (zero && now < probeUntil) scheduleScreenFit();
     if (overlay) {
       root.style.setProperty('--screen-height', height + 'px');
-      root.style.setProperty('--screen-top', Math.max(0, Math.round(viewport.offsetTop)) + 'px');
+      root.style.setProperty('--screen-top', top + 'px');
     } else {
       root.style.removeProperty('--screen-height');
       root.style.removeProperty('--screen-top');

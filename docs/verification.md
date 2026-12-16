@@ -86,6 +86,7 @@ python3 tests/ui/sso_invite.py --cloud
 python3 tests/markdown_render.py
 python3 tests/ui/markdown_view.py
 python3 tests/ui/chat_features.py
+python3 tests/ui/keyboard_viewport.py
 python3 tests/ui/delete_post.py
 python3 tests/ui/emoji.py
 python3 tests/ui/avatar_view.py
@@ -95,6 +96,8 @@ python3 tests/ui/theme_view.py
 ```
 
 これらは `--cloud` と `--webkit` を併用できます。WebKit では Chromium で取得したテストセッションを使うため、WebKit 自身のパスキー認証を検査するものではありません。画像のピンチはタッチイベント、共有はテスト用 API で再現します。
+
+`keyboard_viewport.py` は `visualViewport` の高さが先に縮み、上端の位置が遅れて変わる状況を再現し、入力欄と送信ボタンの位置をフレームごとに検査します。iPhone 実機のキーボードは使いません。
 
 `delete_post.py` は左スワイプとキーボードによる自分の投稿の削除、キャンセル、通信失敗、別端末からの削除を検査します。スワイプは Chromium ではタッチ入力、WebKit ではポインターイベントで再現します。
 
