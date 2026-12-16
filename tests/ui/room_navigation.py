@@ -32,7 +32,8 @@ def exercise(page, session):
     mine = get("#messages .text").filter(has_text="自分のメッセージ")
     other = get("#messages .text").filter(has_text="他の人のメッセージ")
     expect(get("#welcome h1")).to_have_accessible_name("Rondclave")
-    expect(panel).to_be_hidden()
+    expect(panel).to_be_visible()
+    close_sidebar(page)
     expect(get("#room .back, #close-drawer")).to_have_count(0)
     get("#open-drawer").focus()
     page.keyboard.press("Enter")
@@ -80,10 +81,12 @@ def exercise(page, session):
                 return r.left < -10 && r.right > 30;
             }""")
             assert drawer.evaluate("el => el.matches(':modal')")
-            # The conversation stays mounted beneath the board and shifts
-            # only slightly as the top panel follows the finger.
-            x_under = get("main").bounding_box()["x"]
-            assert 0 < x_under < 28, x_under
+            # The two facets meet at the finger while the draft stays mounted.
+            under = get("main").bounding_box()
+            front = panel.bounding_box()
+            assert abs(front["x"] + front["width"] - under["x"]) < 2, (front, under)
+            assert 28 < under["x"] < 360
+            assert panel.evaluate("el => getComputedStyle(el).transform.startsWith('matrix3d')")
         touch("Cancel" if cancel else "End", (x + dx, y + dy))
         panel.evaluate("""async el => {
             await new Promise(requestAnimationFrame);
@@ -146,14 +149,16 @@ def exercise(page, session):
     expect(get("#bell")).to_be_focused()
     close_sidebar(page)
     still_here()
-    assert page.evaluate("""async () => {
-        for (let i=0; i<60 && history.state?.rclvInbox; i++) await new Promise(requestAnimationFrame);
-        return !history.state?.rclvInbox;
-    }""")
     previous = page.evaluate("[history.length, history.state]")
     other.scroll_into_view_if_needed()
     position = get("#feed").evaluate("el => el.scrollTop")
     original = other.element_handle()
+    # The fading title must not consume touches over the transcript.
+    header = get("#title").bounding_box()
+    toolbar = get("#peek-mobile").bounding_box()
+    expect(get("#title")).to_have_css("opacity", "0", timeout=6500)
+    assert get("#title").bounding_box() == header
+    assert get("#peek-mobile").bounding_box() == toolbar
     swipe(get("#title"), preview=True)
     expect(get("#sidebar .sidebar-head")).to_be_focused()
     expect(home).to_have_attribute("aria-current", "page")
@@ -184,6 +189,7 @@ def exercise(page, session):
     get(".room-link").filter(has_text="別室").tap()
     expect(drawer).to_be_hidden()
     expect(get("#title")).to_have_text("別室")
+    expect(get("#title")).to_have_css("opacity", "1")
     expect(get("#body")).to_have_value("")
     swipe(get("#feed"))
     home.tap()
@@ -200,6 +206,9 @@ def exercise(page, session):
     expect(split).to_have_attribute("data-page", "welcome")
     expect(get("#welcome h1")).to_have_accessible_name("Rondclave")
     expect(get("main .room-link, main .back")).to_have_count(0)
+    swipe(get("#welcome"))
+    expect(drawer).to_be_visible()
+    close_sidebar(page)
     assert page.url == e2e.origin + "/ui"
     assert not errors, errors
 

@@ -2,13 +2,12 @@
 
 window.RondclaveMedia = (() => {
   const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
-  const mediaKey = crypto.randomUUID();
   let thumbnailQueue = Promise.resolve();
-  let showing, pendingBack;
+  let showing;
 
   // Browsers sometimes decode a different format from the supplied MIME, or
   // accept truncated data. Don't attach a thumbnail to a download-only file.
-  function candidate(type, bytes) {
+  function candidate(type, bytes, size) {
     const start = String.fromCharCode(...bytes.subarray(0, 16));
     const end = String.fromCharCode(...bytes.subarray(-12));
     switch (type) {
@@ -18,7 +17,7 @@ window.RondclaveMedia = (() => {
         return start.startsWith('\xff\xd8') && end.endsWith('\xff\xd9');
       case 'image/webp':
         return start.startsWith('RIFF') && start.slice(8, 12) === 'WEBP' &&
-          new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(4, true) === bytes.length - 8;
+          new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(4, true) === size - 8;
       case 'image/gif':
         return /^GIF8[79]a/.test(start) && end.endsWith(';');
       default:
@@ -35,8 +34,10 @@ window.RondclaveMedia = (() => {
   }
   async function renderThumbnail(file, source) {
     const type = file.type === 'image/jpg' ? 'image/jpeg' : file.type;
-    if (!imageTypes.has(type) || !file.size || file.size > 1024 * 1024) return null;
-    if (!candidate(type, source || new Uint8Array(await file.arrayBuffer()))) return null;
+    if (!imageTypes.has(type) || !file.size || file.size > 20 * 1024 * 1024) return null;
+    // Inspect only the signature and trailer before handing the File to the image decoder.
+    const edges = source || new Uint8Array(await new Blob([file.slice(0, 16), file.slice(-12)]).arrayBuffer());
+    if (!candidate(type, edges, file.size)) return null;
     const image = new Image();
     const canvas = document.createElement('canvas');
     const url = URL.createObjectURL(file);
@@ -94,12 +95,12 @@ window.RondclaveMedia = (() => {
     b.setAttribute('aria-label', name);
     b.title = name;
     b.onclick = action;
+    const mark = { close: 'close-icon', 'zoom-out': 'minus', 'zoom-in': 'plus' }[id];
+    if (mark) b.replaceChildren(icon(mark));
     return b;
   }
 
-  // Store neither the file nor the room in history. Consume only the viewer
-  // transition, leaving the room's own navigation and scroll position alone.
-  function dismiss(back) {
+  function close() {
     if (!showing) return;
     const { dialog, trigger, image, observer, url, onKey } = showing;
     showing = null;
@@ -111,30 +112,12 @@ window.RondclaveMedia = (() => {
     dialog.remove();
     URL.revokeObjectURL(url);
     if (trigger?.isConnected) trigger.focus({ preventScroll: true });
-    if (back && history.state?.rclvMedia === mediaKey) {
-      pendingBack = true;
-      history.back();
-    }
   }
-  const close = () => dismiss(true);
-  window.addEventListener('popstate', event => {
-    if (showing || pendingBack) {
-      pendingBack = false;
-      dismiss(false);
-      event.stopImmediatePropagation();
-    } else if (event.state?.rclvMedia === mediaKey) {
-      // Forward navigation must not resurrect a dismissed private image.
-      const state = { ...event.state };
-      delete state.rclvMedia;
-      history.replaceState(state, '');
-      event.stopImmediatePropagation();
-    }
-  }, true);
-  window.addEventListener('pagehide', () => dismiss(false));
+  window.addEventListener('pagehide', close);
 
   function open({ file, trigger }) {
     if (showing || !(file instanceof Blob) || !imageTypes.has(file.type) ||
-        !file.size || file.size > 1024 * 1024) return;
+        !file.size || file.size > 20 * 1024 * 1024) return;
     const name = (file.name || 'image').replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069/\\]/gu, '_');
     const original = new File([file], name, { type: file.type });
     const url = URL.createObjectURL(original);
@@ -269,9 +252,7 @@ window.RondclaveMedia = (() => {
     observer.observe(stage);
     adjust(1, 0, 0);
     image.src = url;
-    try {
-      history.pushState({ ...history.state, rclvMedia: mediaKey }, '');
-    } catch { /* A restricted history does not block viewing or saving. */ }
+
   }
 
   return Object.freeze({ thumbnail, open, close });

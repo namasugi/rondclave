@@ -46,7 +46,7 @@ def run(cloud):
         post(owner, "admin_grant", room_id=room, id=member, permission="read")
         people = post(reader, "chat_participants", room_id=room)
         assert {p["id"] for p in people} == {"boss", member, "silent"}
-        assert all(set(p) == {"id", "display_name", "role", "kind", "avatar_version"} for p in people)
+        assert all(set(p) == {"id", "handle", "display_name", "role", "kind", "avatar_version"} for p in people)
         assert e2e.post("chat_participants", {"room_id": room}, agent=silent) == people
 
         reader.set_viewport_size({"width": 320, "height": 568})

@@ -10,6 +10,18 @@ CREATE TABLE IF NOT EXISTS identities (
   cursor INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_seen_at INTEGER
 );
 INSERT OR IGNORE INTO identities(id,display_name,role,kind,created_at) VALUES('boss','オーナー','owner','human',0);
+-- An identity's original ID stays reserved in identities. Changed handles
+-- belong permanently to the same identity, even when no longer displayed.
+CREATE TABLE IF NOT EXISTS user_handles (
+  handle TEXT PRIMARY KEY,
+  identity_id TEXT NOT NULL REFERENCES identities(id),
+  active INTEGER NOT NULL CHECK(active IN (0,1))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS current_handle ON user_handles(identity_id) WHERE active=1;
+CREATE VIEW IF NOT EXISTS public_profiles AS
+  SELECT i.id,i.display_name,i.kind,i.disabled,i.created_at,i.cursor,
+         COALESCE((SELECT handle FROM user_handles WHERE identity_id=i.id AND active=1),i.id) AS handle
+  FROM identities i;
 CREATE TABLE IF NOT EXISTS rooms (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, topic TEXT NOT NULL,
   created_by TEXT NOT NULL REFERENCES identities(id), created_at INTEGER NOT NULL,
@@ -35,6 +47,11 @@ CREATE TABLE IF NOT EXISTS message_features (
   quote_of INTEGER REFERENCES messages(seq),
   mentions_json TEXT NOT NULL,
   files_json TEXT NOT NULL
+);
+-- Snapshot only non-default handles. Mentions themselves still target stable IDs.
+CREATE TABLE IF NOT EXISTS message_handles (
+  seq INTEGER PRIMARY KEY REFERENCES message_features(seq) ON DELETE CASCADE,
+  handles_json TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS attachment_data (
   id TEXT PRIMARY KEY,
@@ -91,6 +108,12 @@ CREATE TABLE IF NOT EXISTS room_grants (
   PRIMARY KEY(room_id,id)
 );
 CREATE INDEX IF NOT EXISTS room_grants_user ON room_grants(id);
+-- A reader is counted once, regardless of tabs, devices or Inbox retries.
+CREATE TABLE IF NOT EXISTS message_reads (
+  seq INTEGER NOT NULL REFERENCES messages(seq),
+  viewer TEXT NOT NULL REFERENCES membership(id),
+  PRIMARY KEY(seq,viewer)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS member_read (
   id TEXT NOT NULL REFERENCES membership(id),
   room_id TEXT NOT NULL REFERENCES rooms(id), last_seq INTEGER NOT NULL,
@@ -164,6 +187,42 @@ CREATE TABLE IF NOT EXISTS browser_sessions (
 );
 CREATE INDEX IF NOT EXISTS browser_session_key ON browser_sessions(passkey_id);
 CREATE INDEX IF NOT EXISTS browser_session_expiry ON browser_sessions(expires);
+-- Staged bytes have no attachment ID. Linking a completed upload to a
+-- message and detaching its short-lived session happen in the same commit.
+CREATE TABLE IF NOT EXISTS attachment_uploads (
+  id TEXT PRIMARY KEY,
+  actor TEXT NOT NULL REFERENCES identities(id),
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  batch TEXT NOT NULL,
+  slot INTEGER NOT NULL CHECK(slot BETWEEN 0 AND 3),
+  generation INTEGER NOT NULL,
+  session_hash TEXT REFERENCES browser_sessions(hash) ON DELETE CASCADE,
+  file_id TEXT UNIQUE REFERENCES attachment_data(id) ON DELETE CASCADE,
+  size INTEGER NOT NULL CHECK(size BETWEEN 1 AND 20971520),
+  received INTEGER NOT NULL CHECK(received BETWEEN 0 AND size),
+  expires INTEGER,
+  digest TEXT,
+  suffix TEXT,
+  raster TEXT,
+  sha256 TEXT,
+  UNIQUE(batch,slot),
+  CHECK((file_id IS NULL AND session_hash IS NOT NULL AND expires IS NOT NULL)
+     OR (file_id IS NOT NULL AND session_hash IS NULL AND expires IS NULL AND received=size AND sha256 IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS uploads_by_session ON attachment_uploads(session_hash) WHERE session_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS pending_uploads ON attachment_uploads(expires) WHERE file_id IS NULL;
+CREATE TABLE IF NOT EXISTS attachment_parts (
+  upload_id TEXT NOT NULL REFERENCES attachment_uploads(id) ON DELETE CASCADE,
+  part INTEGER NOT NULL CHECK(part BETWEEN 0 AND 26),
+  data_base64 TEXT NOT NULL CHECK(length(data_base64) BETWEEN 1 AND 1048576),
+  PRIMARY KEY(upload_id,part)
+) WITHOUT ROWID;
+-- A protected tab loses its second factor on hide. Cookie-only lookup is
+-- deliberately limited to activity hints and detecting an existing login.
+CREATE TABLE IF NOT EXISTS browser_stream_keys (
+  cookie_key TEXT PRIMARY KEY,
+  session_key TEXT UNIQUE NOT NULL REFERENCES browser_sessions(hash) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS ceremonies (
   ticket_hash TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK(mode IN ('setup','login','recover','invite','add')),
   origin TEXT NOT NULL, expires INTEGER NOT NULL, subject_hash TEXT,

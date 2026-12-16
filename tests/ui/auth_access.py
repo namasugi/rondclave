@@ -159,6 +159,7 @@ def create_room(owner, name, visibility):
     room = tap(owner, "#submit-room", "chat_create_room")
     assert room["visibility"] == visibility and room["can_write"]
     expect(owner.locator("#body")).to_be_visible()
+    expect(owner.locator("#room-drawer")).to_be_hidden()
     sidebar_tap(owner, "#home")
     return room["id"]
 
@@ -284,7 +285,7 @@ def invite(owner, guest, declined, lobby):
     owner.tap("#close-inbox")
     expect(owner.locator("#notifications")).to_be_hidden()
     expect(owner.locator("#bell")).to_have_attribute("aria-label", "お知らせ")
-    expect(owner.locator("#open-drawer")).to_be_focused()
+    expect(owner.locator("#close-manage")).to_be_focused()
     expect(owner.locator(".member-permission")).to_be_visible()
     expect(owner.locator("#review-invites")).to_be_hidden()
     authenticate(guest, "#pending-login", "login")
@@ -365,6 +366,7 @@ def member_rooms(owner, guest, member, lobby, token):
         assert created["visibility"] == visibility and created["created_by"] == member
         assert created["can_write"]
         room = created["id"]
+        expect(guest.locator("#room-drawer")).to_be_hidden()
         guest.fill("#body", title)
         message = tap(guest, "#send", "chat_send")
         assert message["author"]["id"] == member and message["room_id"] == room
@@ -447,6 +449,41 @@ def exercise(owner, guest, lobby, private, member, token):
     grant(owner, private, "qa-ai", "none")
     e2e.post("chat_read", {"room_id": private}, agent=token, want=404)
     member_rooms(owner, guest, member, lobby, token)
+
+    # A matching account and room ID are not enough to restore a suspended
+    # draft after revocation and another write grant during the app switch.
+    post(owner, "admin_grant", room_id=private, id=member, permission="write")
+    tap(guest, "#refresh", "chat_list_rooms", sidebar=True)
+    private_link = f'#rooms [data-room-id="{private}"] .room-link'
+    sidebar_tap(guest, private_link)
+    expect(guest.locator("#messages")).to_contain_text("新しい参加期間")
+    sidebar_tap(guest, "#sidebar-manage")
+    with guest.expect_response("**/api/session_lock") as locked:
+        guest.select_option("#return-lock", "on")
+    assert locked.value.status == 200
+    expect(guest.locator("#return-lock")).to_be_enabled()
+    open_sidebar(guest)
+    close_sidebar(guest)
+    guest.fill("#body", "権限変更前の下書き")
+    guest.evaluate("""() => {
+        Object.defineProperty(document, 'hidden', {configurable:true, value:true});
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    expect(guest.locator("#gate")).to_be_visible()
+    expect(guest.locator("#body")).to_have_value("")
+    post(owner, "admin_grant", room_id=private, id=member, permission="none")
+    post(owner, "admin_grant", room_id=private, id=member, permission="write")
+    post(owner, "chat_send", room_id=private, body="再認証後", client_msg_id="fourth")
+    guest.evaluate("""() => {
+        delete document.hidden;
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    authenticate(guest, "#passkey-login", "login")
+    signed_in(guest, "member")
+    sidebar_tap(guest, private_link)
+    expect(guest.locator("#messages")).to_contain_text("再認証後")
+    expect(guest.locator("#messages article")).to_have_count(1)
+    expect(guest.locator("#body")).to_have_value("")
     open_sidebar(guest)
     tap(owner, ".revoke-member", "admin_member")
     if guest.locator("#refresh").is_visible():

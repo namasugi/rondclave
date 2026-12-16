@@ -54,19 +54,23 @@ function portrait(id) {
   return avatar;
 }
 
-// Generated member IDs remain intact in the DOM for copying, mentions
-// and accessible names. Compact labels can elide the suffix.
-function handle(id) {
-  const label = el('bdi', '', '@' + id);
-  if (/^m_[a-f0-9]{24}$/.test(id)) {
-    label.className = 'member-id';
-    label.title = label.textContent;
-  }
+// Only the public handle is editable. References, permissions and
+// data attributes use the immutable identity returned by the Hub.
+function publicID(person) { return person.handle || person.id; }
+function drawHandle(label, value) {
+  label.textContent = '@' + value;
+  label.classList.toggle('member-id', value.length > 16);
+  label.title = label.textContent;
+}
+function handle(person) {
+  const label = el('bdi');
+  label.dataset.handleId = person.id;
+  drawHandle(label, active?.handles?.get(person.id) || publicID(person));
   return label;
 }
 function displayName(person) {
   const who = el('span', 'who');
-  who.append(nameLabel(person), handle(person.id));
+  who.append(nameLabel(person), handle(person));
   return who;
 }
 function nameLabel(person) {
@@ -80,6 +84,18 @@ function button(label, cls, fn) {
   b.type = 'button';
   b.onclick = () => run(fn, b);
   return b;
+}
+
+const reducedInkMotion = matchMedia('(prefers-reduced-motion: reduce)');
+function inkMotion(node, frames, duration) {
+  if (!node?.isConnected || document.hidden || reducedInkMotion.matches || !node.animate) return;
+  return node.animate(frames, { duration, easing: 'cubic-bezier(.2,.78,.25,1)' });
+}
+const inkPulses = new WeakMap();
+function pulseInk(node) {
+  inkPulses.get(node)?.cancel();
+  const motion = inkMotion(node, [{ scale: '.92' }, { scale: '1.10', offset: .55 }, { scale: '1' }], 208);
+  if (motion) inkPulses.set(node, motion);
 }
 
 function clearNotice() {
@@ -104,32 +120,116 @@ const errors = {
   RATE_LIMITED: '試行回数が上限に達しました。時間をおいてお試しください。',
   INVALID_INPUT: '入力内容を確認してください。',
   TOO_LONG: '文字数が上限を超えています。',
+  UPLOAD_EXPIRED: '添付の保管期限が切れました。もう一度送信してください。',
   CONFLICT: '登録済みのIDか、状態が変更されています。更新して確認してください。',
   NOT_FOUND: '対象が見つかりません。更新してください。',
   UNAVAILABLE: 'サーバーの設定または稼働状況を確認してください。'
 };
 
+// Reuse only revalidated snapshots. Keep mutable reaction and deletion
+// updates in the view, never in the serialized page retained by this tab.
+const pageCache = new Map(), fileCache = new Map();
+let cacheEpoch = 0;
+function dropCache() {
+  ++cacheEpoch;
+  pageCache.clear();
+  fileCache.clear();
+}
+function viewer() {
+  return { id: me.id, role: me.role, generation: me.generation };
+}
+function rememberPrivate(cache, key, value, size, budget) {
+  cache.delete(key);
+  cache.set(key, { ...value, size });
+  let used = 0;
+  for (const item of cache.values()) used += item.size;
+  while (used > budget || cache.size > 64) {
+    const oldest = cache.keys().next().value;
+    used -= cache.get(oldest).size;
+    cache.delete(oldest);
+  }
+}
+
+async function readPage(args) {
+  const key = JSON.stringify(args);
+  const saved = pageCache.get(key), epoch = cacheEpoch;
+  const result = await api('chat_read', {
+    ...args, cache: { ...viewer(), revision: saved?.revision }
+  });
+  if (epoch !== cacheEpoch) throw new Error('expired');
+  if (result.not_modified === true) {
+    if (!saved || saved.revision !== result.revision) throw new Error('revision');
+    pageCache.delete(key);
+    pageCache.set(key, saved);
+    return JSON.parse(saved.text);
+  }
+  validatePage(result, args.room_id, args.after_seq, args.before_seq);
+  if (/^[a-f0-9]{64}$/.test(result.revision)) {
+    const text = JSON.stringify(result);
+    const seqs = result.messages.filter(m => m.kind === 'text').flatMap(m => [m.seq, m.reference?.seq]);
+    rememberPrivate(pageCache, key, { text, seqs, revision: result.revision }, text.length * 2, 2 * 1024 * 1024);
+  }
+  return result;
+}
+
+// The preference alone is durable. A lock-enabled browser must present
+// both its HttpOnly cookie and a per-document key from the verified login.
+const lockPreference = 'rondclave.returnLock';
+const lockControl = $('return-lock');
+let lockEnabled = false, changingLock = false, screenKey = '', reopen;
+try { lockEnabled = localStorage.getItem(lockPreference) === 'on'; }
+catch { lockControl.disabled = true; }
+function renderLock() { lockControl.value = lockEnabled ? 'on' : 'off'; }
+function acceptScreenKey(result, enabled) {
+  if (enabled && !/^[a-f0-9]{64}$/.test(result?.screen_key)) throw new Error('lock');
+  screenKey = enabled ? result.screen_key : '';
+  delete result.screen_key;
+}
+
 function api(op, data = {}) { return request('/api/' + op, data); }
 async function request(path, data) {
   const session = sessionVersion;
+  const proof = screenKey;
+  if (changingLock && path !== '/api/session_lock') throw new Error('rekey');
+  const headers = { 'Content-Type': 'application/json' };
+  if (proof && !path.startsWith('/auth/sso/')) headers['X-Rondclave-Screen'] = proof;
+  if (path === '/auth/finish' && lockEnabled) data = { ...data, lock_on_return: true };
   const abort = new AbortController();
   requests.add(abort);
   const timeout = setTimeout(() => abort.abort(), 20000);
   try {
     const res = await fetch(path, {
       method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data), signal: abort.signal
+      headers, body: JSON.stringify(data), signal: abort.signal
     });
-    if (session !== sessionVersion) throw new Error('expired');
+    if (session !== sessionVersion || proof !== screenKey) throw new Error('expired');
     if (res.status === 401 && me) {
       endSession('セッションが切れました。再度ログインしてください。');
       throw new Error('expired');
     }
     const out = await res.json();
-    if (session !== sessionVersion) throw new Error('expired');
+    if (session !== sessionVersion || proof !== screenKey) throw new Error('expired');
     if (!res.ok || out?.error) {
       const code = out?.error?.code;
+      if ((data?.cache || data?.viewer) && (res.status === 403 || res.status === 404 || code === 'ACCESS_CHANGED')) {
+        // Don't wait for a second, possibly offline, refresh to hide a
+        // revoked grant. The generation changes even on a rapid re-invite.
+        if (code === 'ACCESS_CHANGED') {
+          ++sessionVersion;
+          ++syncVersion;
+          for (const req of requests) req.abort();
+          roomManagement.reset();
+          discardAccess(rooms, true);
+          rooms = [];
+          drawRooms();
+        } else dropCache();
+        invalidate(0);
+      }
       throw Object.assign(new Error(errors[code] || 'サーバーで処理できませんでした。更新して確認してください。'), { code, status: res.status });
+    }
+    if (path === '/auth/finish' && out.status === 'signed_in') {
+      acceptScreenKey(out, lockEnabled);
+      dropCache();
     }
     return out;
   } finally { clearTimeout(timeout); requests.delete(abort); }
@@ -160,7 +260,7 @@ function unknownControl() {
   clearNotice();
   $('status').textContent = isOwner() ? '未確認' : 'AI未確認';
   $('status').className = 'unknown';
-  $('control').textContent = 'AIを停止';
+  $('control').replaceChildren(icon('pause-icon'), 'AIを停止');
   $('control').classList.remove('resume');
   $('pause-info').textContent = 'AIの投稿状態を確認できません。';
   $('hint').textContent = 'AIの状態は未確認です';
@@ -183,9 +283,9 @@ function showControl(state) {
   control = state;
   controlKnown = true;
   const restricted = state.quota || state.storage_full;
-  $('control').textContent = restricted
+  $('control').replaceChildren(icon(state.manual ? 'play-icon' : 'pause-icon'), restricted
     ? (state.manual ? '手動解除' : '手動停止')
-    : (state.manual ? 'AIを再開' : 'AIを停止');
+    : (state.manual ? 'AIを再開' : 'AIを停止'));
   $('control').classList.toggle('resume', state.manual);
   $('status').className = state.paused ? 'paused' : '';
   const stateLabel = state.storage_full ? '容量上限' : state.quota ? '枠保護中' : state.manual ? '停止中' : '投稿可';
@@ -225,15 +325,16 @@ function showControl(state) {
 async function checkControl() {
   if (!me || controlBusy) return;
   const version = ++controlVersion;
-  const badgeVersion = inboxVersion;
+  const badgeVersion = inboxVersion, profileRead = accountVersion;
   try {
     const state = await api('chat_whoami');
     if (version !== controlVersion) return;
     if (state?.id !== me?.id || state?.role !== me?.role) {
       return endSession('ログイン状態が変わりました。再度ログインしてください。');
     }
+    if (profileRead === accountVersion) displayAccount(state);
     showControl(state);
-    if (isOwner() && badgeVersion === inboxVersion && !inbox.open && page !== 'agents')
+    if (isOwner() && badgeVersion === inboxVersion && !inbox.open && managePanel !== 'agents')
       showBadge(state.pending_count);
     return state;
   } catch {
@@ -276,32 +377,95 @@ function clearToken() {
   $('issued').hidden = true;
 }
 
-let sheet = false, lastRoute, navKey = crypto.randomUUID?.();
+let sheet = false, managePanel, titleTimer;
+const management = $('management'), createDialog = $('create-dialog');
 const inbox = $('notifications');
 const infoMotion = sheetMotion($('room-info'), $('info-grip'), closeSheet, {
   scroll: $('room-info'), shade: $('scrim'), blocked: () => !sheet
 });
-const createMotion = sheetMotion($('create'), $('create-grip'), dismissCreate, { inline: true, blocked: () => creating });
+const createMotion = sheetMotion($('create'), $('create-grip'), dismissCreate, {
+  scroll: $('create'), shade: createDialog.querySelector('.layer-shade'), blocked: () => creating,
+  origin: () => $('add-room')
+});
 const inboxMotion = sheetMotion($('inbox-card'), $('inbox-grip'), closeInbox, {
-  scroll: $('inbox-scroll'), shade: $('inbox-shade')
+  scroll: $('inbox-scroll'), shade: $('inbox-shade'), origin: () => inboxTrigger
 });
 
-// Only an opaque marker goes in browser history. Room names, searches,
-// drafts, credentials and message content never enter the URL or state.
-function localLevel() {
-  return navKey && history.state?.rclv === navKey ? history.state.level : 0;
+const manageMotion = sheetMotion($('manage-card'), $('manage-grip'), closeManagement, {
+  scroll: $('manage-card'), shade: management.querySelector('.layer-shade'), origin: () => $('sidebar-manage')
+});
+
+// Sheets and rooms are in-page state. There is no synthetic navigation
+// entry to pop back to the welcome screen, or to recreate a closed dialog.
+function bindLayer(dialog, dismiss) {
+  let outside;
+  dialog.oncancel = e => { e.preventDefault(); dismiss(); };
+  dialog.onpointerdown = e => { outside = e.target === dialog; };
+  dialog.onclick = e => { if (outside && e.target === dialog) dismiss(); };
 }
-function remember(next, room, seq) {
-  if (!me || next === 'welcome') return;
-  lastRoute = { page: next, id: room?.id, seq };
-  if (phone.matches && !localLevel()) history.pushState({ rclv: navKey, level: 1 }, '');
+function placeAlert() {
+  const target = inbox.open ? 'inbox-grip' : management.open ? 'manage-grip' :
+    createDialog.open ? 'create-grip' : 'control-note';
+  $(target).after($('alert'));
 }
+function showManagement(next) {
+  if (!me || (next === 'agents' && !isOwner()) || manageMotion.closing) return;
+  ++pageVersion;
+  const people = next === 'agents';
+  if (managePanel === 'agents') { clearToken(); clearInvite(); clearAccess(); }
+  if (managePanel === 'settings') { resetProfileForm(); closeProfileEditor(); }
+  managePanel = next;
+  $('manage-back').hidden = !people;
+  $('settings-title').textContent = people ? '参加者' : '管理';
+  $('agents').hidden = !people;
+  $('settings').hidden = people;
+  const content = $(next).querySelector('.content');
+  clearNotice();
+  if (!management.open) {
+    management.showModal();
+    placeAlert();
+    content.scrollTop = 0;
+    manageMotion.open();
+  } else {
+    $('settings-title').focus({ preventScroll: true });
+    if (content.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      content.animate({ translate: [people ? '18px' : '-18px', '0'], opacity: [.3, 1] },
+        { duration: 200, easing: 'ease-out' });
+    }
+  }
+  if (people) void run(loadAgents);
+  else { void loadKeys(); void roomManagement.loadArchived(); }
+}
+function clearManagement() {
+  manageMotion.reset();
+  if (!managePanel) return;
+  ++pageVersion;
+  if (managePanel === 'agents') { clearToken(); clearInvite(); clearAccess(); }
+  else { resetProfileForm(); closeProfileEditor(); }
+  managePanel = null;
+  management.close();
+  $('settings').hidden = $('agents').hidden = true;
+  clearNotice();
+  placeAlert();
+}
+function closeManagement() {
+  manageMotion.close(() => {
+    clearManagement();
+    if (active) void run(() => mark(active));
+  });
+}
+bindLayer(management, closeManagement);
+bindLayer(createDialog, dismissCreate);
+bindLayer(inbox, closeInbox);
+$('close-manage').onclick = closeManagement;
+$('manage-back').onclick = () => showManagement('settings');
 
 function setSheet(open) {
   const isRoom = page === 'room';
   const wasOpen = sheet;
   const wasHidden = $('room-info').hidden;
   sheet = open && isRoom && !inspector.matches;
+  if (wasOpen !== sheet) scheduleReads();
   $('bell').disabled = sheet;
   $('room-info').hidden = !isRoom || (!inspector.matches && !sheet);
   if (!active || $('room-info').hidden) clearRoomParticipants();
@@ -317,29 +481,29 @@ function setSheet(open) {
     infoMotion.open();
   }
 }
-function closeSheet() {
+function closeSheet(after) {
   if (!sheet) return;
   infoMotion.close(() => {
     setSheet(false);
-    if (localLevel() === 2) history.back();
+    if (typeof after === 'function') return after();
     $('peek-mobile').focus({ preventScroll: true });
   });
 }
 function toggleSheet() {
   if (sheet) return closeSheet();
-  if (localLevel() === 1) history.pushState({ rclv: navKey, level: 2 }, '');
   setSheet(true);
 }
 $('peek-mobile').onclick = toggleSheet;
 $('close-info').onclick = $('scrim').onclick = closeSheet;
 inspector.addEventListener('change', () => {
-  if (sheet && localLevel() === 2) history.back();
   setSheet(false);
 });
 
 function navigate(next, room, seq, { keepDrawer = false } = {}) {
-  if (next === 'agents' && !isOwner()) return;
-  const stayInDrawer = keepDrawer && next === 'room' && active?.id === room?.id && $('room-drawer').open;
+  const stayInDrawer = keepDrawer && next === 'room' && $('room-drawer').open;
+  clearTimeout(titleTimer);
+  $('title').removeAttribute('data-faded');
+  if (next === 'room') titleTimer = setTimeout(() => $('title').setAttribute('data-faded', ''), 5000);
   roomManagement.close(false);
   const fromDrawer = !stayInDrawer && roomDrawer.reset();
   ++pageVersion;
@@ -348,12 +512,6 @@ function navigate(next, room, seq, { keepDrawer = false } = {}) {
   stopReplyGesture();
   clearReplyAlignment();
   window.RondclaveMedia?.close();
-  if (page !== next) {
-    clearToken();
-    clearInvite();
-    if (page === 'agents') clearAccess();
-  }
-  if (page === 'settings' && next !== page) resetProfileForm();
   closeMentions();
   releasePreviews(active);
   if (active) {
@@ -362,7 +520,6 @@ function navigate(next, room, seq, { keepDrawer = false } = {}) {
   }
   const draft = active?.draft;
   if (draft && !draft.body && !draft.reply && !draft.quote && !draft.files.length && !draft.attempt) drafts.delete(active.id);
-  remember(next, room, seq);
   page = next;
   active = null;
   $('speaker-history').open = false;
@@ -370,54 +527,24 @@ function navigate(next, room, seq, { keepDrawer = false } = {}) {
   setSheet(false);
   $('split').dataset.page = next;
   all('main > section').forEach(s => { s.hidden = s.id !== next; });
-  all('#sidebar [data-open]').forEach(b => {
-    if (b.dataset.open === next) b.setAttribute('aria-current', 'page');
-    else b.removeAttribute('aria-current');
-  });
   if (!stayInDrawer && phone.matches && next !== 'welcome' && !$('create').hidden) editRoom(false);
   drawRooms();
-  if (next === 'agents') void run(loadAgents);
-  if (next === 'settings') { void loadKeys(); void roomManagement.loadArchived(); }
   if (next === 'search') $('query').focus();
   else if (fromDrawer && next !== 'room') $(next).querySelector('h1').focus({ preventScroll: true });
 }
 
-function restoreRoute() {
-  if (!me) return;
-  if (inboxBack || inbox.open) {
-    inboxBack = false;
-    return closeInbox();
-  }
-  // Forward should not restore approval details or discard the underlying draft.
-  if (history.state?.rclvInbox === navKey) {
-    const { rclvInbox, ...state } = history.state;
-    return history.replaceState(state, '');
-  }
-  if (localLevel() === 2 && page === 'room') return setSheet(true);
-  if (localLevel() === 1 && active && lastRoute?.id === active.id) {
-    // Closing the sheet must not reload the page, scroll, or lose a selection.
-    return closeSheet();
-  }
-  if (!localLevel() || !lastRoute) return navigate('welcome');
-  if (lastRoute.page !== 'room') return navigate(lastRoute.page);
-  const room = rooms.find(r => r.id === lastRoute.id);
-  if (room) void run(() => openRoom(room, lastRoute.seq));
-  else navigate('welcome');
-}
-window.addEventListener('popstate', restoreRoute);
 $('home').onclick = () => {
   if (page === 'welcome') return roomDrawer.close();
-  if (localLevel() === 1) history.back();
-  else navigate('welcome');
+  navigate('welcome');
 };
 $('bell').onclick = $('review-invites').onclick = openInbox;
 all('#sidebar [data-open]').forEach(b => {
   b.onclick = () => {
     setSidebarSearch(false);
-    navigate(b.dataset.open);
+    showManagement(b.dataset.open);
   };
 });
-$('manage-people').onclick = () => navigate('agents');
+$('manage-people').onclick = () => showManagement('agents');
 $('drawer-fold').onclick = () => roomDrawer.close();
 
 const sidebar = $('sidebar'), searchTray = $('sidebar-search'), searchToggle = $('sidebar-search-toggle');
@@ -473,18 +600,15 @@ document.addEventListener('keydown', e => {
 // No session credentials or drafts in web storage. Clear even a suspended
 // history entry (bfcache), and reject responses from the previous session.
 function endSession(message = '') {
+  reopen = undefined;
   roomManagement.reset();
   closeEmojiDialog(active);
-  inboxBack = false;
-  if (inbox.open) {
-    if (history.state?.rclvInbox === navKey) history.replaceState(null, '');
-    clearInbox();
-  }
+  clearInbox();
+  clearManagement();
   stopLive();
+  screenKey = '';
+  dropCache();
   ++sessionVersion;
-  if (localLevel()) history.replaceState(null, '');
-  navKey = crypto.randomUUID?.();
-  lastRoute = null;
   ++syncVersion;
   ++rosterVersion;
   ++controlVersion;
@@ -523,7 +647,52 @@ function endSession(message = '') {
   delete $('app').dataset.role;
   auth.clear(message);
 }
-window.addEventListener('pagehide', () => endSession());
+// Treat a transition to hidden as the boundary, never a transient blur
+// from the keyboard, a permission prompt, or focusing a different control.
+// Retain only unsent text in a tab-local closure across an app switch.
+// Never retain a send attempt, attachment, quoted message, or session key.
+function returnTarget() {
+  const { id, role, generation } = viewer();
+  const roomId = active.id;
+  let text = active.loaded && canWrite(active.room) && !active.draft.sending &&
+    !active.draft.attempt ? active.draft.body : '';
+  const sameViewer = () => screenKey && !document.hidden && me?.id === id &&
+    me.role === role && Number.isSafeInteger(generation) && me.generation === generation;
+  return {
+    forgetText() { text = ''; },
+    async open() {
+      if (active || page !== 'welcome' || !sameViewer()) return;
+      const room = rooms.find(r => r.id === roomId);
+      if (!room) return;
+      const session = sessionVersion;
+      const loading = openRoom(room);
+      const view = active;
+      await loading;
+      // A new signed-in session, room list and authorized page are required.
+      // Don't replace anything the user started typing during a slow read.
+      if (session !== sessionVersion || !sameViewer() || !view?.loaded || view !== active ||
+          view.id !== roomId || !canWrite(view.room) || view.draft.sending || view.draft.attempt ||
+          $('body').value || !text) return;
+      $('body').value = text;
+      updateComposer();
+    }
+  };
+}
+function leaveScreen() {
+  const target = me ? active && returnTarget() : reopen;
+  $('app').hidden = true;
+  endSession('ロック中です。パスキーで解除してください。');
+  reopen = target;
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && (lockEnabled || changingLock) && (me || screenKey)) leaveScreen();
+}, true);
+window.addEventListener('pagehide', () => {
+  if (lockEnabled || changingLock) {
+    leaveScreen();
+    reopen?.forgetText();
+  } else endSession();
+});
 window.addEventListener('pageshow', e => { if (e.persisted) void start(); });
 
 function drawRooms() {
@@ -545,11 +714,11 @@ function drawRooms() {
     const label = el('span', 'room-name', room.name);
     if (room.pinned === true) {
       b.dataset.pinned = '';
-      number.textContent = '★';
+      number.replaceChildren(icon('pin-icon'));
     }
     b.dataset.visibility = room.visibility;
     b.title = scope(room) + '・' + room.name + (canWrite(room) ? '' : '（閲覧のみ）');
-    b.setAttribute('aria-label', b.title + (room.pinned ? '・固定済み' : '') + (room.unread ? '・未読' + room.unread + '件' : ''));
+    b.setAttribute('aria-label', b.title + (room.pinned ? '・ピン留め済み' : '') + (room.unread ? '・未読' + room.unread + '件' : ''));
     b.append(number, label);
     if (room.visibility === 'private') b.append(icon('lock-icon'));
     if (room.unread) b.append(el('b', 'count', room.unread));
@@ -596,7 +765,7 @@ function installRoomManagement() {
   const archives = el('section', 'card');
   archives.id = 'archived-rooms';
   archives.hidden = true;
-  const archiveTitle = el('h2', '', '保管した部屋');
+  const archiveTitle = el('h2', '', 'アーカイブ');
   archiveTitle.tabIndex = -1;
   const archiveList = el('div', 'archive-list');
   archives.append(archiveTitle, archiveList);
@@ -634,6 +803,7 @@ function installRoomManagement() {
     clearPress();
     discardArchive(restore);
     const target = context;
+    resetMenu();
     context = undefined;
     for (const s of [confirm, actions]) {
       if (s.dialog.open) s.dialog.close();
@@ -661,29 +831,86 @@ function installRoomManagement() {
   function find(id, archivedOnly = false) {
     return (archivedOnly ? archived : rooms).find(room => room.id === id);
   }
-  function action(label, kind, fn) {
+  function action(label, kind, fn, mark = kind + '-icon') {
     const b = button(label, 'room-op', fn);
+    b.prepend(icon(mark));
     b.dataset.roomOp = kind;
     if (kind === 'delete') b.classList.add('danger');
     return b;
   }
-  function open(id, origin, fromArchive = false) {
+
+  function resetMenu() {
+    context?.row?.removeAttribute('data-context');
+    context?.motion?.cancel();
+    actions.dialog.removeAttribute('data-menu');
+    for (const prop of ['left', 'top', 'max-height', 'transform-origin']) actions.dialog.style.removeProperty(prop);
+  }
+
+  // Anchor to the actual row, including after an unread-count redraw. Use
+  // the available side of the row and stay in the visible safe rectangle.
+  function placeMenu(animate = false) {
+    const d = actions.dialog;
+    if (!d.open || !d.hasAttribute('data-menu') || !context) return;
+    const row = context.row?.isConnected ? context.row :
+      [...all('.room-tile')].find(r => r.querySelector('[data-room-action]')?.dataset.roomAction === context.id);
+    if (!row) return close(false);
+    context.row = row;
+    row.setAttribute('data-context', '');
+    const r = row.getBoundingClientRect();
+    const box = getComputedStyle($('app'));
+    const y = window.visualViewport?.offsetTop || 0;
+    const top = y + Math.max(10, parseFloat(box.getPropertyValue('--safe-top')) || 0);
+    const bottom = y + (window.visualViewport?.height || innerHeight) -
+      Math.max(10, parseFloat(box.getPropertyValue('--bottom')) || 0);
+    const left = Math.max(10, parseFloat(box.paddingLeft));
+    const right = innerWidth - Math.max(10, parseFloat(box.paddingRight));
+    const x = Math.max(left, Math.min(right, context.x ?? r.right - 18));
+    d.style.maxHeight = Math.max(0, bottom - top) + 'px';
+    const w = d.offsetWidth, h = d.offsetHeight;
+    const below = bottom - r.bottom, above = r.top - top;
+    const up = below < h + 4 && above > below;
+    const edge = up ? r.top - 4 : r.bottom + 4;
+    const clamp = (p, min, max) => Math.max(min, Math.min(max, p));
+    const dy = clamp(up ? edge - h : edge, top, bottom - h);
+    const dx = clamp(x - (context.x == null ? w - 24 : w * .48), left, right - w);
+    d.style.left = dx + 'px';
+    d.style.top = dy + 'px';
+    d.style.transformOrigin = clamp(x - dx, 12, w - 12) + 'px ' + (up ? '100%' : '0%');
+    if (!animate || !d.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const offset = (r.top + r.bottom) / 2 - dy - (up ? h : 0);
+    context.motion = d.animate([
+      { opacity: 0, translate: '0 ' + offset + 'px', scale: '.7 .22', easing: 'cubic-bezier(.2,.75,.22,1)' },
+      { opacity: 1, translate: '0 0', scale: '1 1.018', offset: .78, easing: 'ease-in-out' },
+      { opacity: 1, translate: '0 0', scale: '1' }
+    ], 255);
+  }
+  window.addEventListener('resize', () => placeMenu());
+  window.visualViewport?.addEventListener('resize', () => placeMenu());
+
+  function open(id, origin, fromArchive = false, x) {
     const room = find(id, fromArchive);
     if (!available(room) || busy || archiveView || confirm.dialog.open || actions.dialog.open) return;
-    context = { room, id, origin };
-    const rows = [];
-    if (room.can_pin === true) rows.push(action(room.pinned ? '固定を解除' : '先頭に固定', 'pin',
+    context = { room, id, origin, row: origin.closest('.room-tile'), x };
+    const rows = [], manage = room.can_manage === true && isOwner();
+    if (manage && !room.archived) rows.push(action('名前を変更', 'rename', () => rename(room)));
+    if (room.can_pin === true) rows.push(action(room.pinned ? 'ピン留めを解除' : 'ピン留め', 'pin',
       () => mutate(actions, 'chat_pin_room', { pinned: !room.pinned })));
-    if (room.can_manage === true && isOwner()) {
-      if (!room.archived) rows.push(action('名前を変更', 'rename', () => rename(room)));
-      rows.push(action(room.archived ? '保管を解除' : '保管する', 'archive',
-        () => mutate(actions, 'admin_archive_room', { archived: !room.archived })));
-      rows.push(action('削除…', 'delete', () => askDelete(room)));
+    if (manage) {
+      rows.push(action(room.archived ? 'アーカイブを解除' : 'アーカイブ', 'archive',
+        () => mutate(actions, 'admin_archive_room', { archived: !room.archived }),
+        room.archived ? 'restore-icon' : 'archive-icon'));
+      rows.push(action('削除', 'delete', () => askDelete(room)));
     }
-    actions.panel.replaceChildren(...rows, cancelButton());
+    const cancel = cancelButton();
+    cancel.setAttribute('aria-label', '閉じる');
+    cancel.replaceChildren(icon('close-icon'));
+    actions.panel.replaceChildren(...rows, cancel);
+    actions.dialog.setAttribute('data-menu', '');
     show(actions, room.name);
+    placeMenu(true);
   }
   function rename(room) {
+    resetMenu();
     const form = el('form'), label = el('label', '', '部屋の名前');
     const input = el('input');
     input.id = 'rename-room-name';
@@ -729,16 +956,28 @@ function installRoomManagement() {
       const result = await api(op, data);
       if (session !== sessionVersion) return;
       if (result?.ok !== true) throw new Error('unconfirmed room action');
-      close(false, true);
+      // Keep the sheet busy until the replacement tiles are mounted.
+      // Otherwise a second menu can lose its focus during the refresh.
       try {
         await refresh();
         if (session === sessionVersion) {
+          close(false, true);
           restoreFocus(target);
           if (op === 'admin_delete_room') notice('部屋を削除しました。');
-          if (op === 'admin_archive_room') notice(args.archived ? '部屋を保管しました。AIの購読も解除されます。' : '保管を解除しました。');
+          if (op === 'chat_pin_room') {
+            const tile = [...all('.room-tile')].find(node => node.dataset.roomId === target.id);
+            pulseInk(tile?.querySelector('.folio'));
+          }
+          if (op === 'admin_archive_room') {
+            notice(args.archived ? '部屋をアーカイブしました。AIの購読も解除されます。' : 'アーカイブを解除しました。');
+            inkMotion($('alert'), [{ opacity: .15, translate: '0 -4px' }, { opacity: 1, translate: '0 0' }], 180);
+          }
         }
       } catch {
-        if (session === sessionVersion) notice('変更しました。一覧の更新に失敗しました。');
+        if (session === sessionVersion) {
+          close(true, true);
+          notice('変更しました。一覧の更新に失敗しました。');
+        }
       }
     } catch (error) {
       if (session !== sessionVersion || context !== target) return;
@@ -764,6 +1003,7 @@ function installRoomManagement() {
   function askDelete(room) {
     if (busy || context?.room !== room) return;
     actions.dialog.close();
+    resetMenu();
     const name = el('p', 'room-delete-name', room.name);
     const warning = el('p', 'room-delete-warning', '会話と添付を開けなくなります。元には戻せません。');
     const b = el('button', 'room-hold danger');
@@ -870,7 +1110,7 @@ function installRoomManagement() {
     ignoreClick = undefined;
     if (!e.isPrimary && hold) clearHold();
     if (!e.isPrimary || e.pointerType !== 'touch' || !inAppSwipeArea(e.clientX) ||
-        document.querySelector('dialog[open]:not(#room-drawer)')) return;
+        document.querySelector('dialog[open]:not(#room-drawer,#management)')) return;
     const start = pressTarget(e.target);
     if (!start) return;
     press = { ...start, pointer: e.pointerId, x: e.clientX, y: e.clientY, timer: setTimeout(() => {
@@ -880,7 +1120,7 @@ function installRoomManagement() {
       if (current?.id !== start.id) return clearPress();
       ignoreClick = current.id;
       clearPress();
-      open(current.id, current.opener, current.archived);
+      open(current.id, current.opener, current.archived, e.clientX);
     }, 500) };
   }, true);
   document.addEventListener('pointermove', e => {
@@ -908,7 +1148,7 @@ function installRoomManagement() {
     e.preventDefault();
     clearPress();
     ignoreClick = start.id;
-    open(start.id, start.opener, start.archived);
+    open(start.id, start.opener, start.archived, e.clientX || undefined);
   });
   document.addEventListener('keydown', e => {
     if (e.key !== 'ContextMenu' && !(e.key === 'F10' && e.shiftKey)) return;
@@ -965,7 +1205,7 @@ function installRoomManagement() {
   }
 
   async function readArchive(view, before) {
-    if (view !== archiveView || view.pending || page !== 'settings' || !isOwner()) return;
+    if (view !== archiveView || view.pending || managePanel !== 'settings' || !isOwner()) return;
     view.pending = true;
     reading.dialog.setAttribute('aria-busy', 'true');
     reading.status.hidden = true;
@@ -1011,7 +1251,7 @@ function installRoomManagement() {
 
   function openArchive(id, origin) {
     const room = find(id, true);
-    if (!room?.archived || !isOwner() || page !== 'settings' || !Number.isSafeInteger(room.room_version) ||
+    if (!room?.archived || !isOwner() || managePanel !== 'settings' || !Number.isSafeInteger(room.room_version) ||
         busy || context || archiveView) return;
     const feed = el('div', 'archived-feed');
     feed.id = 'archived-feed';
@@ -1032,14 +1272,14 @@ function installRoomManagement() {
   }
 
   async function loadArchived() {
-    const show = page === 'settings' && isOwner();
+    const show = managePanel === 'settings' && isOwner();
     archives.hidden = !show;
     if (!show) return;
     const version = ++archiveVersion, session = sessionVersion;
     try {
       const list = await api('admin_archived_rooms');
       if (!Array.isArray(list) || list.some(room => room.archived !== true)) throw new Error('archive');
-      if (session !== sessionVersion || version !== archiveVersion || page !== 'settings') return;
+      if (session !== sessionVersion || version !== archiveVersion || managePanel !== 'settings') return;
       if (JSON.stringify(list) === JSON.stringify(archived) && archiveList.childElementCount) return;
       archived = list;
       const viewing = archiveView;
@@ -1062,7 +1302,7 @@ function installRoomManagement() {
       }));
       if (!list.length) archiveList.append(el('p', 'subtle', '保管した部屋はありません。'));
     } catch (e) {
-      if (session !== sessionVersion || version !== archiveVersion || page !== 'settings') return;
+      if (session !== sessionVersion || version !== archiveVersion || managePanel !== 'settings') return;
       archived = [];
       if (e.code === 'FORBIDDEN') discardArchive(false);
       archiveList.replaceChildren(el('p', 'danger', explain(e)));
@@ -1143,6 +1383,7 @@ function installRoomManagement() {
   return {
     close, menuButton, available, loadArchived,
     reconcile() {
+      placeMenu();
       if (searchKey) {
         results = results.filter(room => find(room.id));
         renderSearch($('sidebar-results')?.getAttribute('aria-busy') === 'true' ? '検索中…' : '');
@@ -1178,11 +1419,16 @@ function editRoom(open) {
   $('create').hidden = !open;
   $('add-room').setAttribute('aria-expanded', String(open));
   if (open) {
-    $('sidebar').querySelector('.sidebar-body').scrollTop = 0;
-    $('room-name').focus();
-    if (phone.matches) createMotion.open();
-  } else if ($('create').contains(document.activeElement)) {
-    document.activeElement.blur();
+    clearNotice();
+    createDialog.showModal();
+    placeAlert();
+    $('create').scrollTop = 0;
+    $('room-name').focus({ preventScroll: true });
+    createMotion.open();
+  } else if (createDialog.open) {
+    createDialog.close();
+    clearNotice();
+    placeAlert();
   }
 }
 function dismissCreate() {
@@ -1257,7 +1503,7 @@ $('create').onsubmit = event => {
     ++syncVersion;
     if (!rooms.some(r => r.id === room.id)) rooms.unshift(room);
     drawRooms();
-    if (pageVersion === origin) await openRoom(room);
+    if (pageVersion === origin) await roomDrawer.select(room);
     else notice('部屋を作成しました。');
     await refresh();
   });
@@ -1265,7 +1511,7 @@ $('create').onsubmit = event => {
 
 // A mention is a visible identifier, not a notification or an instruction.
 // Never infer participants from arbitrary display names, addresses or URLs.
-const mentionPattern = /(^|[^a-zA-Z0-9_+./-])@([a-z0-9_-]{1,48})(?![a-zA-Z0-9_-])/g;
+const mentionPattern = /(^|[^a-zA-Z0-9_+./-])@([a-zA-Z0-9_-]{1,48})(?![a-zA-Z0-9_-])/g;
 let rosterGeneration = 0, roster, rosterRoom, rosterAt = 0, candidates = [], selected = 0, lookup = 0;
 
 // Membership comes from room_access, never from the account directory,
@@ -1291,7 +1537,7 @@ function renderRoomParticipants(people) {
   const rows = [...people].sort((a, b) => order[a.role] - order[b.role]).map(p => {
     const row = el('li');
     row.dataset.role = p.role;
-    row.title = p.display_name + ' @' + p.id;
+    row.title = p.display_name + ' @' + publicID(p);
     const role = el('span', 'participant-role', labels[p.role]);
     role.hidden = p.role === 'owner' && p.display_name === labels.owner;
     row.append(portrait(p.id), displayName(p), role);
@@ -1334,10 +1580,18 @@ async function participants(force = false, room_id = active?.id) {
 // A name change doesn't add a message. Update existing labels in place so it
 // never interrupts a draft, closes a menu or resets the reader's position.
 function syncDisplayNames(view, people) {
-  const old = view.names;
+  const old = view.names, previous = view.handles;
   const names = new Map(people.map(p => [p.id, p.display_name]));
-  if (old?.size === names.size && people.every(p => old.get(p.id) === p.display_name)) return;
+  const handles = new Map(people.map(p => [p.id, publicID(p)]));
+  if (old?.size === names.size && people.every(p => old.get(p.id) === p.display_name &&
+      previous?.get(p.id) === publicID(p))) return;
   view.names = names;
+  view.handles = handles;
+  for (const label of all('[data-handle-id]')) {
+    const value = handles.get(label.dataset.handleId);
+    if (value && label.textContent !== '@' + value) drawHandle(label, value);
+  }
+  $('context-author').textContent = '@' + (handles.get(view.room.created_by) || view.room.created_by);
   for (const label of all('[data-display-id]')) {
     const name = names.get(label.dataset.displayId);
     if (name && label.textContent !== name) label.textContent = name;
@@ -1348,7 +1602,8 @@ function syncDisplayNames(view, people) {
       const quote = $('msg-' + msg.seq)?.querySelector('.quote');
       if (quote) quote.textContent = referenceLabel(view, msg);
     }
-    if (msg.reactions?.some(r => r.users.some(u => old?.get(u.id) !== names.get(u.id)))) {
+    if (msg.reactions?.some(r => r.users.some(u => old?.get(u.id) !== names.get(u.id) ||
+        previous?.get(u.id) !== handles.get(u.id)))) {
       updateReactions(view, msg);
     }
   }
@@ -1531,12 +1786,116 @@ $('avatar-cancel').onclick = resetProfileForm;
 $('avatar-save').onclick = () => void saveAvatar(false);
 $('avatar-clear').onclick = () => void saveAvatar(true);
 
+let accountVersion = 0, accountDraft;
+const profileForm = $('profile-editor');
+const nameField = $('profile-name'), handleField = $('profile-handle');
+
+function displayAccount(person) {
+  me.display_name = person.display_name;
+  me.handle = publicID(person);
+  const role = isOwner() ? 'オーナー' : 'メンバー';
+  $('identity-role').textContent = role;
+  $('identity-role').hidden = me.display_name === role;
+  $('identity-name').textContent = me.display_name;
+  $('identity-id').textContent = '@' + me.handle;
+}
+function closeProfileEditor() {
+  accountDraft = undefined;
+  profileForm.hidden = true;
+  profileForm.inert = false;
+  profileForm.reset();
+  $('profile-error').textContent = '';
+  $('edit-profile').setAttribute('aria-expanded', 'false');
+  $('edit-profile').disabled = false;
+}
+function validateProfile() {
+  if (!accountDraft || accountDraft.stale) return;
+  const display_name = nameField.value.trim();
+  const raw = handleField.value.trim();
+  let error = '';
+  if ([...display_name].length > 80) error = '表示名は80文字以内です。';
+  else if (raw && !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(raw)) error = 'ユーザーIDの形式を確認してください。';
+  const handle = raw.toLowerCase();
+  if (/^m_[a-f0-9]{24}$/.test(handle) && handle !== me.id) error = 'このユーザーIDは使えません。';
+  $('profile-error').textContent = error;
+  $('profile-save').disabled = !!error || !display_name || !handle ||
+    (display_name === accountDraft.expected_display_name && handle === accountDraft.expected_handle);
+  if (!$('profile-save').disabled) return { display_name, handle };
+}
+$('edit-profile').onclick = () => {
+  if (!me || profileForm.inert) return;
+  if (accountDraft) return closeProfileEditor();
+  accountDraft = { viewer: viewer(), expected_display_name: me.display_name, expected_handle: me.handle };
+  nameField.value = me.display_name;
+  handleField.value = me.handle;
+  profileForm.hidden = false;
+  $('edit-profile').setAttribute('aria-expanded', 'true');
+  validateProfile();
+  nameField.focus();
+};
+$('profile-cancel').onclick = () => {
+  closeProfileEditor();
+  $('edit-profile').focus({ preventScroll: true });
+};
+profileForm.onkeydown = event => {
+  if (event.key === 'Escape' && !event.isComposing && !profileForm.inert) {
+    event.preventDefault();
+    $('profile-cancel').click();
+  }
+};
+handleField.oninput = event => {
+  if (!event.isComposing && handleField.value.startsWith('@')) handleField.value = handleField.value.slice(1);
+};
+profileForm.oninput = validateProfile;
+profileForm.onsubmit = async event => {
+  event.preventDefault();
+  if (!me || profileForm.inert) return;
+  const update = validateProfile();
+  if (!update) return;
+  const edit = accountDraft, session = sessionVersion;
+  profileForm.inert = true;
+  $('edit-profile').disabled = true;
+  try {
+    const saved = await api('my_profile', { ...edit, ...update });
+    if (session !== sessionVersion) return;
+    if (saved?.id !== me.id || saved.display_name !== update.display_name || saved.handle !== update.handle)
+      throw new Error('profile');
+    ++accountVersion;
+    displayAccount(saved);
+    ++rosterGeneration;
+    roster = null;
+    if (accountDraft === edit) {
+      closeProfileEditor();
+      $('edit-profile').focus({ preventScroll: true });
+      notice('プロフィールを更新しました。');
+    }
+    invalidate(0);
+  } catch (error) {
+    if (session !== sessionVersion || accountDraft !== edit) return;
+    profileForm.inert = false;
+    $('edit-profile').disabled = false;
+    if (error.code === 'HANDLE_TAKEN') {
+      $('profile-error').textContent = 'このユーザーIDは使えません。別のIDを入力してください。';
+      handleField.focus();
+    } else if (error.code === 'CONFLICT' || error.code === 'ACCESS_CHANGED') {
+      edit.stale = true;
+      $('profile-save').disabled = true;
+      $('profile-error').textContent = '設定が変わりました。キャンセルして編集し直してください。';
+      invalidate(0);
+    } else {
+      $('profile-error').textContent = error.code === 'INVALID_INPUT' ?
+        '表示名とユーザーIDを確認してください。' : explain(error);
+      invalidate(0);
+    }
+  }
+};
+
 function mentionIDs(source) {
   const ids = new Set();
   // Parse exactly the same text runs as the reader. Code, escapes and links
   // stay literal even when a bot's ID appears inside a sample.
   if (source.includes('@')) window.RondclaveMarkdown?.render(source, (node, value) => {
-    for (const match of value.matchAll(mentionPattern)) ids.add(match[2]);
+    for (const match of value.matchAll(mentionPattern)) ids.add(match[2].toLowerCase());
     node.append(value);
   });
   return ids;
@@ -1551,6 +1910,7 @@ function decorateMarkdown(root) {
     const copy = button('コピー', 'copy-code mini', async () => {
       try {
         await navigator.clipboard.writeText(code.textContent);
+        pulseInk(copy);
         notice('コードをコピーしました。');
       } catch {
         if (!box.isConnected) return;
@@ -1573,21 +1933,27 @@ function decorateMarkdown(root) {
     table.setAttribute('aria-label', '表');
   }
 }
+function mentionedAs(msg, id) {
+  // Agent IDs can also be names such as 'constructor'.
+  return msg.mention_handles && Object.hasOwn(msg.mention_handles, id) ? msg.mention_handles[id] : id;
+}
 function textWithMentions(msg) {
   const text = el('div', 'text markdown');
-  const ids = new Set(msg.mentions || []);
+  // The spelling in old posts must never be rebound to another person.
+  const ids = new Map((msg.mentions || []).map(id => [mentionedAs(msg, id), id]));
   const found = new Set();
-  function tag(id) {
-    const b = el('bdi', 'mention', '@' + id);
+  function tag(id, spelling) {
+    const b = el('bdi', 'mention', '@' + spelling);
     b.dataset.id = id;
     return b;
   }
   function inline(parent, value) {
     let start = 0;
     for (const match of value.matchAll(mentionPattern)) {
-      if (!ids.has(match[2])) continue;
-      parent.append(value.slice(start, match.index + match[1].length), tag(match[2]));
-      found.add(match[2]);
+      const id = ids.get(match[2].toLowerCase());
+      if (!id) continue;
+      parent.append(value.slice(start, match.index + match[1].length), tag(id, match[2]));
+      found.add(id);
       start = match.index + match[0].length;
     }
     parent.append(value.slice(start));
@@ -1598,7 +1964,7 @@ function textWithMentions(msg) {
     decorateMarkdown(text);
   }
   const labels = el('div', 'mentions');
-  for (const id of ids) if (!found.has(id)) labels.append(tag(id));
+  for (const [spelling, id] of ids) if (!found.has(id)) labels.append(tag(id, spelling));
   const block = document.createDocumentFragment();
   if (labels.childElementCount) block.append(labels);
   if (msg.body) block.append(text);
@@ -1628,13 +1994,13 @@ function mentionPrefix() {
   }
   return match[1];
 }
-function chooseMention(id) {
+function chooseMention(person) {
   const prefix = mentionPrefix(), field = $('body');
   closeMentions();
   if (prefix == null || !active || field.readOnly) return;
   const end = field.selectionStart;
-  const rest = /^[a-z0-9_-]*/.exec(field.value.slice(end))[0];
-  field.setRangeText('@' + id + ' ', end - prefix.length - 1, end + rest.length, 'end');
+  const rest = /^[a-zA-Z0-9_-]*/.exec(field.value.slice(end))[0];
+  field.setRangeText('@' + publicID(person) + ' ', end - prefix.length - 1, end + rest.length, 'end');
   field.focus({ preventScroll: true });
   updateComposer();
 }
@@ -1657,11 +2023,11 @@ async function suggest() {
   }
   if (lookup !== version || prefix !== mentionPrefix()) return;
   const query = prefix.toLowerCase();
-  candidates = people.filter(p => p.id.startsWith(query) || p.display_name.toLowerCase().startsWith(query)).slice(0, 16);
+  candidates = people.filter(p => publicID(p).startsWith(query) || p.display_name.toLowerCase().startsWith(query)).slice(0, 16);
   if (!candidates.length) return;
   const menu = $('mention-options');
   menu.replaceChildren(...candidates.map((person, i) => {
-    const row = button('', 'mention-option', () => chooseMention(person.id));
+    const row = button('', 'mention-option', () => chooseMention(person));
     row.tabIndex = -1;
     row.id = 'option-' + i;
     row.dataset.id = person.id;
@@ -1691,7 +2057,9 @@ document.addEventListener('pointerdown', e => {
   if (!e.target.closest('.action-menu, .more, #emoji-dialog')) closeActions();
 });
 
-const BYTE_LIMIT = 1024 * 1024;
+const MiB = 1024 * 1024, BYTE_LIMIT = 20 * MiB, PART_BYTES = 768 * 1024;
+const limitHint = '添付は原本のまま最大4個、合計20 MiBまでです。';
+let downloading = false;
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const objectURLs = new Set();
 function objectURL(blob) {
@@ -1713,7 +2081,8 @@ function discardFiles(draft) {
 }
 function fileLabel(file) {
   const label = el('span', 'file-name');
-  label.append(el('bdi', '', file.name), el('small', '', file.size < 1024
+  label.append(el('bdi', '', file.name), el('small', '', file.size >= MiB
+    ? (file.size / MiB).toLocaleString('ja-JP', { maximumFractionDigits: 2 }) + ' MiB' : file.size < 1024
     ? file.size + ' B' : Math.ceil(file.size / 1024).toLocaleString('ja-JP') + ' KiB'));
   return label;
 }
@@ -1752,9 +2121,14 @@ function addFiles(files) {
   const draft = active.draft;
   if (draft.attempt || draft.sending) return;
   const allFiles = [...draft.files.map(f => f.file), ...files];
+  let otherDrafts = 0;
+  for (const other of drafts.values()) if (other !== draft) {
+    for (const { file } of other.files) otherDrafts += file.size;
+  }
   const bytes = allFiles.reduce((sum, file) => sum + file.size, 0);
   let error = '';
-  if (allFiles.length > 4 || bytes > BYTE_LIMIT) error = '添付は最大4個、合計1 MiBまでです。';
+  if (allFiles.length > 4 || bytes > BYTE_LIMIT) error = limitHint;
+  else if (otherDrafts + bytes > 2 * BYTE_LIMIT) error = 'ほかの部屋の下書きにある添付を送信または取り消してください。';
   else if (files.some(f => !f.size)) error = '空のファイルは添付できません。';
   else if (files.some(f => !f.name.trim() || f.name === '.' || f.name === '..' || [...f.name].length > 180 ||
       /[\\/\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(f.name))) {
@@ -1763,7 +2137,7 @@ function addFiles(files) {
   if (!error) {
     for (const file of files) stageFile(draft, file);
   }
-  draft.fileError = error && !error.includes('1 MiB') ? error + '（最大4個、合計1 MiBまで）' : error;
+  draft.fileError = error;
   drawFiles(draft);
   updateComposer();
 }
@@ -1788,7 +2162,7 @@ $('body').onpaste = e => {
 };
 
 // Generate a separate thumbnail once per draft attachment. It must never replace
-// the original, and an unconfirmed send retries the entire original payload.
+// the original. Only an acknowledged send may release its draft.
 function stageFile(draft, file) {
   const entry = { file };
   draft.files.push(entry);
@@ -1804,28 +2178,107 @@ function stageFile(draft, file) {
   }).catch(() => {}); // Unsupported images can still be sent as files.
 }
 
-async function encodeFile(entry) {
-  const { file } = entry;
+async function encodeBytes(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (bytes.length !== file.size) throw new Error('read');
   let binary = '';
   for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(binary);
+}
+async function encodeFile(entry) {
+  const { file } = entry;
   await entry.ready;
-  return { name: file.name, mime: file.type.split(';')[0], data_base64: btoa(binary), thumbnail: entry.preview };
+  return { name: file.name, mime: file.type.split(';')[0], data_base64: await encodeBytes(file), thumbnail: entry.preview };
 }
 
-async function fileBytes(file, thumbnail = false) {
+function cancelUploads(attempt) {
+  if (!attempt?.viewer || !me) return;
+  // Deleting an abandoned draft must not delete an acknowledged message,
+  // even if this tab never received the final response.
+  void api('chat_cancel_upload', { client_msg_id: attempt.client_msg_id }).catch(() => {});
+}
+
+// The send key also names this draft's temporary slots. Only the final
+// chat_send makes them visible. Never convert a whole large file to JSON.
+async function prepareUploads(draft, attempt, session) {
+  const files = [];
+  const check = () => {
+    if (session !== sessionVersion || drafts.get(attempt.room_id) !== draft) throw new Error('expired');
+  };
+  for (const [slot, entry] of draft.files.entries()) {
+    const { file } = entry;
+    const mime = file.type.split(';')[0];
+    let ack;
+    for (let offset = 0; offset < file.size; offset += PART_BYTES) {
+      const end = Math.min(offset + PART_BYTES, file.size);
+      const body = {
+        room_id: attempt.room_id, client_msg_id: attempt.client_msg_id, viewer: attempt.viewer,
+        slot, size: file.size, part: offset / PART_BYTES, upload_id: ack?.upload_id,
+        data_base64: await encodeBytes(file.slice(offset, end))
+      };
+      check();
+      try {
+        ack = await api('chat_upload', body);
+      } catch (error) {
+        // A dropped acknowledgement isn't a reason to hash a chunk twice.
+        check();
+        if (rejected(error)) throw error;
+        ack = await api('chat_upload', body);
+      }
+      check();
+      if (ack?.received !== end || !/^[a-f0-9]{64}$/.test(ack.upload_id)) throw new Error('upload');
+      if (active?.draft === draft) {
+        const progress = $('draft-files').children[slot]?.querySelector('small');
+        if (progress) progress.textContent = Math.floor(100 * end / file.size) + '%';
+      }
+    }
+    await entry.ready;
+    check();
+    if (!/^[a-f0-9]{64}$/.test(ack.sha256)) throw new Error('digest');
+    files.push({ name: file.name, mime, upload_id: ack.upload_id, sha256: ack.sha256,
+      thumbnail: ack.raster === (mime === 'image/jpg' ? 'image/jpeg' : mime) ? entry.preview : undefined });
+  }
+  return files;
+}
+
+async function fileBytes(file, seq, thumbnail = false) {
   const expected = thumbnail ? file.thumbnail : file;
   const max = thumbnail ? 32768 : BYTE_LIMIT;
   if (!Number.isInteger(expected.size) || expected.size <= 0 || expected.size > max) throw new Error('size');
-  const data = await api('chat_attachment', { id: file.id, variant: thumbnail ? 'thumbnail' : undefined });
-  if (file.id !== data.id || data.size !== expected.size || expected.sha256 !== data.sha256 ||
-      typeof data.data_base64 !== 'string' || data.data_base64.length !== 4 * Math.ceil(data.size / 3) ||
-      data.mime !== expected.mime || (thumbnail ? !data.previewable : !!data.previewable !== !!file.previewable)) return;
-  const bytes = Uint8Array.from(atob(data.data_base64), c => c.charCodeAt(0));
-  if (bytes.byteLength !== expected.size) return;
+  const key = JSON.stringify([file.id, thumbnail, expected.sha256, expected.mime, expected.size, file.previewable]);
+  const saved = fileCache.get(key), epoch = cacheEpoch;
+  const chunked = !thumbnail && file.part_bytes !== undefined;
+  if (chunked ? file.part_bytes !== PART_BYTES : expected.size > MiB) return;
+  const step = chunked ? PART_BYTES : expected.size;
+  const scope = viewer();
+  let bytes;
+  for (let offset = 0; offset < expected.size; offset += step) {
+    const part = chunked ? offset / step : undefined;
+    const data = await api('chat_attachment', {
+      id: file.id, variant: thumbnail ? 'thumbnail' : undefined, part,
+      cache: { ...scope, revision: saved ? expected.sha256 : undefined }
+    });
+    if (epoch !== cacheEpoch) return;
+    if (data.not_modified === true) {
+      if (!saved || file.id !== data.id || expected.sha256 !== data.revision) return;
+      fileCache.delete(key);
+      fileCache.set(key, saved);
+      return saved.bytes;
+    }
+    const length = Math.min(step, expected.size - offset);
+    if (file.id !== data.id || data.size !== expected.size || expected.sha256 !== data.sha256 ||
+        data.part !== part || (chunked && data.part_bytes !== step) ||
+        typeof data.data_base64 !== 'string' || data.data_base64.length !== 4 * Math.ceil(length / 3) ||
+        data.mime !== expected.mime || (thumbnail ? !data.previewable : !!data.previewable !== !!file.previewable)) return;
+    const binary = atob(data.data_base64);
+    if (binary.length !== length) return;
+    bytes ??= new Uint8Array(expected.size);
+    for (let i = 0; i < length; ++i) bytes[offset + i] = binary.charCodeAt(i);
+  }
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  if (Array.from(digest, b => b.toString(16).padStart(2, '0')).join('') === expected.sha256) return bytes;
+  if (epoch !== cacheEpoch || Array.from(digest, b => b.toString(16).padStart(2, '0')).join('') !== expected.sha256) return;
+  if (bytes.byteLength <= 8 * MiB) rememberPrivate(fileCache, key, { bytes, seq }, bytes.byteLength, 8 * MiB);
+  return bytes;
 }
 
 // Only material visible in the current room may request a thumbnail. Keep the
@@ -1870,7 +2323,7 @@ async function loadThumbnail(view, record) {
   ++view.loadingThumbs;
   record.loading = true;
   try {
-    const bytes = await fileBytes(record.file, true);
+    const bytes = await fileBytes(record.file, record.seq, true);
     if (!bytes || view !== active || view.thumbnails.get(record.file.id) !== record) return;
     record.url = objectURL(new Blob([bytes], { type: record.file.thumbnail.mime }));
     paintThumbnail(record);
@@ -1918,7 +2371,7 @@ function attachments(view, files, seq) {
         open.style.width = Math.max(52, Math.min(256, Math.round(188 * ratio))) + 'px';
         open.dataset.fileId = file.id;
         open.textContent = '画像を開く';
-        const record = view.thumbnails.get(file.id) || { file };
+        const record = view.thumbnails.get(file.id) || { file, seq };
         record.button = open;
         record.visible = false;
         view.thumbnails.set(file.id, record);
@@ -1933,8 +2386,15 @@ function attachments(view, files, seq) {
 
     async function fetchFile(preview) {
       if (view !== active) return;
+      if (downloading) return notice('別の添付ファイルを取得中です。');
       const request = preview && ++view.previewVersion;
-      const bytes = await fileBytes(file);
+      downloading = open.disabled = save.disabled = true;
+      let bytes;
+      try {
+        bytes = await fileBytes(file, seq);
+      } finally {
+        downloading = open.disabled = save.disabled = false;
+      }
       if (active !== view || !entry.isConnected || (preview && request !== view.previewVersion)) return;
       if (!bytes) return notice('添付ファイルの整合性を確認できませんでした。');
       const name = file.name.replace(/[\u202a-\u202e\u2066-\u2069/\\]/gu, '_');
@@ -2011,7 +2471,8 @@ function mine(reaction) {
 }
 function whoReacted(reaction) {
   // Preserve stored snapshots, resolving current names for visible participants only.
-  return reaction.users.map(user => (active?.names?.get(user.id) || user.display_name) + ' (@' + user.id + ')').join('、');
+  return reaction.users.map(user => (active?.names?.get(user.id) || user.display_name) + ' (@' +
+    (active?.handles?.get(user.id) || publicID(user)) + ')').join('、');
 }
 function actionMenu(view, msg, trigger) {
   const wasOpen = trigger.getAttribute('aria-expanded') === 'true';
@@ -2025,21 +2486,22 @@ function actionMenu(view, msg, trigger) {
   const recent = window.RondclaveEmoji?.recent(me.id) || [];
   const shortcuts = new Set([...recent, '👍', '❤️', '😂', '🎉', '👀', '🙏', '🔥']);
   for (const emoji of [...shortcuts].slice(0, 7)) {
-    const choice = button(emoji, 'plain emoji', () => react(view, msg, emoji));
+    const choice = button(emoji, 'plain emoji', () => react(view, msg, emoji, undefined, choice));
     choice.dataset.emoji = emoji;
     choice.setAttribute('aria-label', emoji + ' でリアクション');
     picker.append(choice);
   }
-  const more = button('…', 'plain emoji-more', () => {
+  const more = button('', 'plain emoji-more', () => {
     if (!window.RondclaveEmoji) return notice('絵文字を読み込めませんでした。画面を再読み込みしてください。');
     if (active !== view || view.emojiDialog || view.reacting.has(msg.seq)) return;
     const dialog = window.RondclaveEmoji.open({
       trigger: more, pressed: myEmoji(msg), sheetMotion,
-      choose: glyph => react(view, view.entries.get(msg.seq), glyph),
+      choose: (glyph, closing, source) => react(view, view.entries.get(msg.seq), glyph, closing, source),
       dismiss: () => { view.emojiDialog = null; }
     });
     view.emojiDialog = { seq: msg.seq, ...dialog };
   });
+  more.replaceChildren(icon('more-icon'));
   more.setAttribute('aria-label', 'ほかの絵文字を選ぶ');
   more.setAttribute('aria-haspopup', 'dialog');
   picker.append(more);
@@ -2052,23 +2514,117 @@ function actionMenu(view, msg, trigger) {
   trigger.closest('article').append(menu);
   updateReactions(view, msg);
   menu.scrollIntoView({ block: 'nearest' });
+  // Reveal in place so fast taps on a shortcut are not aimed at a
+  // moving hit box while the menu paints.
+  inkMotion(menu, [{ opacity: .32 }, { opacity: 1 }], 160);
 }
-function updateReactions(view, msg, root = $('msg-' + msg.seq)) {
+
+const reactionPops = new WeakMap();
+function pressReaction(source) {
+  if (!source) return;
+  // A press is instant, but it is not a count or a confirmed reaction.
+  source.setAttribute('data-pick-pending', '');
+  const contact = inkMotion(source.querySelector('.reaction-glyph') || source, [
+    { scale: '.86', translate: '0 1px' }, { scale: '1', translate: '0 0' }
+  ], 125);
+  return () => { contact?.cancel(); source.removeAttribute('data-pick-pending'); };
+}
+function popReaction(glyph) {
+  reactionPops.get(glyph)?.cancel();
+  // The emoji jumps; its count, tap target and neighbours do not.
+  const motion = inkMotion(glyph, [
+    { opacity: .55, scale: '.38', translate: '0 5px', rotate: '-16deg' },
+    { opacity: 1, scale: '1.55', translate: '0 -5px', rotate: '9deg', offset: .41, easing: 'ease-in-out' },
+    { opacity: 1, scale: '.87', translate: '0 1px', rotate: '-4deg', offset: .73, easing: 'ease-out' },
+    { opacity: 1, scale: '1', translate: '0 0', rotate: '0deg' }
+  ], 325);
+  if (motion) reactionPops.set(glyph, motion);
+}
+
+function unstampReaction(chip) {
+  if (!chip.isConnected || reducedInkMotion.matches || document.hidden || !chip.animate) return chip.remove();
+  // The outgoing mark is decorative. Do not retain stale focus, a handle
+  // list, or a button someone can hit while its confirmed removal settles.
+  const ghost = el('span', 'reaction-exit', chip.textContent);
+  if (chip.getAttribute('aria-pressed') === 'true') ghost.setAttribute('data-stamped', '');
+  ghost.setAttribute('aria-hidden', 'true');
+  const box = chip.getBoundingClientRect(), group = chip.parentElement;
+  ghost.style.width = box.width + 'px';
+  ghost.style.height = box.height + 'px';
+  ghost.style.borderRadius = getComputedStyle(chip).borderRadius;
+  ghost.style.opacity = '0';
+  chip.replaceWith(ghost);
+  const motion = inkMotion(ghost, [
+    { opacity: 1, scale: '1' },
+    { opacity: .65, scale: '.9', offset: .35 },
+    { opacity: 0, scale: '.64', translate: '0 3px' }
+  ], 156);
+  const dispose = () => { ghost.remove(); group.hidden = !group.childElementCount; };
+  if (!motion) return dispose();
+  motion.onfinish = motion.oncancel = dispose;
+}
+
+function updateReactions(view, msg, root = $('msg-' + msg.seq), changed) {
   if (active !== view || !root) return;
   const group = root.querySelector('.reactions');
   if (!group) return;
   if (view.emojiDialog?.seq === msg.seq) view.emojiDialog.update(myEmoji(msg));
   const reactions = msg.reactions || [];
-  group.hidden = !reactions.length;
-  group.replaceChildren(...reactions.map(reaction => {
-    const b = button(reaction.emoji + ' ' + reaction.count, 'reaction', () => react(view, msg, reaction.emoji));
-    b.dataset.emoji = reaction.emoji;
-    b.disabled = !canWrite(view.room);
-    b.setAttribute('aria-pressed', String(mine(reaction)));
-    b.title = whoReacted(reaction);
-    b.setAttribute('aria-label', reaction.emoji + ' ' + reaction.count + '人：' + b.title);
-    return b;
-  }));
+  if (reactions.length) group.hidden = false;
+  const live = new Map([...group.querySelectorAll('.reaction')].map(chip => [chip.dataset.emoji, chip]));
+  const nextKeys = new Set(reactions.map(r => r.emoji));
+  const previousFocus = document.activeElement;
+  const hadFocus = group.contains(previousFocus);
+  for (const [emoji, chip] of live) {
+    if (nextKeys.has(emoji)) continue;
+    live.delete(emoji);
+    if (changed === emoji) unstampReaction(chip);
+    else chip.remove();
+  }
+  let after;
+  for (const reaction of reactions) {
+    const { emoji, count } = reaction;
+    let chip = live.get(emoji);
+    if (!chip) {
+      chip = el('button', 'reaction');
+      chip.type = 'button';
+      chip.dataset.emoji = emoji;
+      const glyph = el('span', 'reaction-glyph', emoji), value = el('span', 'reaction-count');
+      glyph.setAttribute('aria-hidden', 'true');
+      value.setAttribute('aria-hidden', 'true');
+      chip.append(glyph, ' ', value);
+      // react() already guards in-flight work; a temporary disabled button
+      // would drop keyboard focus before a confirmed removal can restore it.
+      chip.onclick = () => run(() => react(view, view.entries.get(msg.seq), emoji, undefined, chip));
+    }
+    const value = chip.querySelector('.reaction-count');
+    if (value.textContent !== String(count)) value.textContent = count;
+    chip.disabled = !canWrite(view.room);
+    const pressed = String(mine(reaction));
+    if (chip.getAttribute('aria-pressed') !== pressed) chip.setAttribute('aria-pressed', pressed);
+    const people = whoReacted(reaction);
+    const label = emoji + ' ' + count + '人：' + people;
+    if (chip.title !== people) chip.title = people;
+    if (chip.getAttribute('aria-label') !== label) chip.setAttribute('aria-label', label);
+    let next = after ? after.nextElementSibling : group.firstElementChild;
+    while (next?.matches('.reaction-exit')) next = next.nextElementSibling;
+    if (next !== chip) group.insertBefore(chip, next);
+    after = chip;
+    if (changed === emoji) {
+      const glyph = chip.querySelector('.reaction-glyph');
+      if (pressed === 'true') popReaction(glyph);
+      else {
+        reactionPops.get(glyph)?.cancel();
+        pulseInk(chip);
+      }
+    }
+  }
+  group.hidden = !group.childElementCount;
+  if (hadFocus && document.activeElement === document.body) {
+    const fallback = group.contains(previousFocus) && !previousFocus.disabled ? previousFocus :
+      group.querySelector('.reaction:enabled') || root.querySelector('.more');
+    fallback?.focus({ preventScroll: true });
+  }
   const menu = root.querySelector('.action-menu');
   if (!menu) return;
   for (const b of menu.querySelectorAll('.emoji')) {
@@ -2126,7 +2682,7 @@ async function pollReactions(view) {
     applyDeletions(new Set(updates.filter(r => r.deleted).map(r => r.seq)));
   }
 }
-async function react(view, msg, emoji) {
+async function react(view, msg, emoji, afterPicker, source) {
   if (!msg || msg.kind === 'deleted') return;
   const seq = msg.seq;
   if (active !== view || view.reacting.has(seq) || !canWrite(view.room)) return;
@@ -2134,6 +2690,7 @@ async function react(view, msg, emoji) {
   const finishPick = target ? window.RondclaveEmoji?.track(me.id, emoji) : null;
   view.reacting.add(seq);
   ++view.reactionVersion;
+  const releasePress = pressReaction(source);
   let result, confirmed = false;
   try {
     try {
@@ -2142,6 +2699,9 @@ async function react(view, msg, emoji) {
       if (active !== view || rejected(error)) throw error;
       [result] = await readReactions([seq]);
     }
+    // The request runs in parallel with a normal picker dismissal. Paint
+    // the confirmed mark as the dialog hands focus back to the message.
+    if (afterPicker) await afterPicker;
     const current = view.entries.get(seq);
     if (view !== active || !current || current.kind === 'deleted') return;
     if (result?.seq !== seq || !Array.isArray(result.reactions)) throw new Error('reaction');
@@ -2150,10 +2710,14 @@ async function react(view, msg, emoji) {
     confirmed = mine(result.reactions.find(r => r.emoji === emoji)) === target;
     const article = $('msg-' + seq);
     if (article?.querySelector('.action-menu')) closeActions(true);
-    updateReactions(view, current);
+    updateReactions(view, current, article, confirmed ? emoji : undefined);
     if (!confirmed) notice('リアクションの変更を確認できませんでした。');
+  } catch (error) {
+    if (afterPicker) await afterPicker;
+    throw error;
   } finally {
     view.reacting.delete(seq);
+    releasePress?.();
     finishPick?.(confirmed);
   }
 }
@@ -2393,7 +2957,12 @@ function installRoomDrawer() {
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   let drag, motion, dim, stackMotion, progress = 0, swiped = false;
   const stacked = () => !reduce.matches && !document.documentElement.hasAttribute('data-typing');
-  const depth = value => ({ translate: (value * 17) + 'px 0', scale: String(1 - .026 * value) });
+  // A shared seam between two adjacent facets. The near edge tracks the
+  // finger exactly; the opposite edge rolls into the screen.
+  const face = value => ({
+    transform: 'translateX(' + value * 100 + '%) perspective(1050px) rotateY(' +
+      (stacked() ? value * 54 : 0) + 'deg)'
+  });
 
   function mount() {
     if (dialog.open) return;
@@ -2406,9 +2975,9 @@ function installRoomDrawer() {
   }
   function reveal(value) {
     progress = Math.min(1, Math.max(0, value));
-    panel.style.translate = (progress - 1) * 100 + '%';
+    Object.assign(panel.style, face(progress - 1));
     shade.style.opacity = progress;
-    Object.assign(behind.style, depth(stacked() ? progress : 0));
+    Object.assign(behind.style, face(progress));
   }
   function stop() {
     if (!motion) return;
@@ -2426,10 +2995,9 @@ function installRoomDrawer() {
     dialog.close();
     $('split').prepend(panel, $('notices'));
     opener.setAttribute('aria-expanded', 'false');
-    panel.style.removeProperty('translate');
+    panel.style.removeProperty('transform');
     shade.style.removeProperty('opacity');
-    behind.style.removeProperty('translate');
-    behind.style.removeProperty('scale');
+    behind.style.removeProperty('transform');
     progress = 0;
     return true;
   }
@@ -2449,10 +3017,10 @@ function installRoomDrawer() {
     }
     if (reduce.matches || !panel.animate || progress === from) return done();
     // Retreat a short, abandoned drag quickly, without trapping the next tap.
-    const options = { duration: 260 * Math.abs(progress - from), easing: 'cubic-bezier(.2,.82,.28,1)' };
-    motion = panel.animate({ translate: [(from - 1) * 100 + '%', panel.style.translate] }, options);
+    const options = { duration: 318 * Math.abs(progress - from), easing: 'cubic-bezier(.21,.74,.22,1)' };
+    motion = panel.animate([face(from - 1), face(progress - 1)], options);
     dim = shade.animate({ opacity: [from, progress] }, options);
-    if (stacked()) stackMotion = behind.animate([depth(from), depth(progress)], options);
+    stackMotion = behind.animate([face(from), face(progress)], options);
     motion.onfinish = done;
   }
   function cancel() {
@@ -2464,7 +3032,7 @@ function installRoomDrawer() {
       !document.querySelector('dialog[open]:not(#room-drawer)');
   }
   function eligible() {
-    return canOpen() && (active || dialog.open) && !swipe?.open && !composing && !candidates.length &&
+    return canOpen() && (active || page === 'welcome' || dialog.open) && !swipe?.open && !composing && !candidates.length &&
       !document.querySelector('.action-menu') &&
       !document.documentElement.hasAttribute('data-zoomed') && getSelection()?.isCollapsed;
   }
@@ -2475,7 +3043,7 @@ function installRoomDrawer() {
     const point = document.elementFromPoint(e.clientX, e.clientY);
     if (dialog.open) {
       if (!dialog.contains(point) || point.closest('a,pre,.md-table-wrap,input,textarea,select,[contenteditable]')) return;
-    } else if (!point?.closest('#feed, #room > .pane-header') || replyBubble(point) ||
+    } else if (!point?.closest('#welcome, #feed, #room > .pane-header') || replyBubble(point) ||
                point.closest('button:not(#open-drawer),a,pre,.md-table-wrap,.attachments,input,textarea,select,[contenteditable]')) return;
     drag = { closing: dialog.open, id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp };
   }, true);
@@ -2504,7 +3072,7 @@ function installRoomDrawer() {
   });
   // Consume a horizontal fling only after axis lock. Otherwise Chromium
   // can eat the user's next tap, including a tap on the revealed room list.
-  for (const surface of [$('feed'), $('room').querySelector('.pane-header'), dialog]) surface.addEventListener('touchmove', e => {
+  for (const surface of [$('welcome'), $('feed'), $('room').querySelector('.pane-header'), dialog]) surface.addEventListener('touchmove', e => {
     if (swiped && e.cancelable && e.touches.length === 1) e.preventDefault();
   }, { passive: false });
   // A swipe across a room button must not also activate it.
@@ -2526,28 +3094,42 @@ function installRoomDrawer() {
   dialog.oncancel = e => { e.preventDefault(); settle(false); };
   return {
     reset,
+    initial() { mount(); reveal(1); },
     close() { settle(false); },
     select(room, seq) {
       if (dialog.open && room.id === active?.id && !seq) return settle(false);
-      const focus = dialog.open;
-      const load = openRoom(room, seq);
-      if (focus) $('title').focus({ preventScroll: true });
+      const load = openRoom(room, seq, { keepDrawer: true });
+      if (dialog.open) settle(false);
       return load;
     }
   };
 }
 
+// On browsers that expose a cancellable start, reserve the outer edge
+// before history navigation begins. OS-owned gestures may never reach us.
+// Keep native controls, selection, media zoom and horizontal scrollers usable.
+document.addEventListener('touchstart', e => {
+  if (e.touches.length !== 1 || !e.cancelable || e.defaultPrevented ||
+      root.hasAttribute('data-zoomed') || !getSelection()?.isCollapsed) return;
+  const x = e.touches[0].clientX;
+  if (x > 18 && x < innerWidth - 18) return;
+  if (e.target.closest('button,input,textarea,label,select,a,summary,[contenteditable],#media-stage,pre,.md-table-wrap')) return;
+  e.preventDefault();
+}, { capture: true, passive: false });
+
 // Limit WebKit's page pinch on app surfaces at normal scale. The media viewer
 // owns its own pinch, and the browser's zoom controls are untouched.
 if ('GestureEvent' in window && navigator.maxTouchPoints) {
   document.addEventListener('gesturestart', e => {
-    if (e.cancelable && e.target.closest('#app, dialog') && !e.target.closest('#media-stage') &&
+    if (e.cancelable && e.target.closest('#app, #gate, dialog') && !e.target.closest('#media-stage') &&
         !document.documentElement.hasAttribute('data-zoomed')) e.preventDefault();
   }, { passive: false });
 }
 
 function renderDeleted(article) {
   const meta = article.querySelector('.meta');
+  const date = article.querySelector('.delivery time');
+  if (date) meta.append(date);
   for (const action of article.querySelectorAll('.post-actions, .action-menu')) action.remove();
   delete article.dataset.groupAuthor;
   article.classList.remove('deletable');
@@ -2556,6 +3138,9 @@ function renderDeleted(article) {
 }
 function applyDeletions(seqs) {
   if (!seqs.size) return;
+  if ([...seqs].some(seq => active?.entries.get(seq)?.kind === 'text') ||
+      [...pageCache.values()].some(page => page.seqs.some(seq => seqs.has(seq))) ||
+      [...fileCache.values()].some(file => seqs.has(file.seq))) dropCache();
   const view = active;
   const results = $('results');
   const previous = results.childElementCount;
@@ -2591,6 +3176,7 @@ function applyDeletions(seqs) {
     }
     Object.assign(msg, { kind: 'deleted', body: '', reply_to: null, quote_of: null,
       reference: null, mentions: [], reactions: [], attachments: [] });
+    view.receipts.delete(seq);
     renderDeleted(row);
     changed = true;
     if (focused) {
@@ -2629,7 +3215,7 @@ function writePost(msg, view) {
   const date = el('time', '', clock.format(new Date(msg.created_at)));
   date.dateTime = msg.created_at;
   date.title = new Date(msg.created_at).toLocaleString('ja-JP') + ' · #' + msg.seq;
-  meta.append(nameLabel(msg.author), handle(msg.author.id), date);
+  meta.append(nameLabel(msg.author), handle(msg.author), date);
   entry.append(meta);
   line.append(avatar, entry);
   article.append(line);
@@ -2639,6 +3225,9 @@ function writePost(msg, view) {
   }
   const removable = deletable(view, msg);
   article.classList.toggle('deletable', removable);
+  // The action hitbox belongs to the bubble, not to the (often wider)
+  // author or reaction row. Keep its distance identical in a visual run.
+  const contents = el('div', 'bubble-line');
   if (canWrite(view.room)) {
     const more = button('', 'more', () => actionMenu(view, msg, more));
     const actionsLabel = removable ? '返信・引用・リアクション・削除' : '返信・引用・リアクション';
@@ -2649,7 +3238,12 @@ function writePost(msg, view) {
     more.append(icon('more-icon'));
     const actions = el('div', 'post-actions');
     actions.append(more);
-    line.append(actions);
+    contents.append(actions);
+  }
+  if (own && msg.kind === 'text') {
+    const stamp = el('div', 'delivery');
+    stamp.append(el('span', 'read-count', view.receipts.get(msg.seq)), date);
+    contents.append(stamp);
   }
   const bubble = el('div', 'bubble');
   const reference = msg.reply_to || msg.quote_of;
@@ -2662,7 +3256,8 @@ function writePost(msg, view) {
   }
   bubble.append(textWithMentions(msg));
   if (msg.attachments?.length) bubble.append(attachments(view, msg.attachments, msg.seq));
-  entry.append(bubble, el('div', 'reactions'));
+  contents.prepend(bubble);
+  entry.append(contents, el('div', 'reactions'));
   updateReactions(view, msg, article);
   return article;
 }
@@ -2711,10 +3306,75 @@ function syncLatest(view = active) {
   button.hidden = !show;
 }
 
+// Receipts are not unread cursors. Wait for the viewport to settle; never
+// acknowledge intervening history on a jump, search, or "mark all" action.
+function scheduleReads() {
+  const view = active;
+  if (!view) return;
+  clearTimeout(view.readTimer);
+  view.readTimer = setTimeout(() => syncReads(view), 250);
+}
+document.addEventListener('visibilitychange', scheduleReads);
+document.addEventListener('close', scheduleReads, true);
+
+function exposedPosts(view) {
+  const feed = $('feed').getBoundingClientRect();
+  const top = Math.max(feed.top, document.querySelector('#room > .pane-header').getBoundingClientRect().bottom);
+  const bottom = Math.min(feed.bottom, window.innerHeight);
+  const seqs = [];
+  if (bottom <= top) return seqs;
+  for (const msg of view.entries.values()) {
+    if (msg.kind !== 'text' || view.receipts.get(msg.seq) === null) continue;
+    const bubble = $('msg-' + msg.seq)?.querySelector('.bubble');
+    if (!bubble) continue;
+    const rect = bubble.getBoundingClientRect();
+    const start = Math.max(rect.top, top), end = Math.min(rect.bottom, bottom);
+    // A sliver behind the floating header isn't a view. For a tall post
+    // use the available viewport, rather than requiring the entire body.
+    if (end - start < Math.min(rect.height, bottom - top) / 2) continue;
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, (start + end) / 2);
+    if (bubble.contains(hit)) seqs.push(msg.seq);
+  }
+  return seqs;
+}
+
+async function syncReads(view) {
+  if (view !== active || !view.loaded || !visible() || document.visibilityState !== 'visible' ||
+      page !== 'room' || sheet || document.querySelector('dialog[open]')) return;
+  if (view.reading) { view.checkAgain = true; return; }
+  const seqs = exposedPosts(view);
+  if (!seqs.length) return;
+  view.reading = true;
+  try {
+    const { counts } = await api('chat_seen', { room_id: view.id, cache: viewer(), seqs });
+    if (active !== view) return;
+    // Keep only this room's bounded display window, never the page cache.
+    // A null entry is a peer we already acknowledged, not a reader's ID.
+    for (const seq of seqs) {
+      const msg = view.entries.get(seq);
+      if (msg?.kind !== 'text') continue;
+      if (msg.author.id !== me.id) { view.receipts.set(seq, null); continue; }
+      const label = $('msg-' + seq)?.querySelector('.read-count');
+      const n = counts[seq];
+      const text = Number.isSafeInteger(n) && n > 0 ? '既読 ' + n : '';
+      view.receipts.set(seq, text);
+      if (label && label.textContent !== text) label.textContent = text;
+    }
+  } catch {
+    // Supplemental: retry only on the next visibility, layout or live check.
+  } finally {
+    view.reading = false;
+    if (view === active && view.checkAgain) {
+      view.checkAgain = false;
+      scheduleReads();
+    }
+  }
+}
+
 // Older unread messages must not silently disappear when the latest
 // 50 items are opened. For a gap, the owner can explicitly acknowledge it.
 async function mark(view, explicit = false) {
-  if (!view || active !== view || document.hidden || inbox.open || $('room-drawer').open || !view.loaded || !view.last ||
+  if (!view || active !== view || document.hidden || inbox.open || management.open || createDialog.open || $('room-drawer').open || !view.loaded || !view.last ||
       view.historical || view.marking || view.marked >= view.last) return;
   const room = rooms.find(r => r.id === view.id);
   // Do not mix a newer message page with an older unread count, or vice versa.
@@ -2745,6 +3405,7 @@ function feedBox() {
 }
 $('feed').onscroll = () => {
   if (!active?.loaded) return;
+  scheduleReads();
   syncLatest();
   if (replyAlignment) {
     // Scrollbar drags and assistive scrolling are not always preceded by a
@@ -2760,6 +3421,7 @@ $('feed').onscroll = () => {
 // shrinks the feed. Reading earlier messages must never jump to the end.
 const followLayout = new ResizeObserver(() => {
   if (!active) return;
+  scheduleReads();
   const menuSpace = $('composer').getBoundingClientRect().top - $('split').getBoundingClientRect().top - 2;
   $('mention-options').style.setProperty('--menu-space', Math.max(0, menuSpace) + 'px');
   if (!active.loaded || (active.pending && replyAlignment?.view !== active)) return;
@@ -2825,6 +3487,10 @@ function renderWindow(view, items) {
     view.thumbnails.delete(id);
   }
   view.entries = new Map(items.map(m => [m.seq, m]));
+  for (const seq of view.receipts.keys()) {
+    if (view.entries.get(seq)?.kind !== 'text') view.receipts.delete(seq);
+  }
+  scheduleReads();
   const chosen = view.emojiDialog && view.entries.get(view.emojiDialog.seq);
   if (!chosen || chosen.kind === 'deleted') closeEmojiDialog(view);
   view.first = items[0]?.seq;
@@ -2864,7 +3530,7 @@ function updateRoomMeta(room) {
   $('context-visibility').textContent = scope(room);
   $('context-name').classList.toggle('long', room.name.length > 18);
   $('context-topic').textContent = room.topic;
-  $('context-author').textContent = '@' + room.created_by;
+  $('context-author').textContent = '@' + (active?.handles?.get(room.created_by) || room.created_by);
   $('context-date').textContent = new Date(room.created_at * 1000).toLocaleDateString('ja-JP');
 }
 
@@ -2872,7 +3538,7 @@ async function openRoom(room, seq, options) {
   navigate('room', room, seq, options);
   if (!drafts.has(room.id)) drafts.set(room.id, { body: '', files: [] });
   const view = active = {
-    room, id: room.id, draft: drafts.get(room.id), entries: new Map(),
+    room, id: room.id, draft: drafts.get(room.id), entries: new Map(), receipts: new Map(),
     thumbnails: new Map(), loadingThumbs: 0, previewVersion: 0,
     reacting: new Set(), deleting: new Set(), reactionVersion: 0,
     historical: !!seq, following: !seq, target: seq, loading: true, loaded: false, last: 0, marked: 0
@@ -2894,7 +3560,7 @@ async function openRoom(room, seq, options) {
   updateComposer();
   let res;
   try {
-    res = await api('chat_read', { room_id: room.id, before_seq: seq ? seq + 1 : undefined });
+    res = await readPage({ room_id: room.id, before_seq: seq ? seq + 1 : undefined });
     validatePage(res, room.id, 0, seq ? seq + 1 : Infinity);
   } catch {
     if (active === view) $('messages').replaceChildren(el('p', 'danger', '会話を読み込めませんでした。'),
@@ -2927,7 +3593,7 @@ $('latest').onclick = () => {
     if (hasNewerPosts(view)) {
       view.pending = true;
       try {
-        const res = await api('chat_read', { room_id: view.id });
+        const res = await readPage({ room_id: view.id });
         if (active !== view) return;
         validatePage(res, view.id);
         view.older = res.has_more;
@@ -2936,7 +3602,6 @@ $('latest').onclick = () => {
       } finally { view.pending = false; }
     }
     view.target = undefined;
-    if (lastRoute?.id === view.id) delete lastRoute.seq;
     view.historical = false;
     view.following = true;
     feed.scrollTop = feed.scrollHeight;
@@ -2959,7 +3624,7 @@ async function moveWindow(view, backward, follow = false) {
   view.pending = true;
   try {
     const range = backward ? { before_seq: view.first } : { after_seq: view.last };
-    const res = await api('chat_read', { room_id: view.id, ...range });
+    const res = await readPage({ room_id: view.id, ...range });
     if (active !== view) return;
     validatePage(res, view.id, range.after_seq, range.before_seq);
     if (follow && (replyAlignment?.view === view || !atBottom())) {
@@ -3023,7 +3688,7 @@ $('body').onkeydown = e => {
     }
     if (e.key === 'Enter' || e.key === 'Tab') {
       e.preventDefault();
-      return chooseMention(candidates[selected].id);
+      return chooseMention(candidates[selected]);
     }
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') closeMentions();
   }
@@ -3038,6 +3703,7 @@ $('cancel-reply').onclick = () => {
 };
 $('abandon').onclick = () => {
   if (!active || active.draft.sending || !confirm('投稿済みの可能性があります。再試行せず下書きを破棄しますか？')) return;
+  cancelUploads(active.draft.attempt);
   active.draft.attempt = active.draft.reply = active.draft.quote = null;
   discardFiles(active.draft);
   drawFiles(active.draft);
@@ -3054,6 +3720,7 @@ $('composer').onsubmit = e => {
   closeMentions();
   const session = sessionVersion;
   const retrying = !!d.attempt;
+  let staging;
   d.sending = true;
   clearReplyAlignment();
   updateComposer();
@@ -3064,18 +3731,41 @@ $('composer').onsubmit = e => {
         const target = d.reply || d.quote;
         const body = d.body.trim() ? d.body : '';
         const tokens = mentionIDs(body);
-        const people = tokens.size ? await participants(false, view.id) : [];
-        const mentions = [...tokens].filter(id => people.some(p => p.id === id));
+        const people = tokens.size ? await participants(true, view.id) : [];
+        const targets = new Map(people.map(p => [publicID(p), p.id]));
+        const mentions = [...tokens].map(token => targets.get(token)).filter(Boolean);
         if (mentions.length > 16) return notice('メンションは16人までです。');
-        const files = await Promise.all(d.files.map(encodeFile));
-        if (sessionVersion !== session) return;
-        if (target && target !== (d.reply || d.quote)) return notice('参照先が削除されたため、送信しませんでした。');
-        d.attempt = {
+        const attempt = {
           room_id: view.id, body, reply_to: d.reply?.seq, quote_of: d.quote?.seq,
-          client_msg_id: crypto.randomUUID(), mentions, attachments: files
+          client_msg_id: crypto.randomUUID(), mentions
         };
+        if (d.files.reduce((total, f) => total + f.file.size, 0) > MiB) {
+          attempt.viewer = viewer();
+          staging = attempt;
+          attempt.attachments = await prepareUploads(d, attempt, session);
+        } else {
+          attempt.attachments = await Promise.all(d.files.map(encodeFile));
+        }
+        if (sessionVersion !== session || drafts.get(view.id) !== d) return;
+        if (target && target !== (d.reply || d.quote)) {
+          cancelUploads(staging);
+          return notice('参照先が削除されたため、送信しませんでした。');
+        }
+        d.attempt = attempt;
       }
-      sent = await api('chat_send', d.attempt);
+      try {
+        sent = await api('chat_send', d.attempt);
+      } catch (error) {
+        if (!retrying || error.code !== 'UPLOAD_EXPIRED' || !d.attempt.viewer) throw error;
+        // An unconfirmed final POST can outlive its temporary files. Rebuild
+        // exactly the original slots without ever changing the message key.
+        staging = d.attempt;
+        await api('chat_cancel_upload', { client_msg_id: staging.client_msg_id });
+        const files = await prepareUploads(d, staging, session);
+        if (files.some((f, i) => f.sha256 !== staging.attachments[i].sha256)) throw new Error('changed');
+        staging.attachments = staging.attachments.map((f, i) => ({ ...f, upload_id: files[i].upload_id }));
+        sent = await api('chat_send', staging);
+      }
       if (!Number.isSafeInteger(sent?.seq) || sent.room_id !== view.id || sent.author?.id !== me.id ||
           sent.body !== d.attempt.body || sent.reply_to !== (d.attempt.reply_to ?? null) ||
           sent.quote_of !== (d.attempt.quote_of ?? null) ||
@@ -3093,18 +3783,28 @@ $('composer').onsubmit = e => {
       }
     } catch (e) {
       if (sessionVersion !== session) return;
-      if (!d.attempt) return notice('メンションまたは添付を確認できず、送信しませんでした。');
+      if (!d.attempt) {
+        cancelUploads(staging);
+        if (staging && e.code) throw e;
+        return notice('メンションまたは添付を確認できず、送信しませんでした。');
+      }
       if (rejected(e)) {
         // A rejected retry does not tell us whether the earlier request committed.
         roster = null;
-        if (!retrying) d.attempt = null;
+        if (!retrying) {
+          cancelUploads(d.attempt);
+          d.attempt = null;
+        }
         throw e;
       }
       if (active?.id !== view.id) notice('別の部屋で送信結果が未確認です。部屋に戻って再試行してください。');
       return;
     } finally {
       d.sending = false;
-      if (active?.draft === d) updateComposer();
+      if (active?.draft === d) {
+        if (staging) drawFiles(d);
+        updateComposer();
+      }
     }
     // A confirmed send is never retried just because a subsequent read failed.
     try {
@@ -3135,7 +3835,7 @@ $('find').onsubmit = event => {
       const room = rooms.find(r => r.id === m.room_id);
       const b = button('', 'hit', () => room ? openRoom(room, m.seq) : notice('更新して部屋を読み込んでください。'));
       b.dataset.seq = m.seq;
-      b.append(el('span', 'meta', '# ' + (room?.name || m.room_id) + ' · @' + m.author.id +
+      b.append(el('span', 'meta', '# ' + (room?.name || m.room_id) + ' · @' + publicID(m.author) +
         ' · ' + stamp.format(new Date(m.created_at))), el('span', 'text', m.body));
       return b;
     });
@@ -3146,14 +3846,60 @@ $('find').onsubmit = event => {
 };
 
 // The account and participant controls share session invalidation with chat.
+window.addEventListener('storage', event => {
+  if (event.key !== lockPreference && event.key !== null) return;
+  lockEnabled = event.newValue === 'on';
+  renderLock();
+  reopen = undefined;
+  if (me || screenKey) endSession('別の画面でロック設定が変わりました。再度ログインしてください。');
+});
+
+lockControl.onchange = async () => {
+  if (!me || changingLock) return renderLock();
+  const enabled = lockControl.value === 'on';
+  if (enabled === lockEnabled) return;
+  if (enabled && (!isSecureContext || !window.PublicKeyCredential || !navigator.credentials)) {
+    $('key-status').textContent = 'この端末ではパスキーを利用できません。';
+    return renderLock();
+  }
+  // Keep a lost acknowledgement fail-closed: after an uncertain transition
+  // require a new, verified login rather than reusing a possibly stale cookie.
+  const current = ++sessionVersion;
+  closeProfileEditor();
+  stopLive();
+  for (const req of requests) req.abort();
+  dropCache();
+  changingLock = lockControl.disabled = true;
+  try {
+    if (enabled) {
+      localStorage.setItem(lockPreference, 'on');
+      lockEnabled = true;
+    }
+    const result = await api('session_lock', { enabled, viewer: viewer() });
+    if (sessionVersion !== current) return;
+    if (result?.locked !== enabled) throw new Error('lock');
+    acceptScreenKey(result, enabled);
+    if (!enabled) localStorage.setItem(lockPreference, 'off');
+    lockEnabled = enabled;
+    $('key-status').textContent = enabled ? '画面を離れるとロックします。' : '';
+    auth.changed();
+  } catch {
+    if (sessionVersion === current) endSession('設定を確認できません。もう一度ログインしてください。');
+  } finally {
+    changingLock = lockControl.disabled = false;
+    renderLock();
+    if (me) resumeLive();
+  }
+};
+
 // A current key cannot be removed from this session.
 let keyVersion = 0;
 async function loadKeys() {
-  if (page !== 'settings' || !me) return;
+  if (managePanel !== 'settings' || !me) return;
   const version = ++keyVersion;
   try {
     const list = await api('my_passkeys');
-    if (version !== keyVersion || page !== 'settings') return;
+    if (version !== keyVersion || managePanel !== 'settings') return;
     const nodes = list.map(key => {
       const row = el('div', 'access-row key-row');
       const details = el('div');
@@ -3175,7 +3921,7 @@ async function loadKeys() {
     });
     $('key-list').replaceChildren(...nodes);
   } catch {
-    if (version === keyVersion && page === 'settings') {
+    if (version === keyVersion && managePanel === 'settings') {
       $('key-list').replaceChildren(el('p', 'danger', 'パスキーの一覧を読み込めません。更新してください。'));
     }
   }
@@ -3210,6 +3956,7 @@ $('copy-invite').onclick = async () => {
   if (!inviteId) return;
   try {
     await navigator.clipboard.writeText($('invite-url').value);
+    pulseInk($('copy-invite'));
     notice('招待リンクをコピーしました。');
   } catch {
     $('invite-url').select();
@@ -3226,7 +3973,7 @@ $('invite').onsubmit = event => {
   void run(async () => {
     try {
       const result = await api('admin_invite', { permission });
-      if (pageVersion !== version || page !== 'agents') return;
+      if (pageVersion !== version || managePanel !== 'agents') return;
       if (!result?.id || !/^[a-f0-9]{64}$/.test(result.token) || !Number.isSafeInteger(result.expires)) {
         throw new Error('invite');
       }
@@ -3263,7 +4010,7 @@ function issuedLink(invite) {
       if (invite.id === inviteId) clearInvite();
       notice('招待を取り消しました。');
     } finally {
-      if (page === 'agents') await loadAgents();
+      if (managePanel === 'agents') await loadAgents();
     }
   }));
   return row;
@@ -3271,10 +4018,10 @@ function issuedLink(invite) {
 
 let inboxVersion = 0;
 const pendingRows = new Map();
-let inboxTrigger, inboxBack = false, outsideInbox = false;
+let inboxTrigger;
 
 function openInbox(event) {
-  if (!isOwner() || sheet || inbox.open || inboxBack) return;
+  if (!isOwner() || sheet || inbox.open) return;
   inboxTrigger = event.currentTarget;
   closeActions();
   closeMentions();
@@ -3284,7 +4031,6 @@ function openInbox(event) {
   // modal: a toast in the inert page behind it is neither readable nor live.
   $('inbox-grip').after($('alert'));
   $('inbox-scroll').scrollTop = 0;
-  if (phone.matches && navKey) history.pushState({ ...history.state, rclvInbox: navKey }, '');
   inbox.showModal();
   void loadInbox();
   inboxMotion.open();
@@ -3296,23 +4042,16 @@ function closeInbox() {
   inboxMotion.close(() => {
     const trigger = inboxTrigger;
     clearInbox();
-    if (history.state?.rclvInbox === navKey) {
-      inboxBack = true;
-      history.back();
-    }
-    (trigger.getClientRects().length ? trigger : $(phone.matches ? 'open-drawer' : 'bell'))
+    (trigger?.getClientRects().length ? trigger : management.open ? $('close-manage') :
+      $(phone.matches ? 'open-drawer' : 'bell'))
       .focus({ preventScroll: true });
-    if (page === 'agents') void run(loadAgents);
+    if (managePanel === 'agents') void run(loadAgents);
     if (active) void run(() => mark(active));
   });
 }
 
 $('close-inbox').onclick = closeInbox;
 $('refresh-inbox').onclick = () => run(loadInbox, $('refresh-inbox'));
-inbox.oncancel = e => { e.preventDefault(); closeInbox(); };
-inbox.onpointerdown = e => { outsideInbox = e.target === inbox; };
-inbox.onclick = e => { if (outsideInbox && e.target === inbox) closeInbox(); };
-
 function showBadge(count) {
   if (!Number.isSafeInteger(count) || count < 0) return;
   const badge = $('pending-count');
@@ -3330,9 +4069,8 @@ function clearInbox() {
   inboxMotion.reset();
   inbox.close();
   clearNotice();
-  $('control-note').after($('alert'));
+  placeAlert();
   inboxTrigger = null;
-  outsideInbox = false;
   ++inboxVersion;
   pendingRows.clear();
   $('pending-invites').replaceChildren();
@@ -3485,7 +4223,7 @@ function requestRow(invite) {
     } finally {
       if (session === sessionVersion && isOwner()) {
         if (inbox.open) await loadInbox();
-        else if (page === 'agents') await loadAgents();
+        else if (managePanel === 'agents') await loadAgents();
         else await checkControl();
       }
       approve.disabled = reject.disabled = false;
@@ -3503,7 +4241,7 @@ function requestRow(invite) {
 function memberRow(person) {
   const row = el('div', 'access-block member-row');
   const summary = el('div', 'access-row');
-  const personLabel = person.display_name + ' (@' + person.id + ')';
+  const personLabel = person.display_name + ' (@' + publicID(person) + ')';
   const selector = el('select', 'member-permission');
   for (const p of ['read','write']) selector.add(new Option(permissionLabels[p], p));
   selector.value = person.permission;
@@ -3560,7 +4298,7 @@ function drawAccess(access, agents) {
   for (const p of roster) names.set(p.display_name, (names.get(p.display_name) || 0) + 1);
   $('grant-person').replaceChildren(new Option('参加者を選択', ''),
     ...roster.map(p => {
-      const suffix = names.get(p.display_name) > 1 ? '・' + p.id.slice(-6) : '';
+      const suffix = names.get(p.display_name) > 1 ? '・@' + publicID(p) : '';
       return new Option((p.agent ? 'AI・' : '') + p.display_name + suffix, p.id);
     }));
   if (rooms.some(r => r.id === roomId)) $('grant-room').value = roomId;
@@ -3742,7 +4480,7 @@ $('grant').onsubmit = event => {
   const { room, person, permission } = target;
   const warning = me.inbox_supported && person.agent && permission === 'none'
     ? ' この部屋の受信設定と受信箱の未処理分も消去されます。' : '';
-  if (!confirm(person.display_name + ' (@' + person.id + ') の「' + room.name + '」での権限を「' +
+  if (!confirm(person.display_name + ' (@' + publicID(person) + ') の「' + room.name + '」での権限を「' +
       permissionLabels[permission] + '」に変更しますか？' + warning)) return;
   void run(async () => {
     const result = await api('admin_grant', { room_id: room.id, id: person.id, permission });
@@ -3756,26 +4494,24 @@ $('manage-room').onclick = () => {
   if (!isOwner() || !active) return;
   const id = active.id;
   const manage = () => {
-    if (isOwner()) {
+    if (isOwner() && active?.id === id) {
       pendingRoom = id;
-      navigate('agents');
+      showManagement('agents');
     }
   };
-  if (localLevel() === 2) {
-    window.addEventListener('popstate', manage, { once: true });
-    closeSheet();
-  } else manage();
+  if (sheet) closeSheet(manage);
+  else manage();
 };
 
 // A removed room must disappear from inactive panes, previews, search hits,
-// drafts and the history route as well as from the list.
+// drafts and the room list.
 function discardAccess(removed, changed = false) {
+  dropCache();
   ++pageVersion;
   ++rosterGeneration;
   roster = null;
   closeMentions();
   for (const room of removed) {
-    if (lastRoute?.id === room.id) lastRoute = null;
     const draft = drafts.get(room.id);
     if (draft) discardFiles(draft);
     drafts.delete(room.id);
@@ -3784,7 +4520,6 @@ function discardAccess(removed, changed = false) {
   $('search-info').textContent = '';
   if (active && !removed.some(room => room.id === active.id)) return;
   if (active) {
-    if (localLevel()) history.replaceState(null, '');
     navigate('welcome');
     if (!changed) notice('この部屋には参加できなくなりました。');
   }
@@ -3813,7 +4548,7 @@ async function manage(op, data) {
       $('inbox-agent').value = '';
     }
     if (result.token) {
-      if (page !== 'agents' || pageVersion !== originPage) return notice('発行したトークンを破棄しました。「参加者」で再発行してください。');
+      if (managePanel !== 'agents' || pageVersion !== originPage) return notice('発行したトークンを破棄しました。「参加者」で再発行してください。');
       $('token-heading').textContent = '@' + result.id + ' のトークン';
       const origin = location.protocol === 'http:' && location.hostname === 'localhost'
         ? location.origin.replace('localhost', '127.0.0.1') : location.origin;
@@ -3902,7 +4637,7 @@ async function loadAgents() {
   if (!isOwner()) return;
   const version = ++rosterVersion;
   const [list, access] = await Promise.all([api('admin_agents'), api('admin_access')]);
-  if (version !== rosterVersion || page !== 'agents') return;
+  if (version !== rosterVersion || managePanel !== 'agents') return;
   drawAccess(access, list);
   // Key by the stable ID. A live refresh must not detach an in-progress
   // edit, including when an agent changes its own name at the same time.
@@ -3952,6 +4687,7 @@ $('dismiss').onclick = clearToken;
 $('copy').onclick = async () => {
   try {
     await navigator.clipboard.writeText($('token').value);
+    pulseInk($('copy'));
     notice('トークンをコピーしました。');
   } catch {
     $('token').select();
@@ -4031,11 +4767,11 @@ $('markdown').onclick = () => run(async () => {
         const context = m.reply_to ? ' · 返信先 #' + m.reply_to : m.quote_of ? ' · 引用元 #' + m.quote_of : '';
         const metadata = [
           ...(m.attachments || []).map(f => '添付：' + f.name + ' (' + f.size + ' B, SHA-256 ' + f.sha256 + ')'),
-          ...(m.mentions || []).map(id => '宛先：@' + id),
+          ...(m.mentions || []).map(id => '宛先：@' + mentionedAs(m, id)),
           ...(m.reactions || []).map(r => r.emoji + ' ' + whoReacted(r))
         ];
         lines.push('## #' + m.seq + ' · ' + m.created_at + context + '\n\n' +
-          literal(m.author.display_name + ' (@' + m.author.id + ')\n\n' + (m.kind === 'deleted' ? '削除された投稿' : m.body) +
+          literal(m.author.display_name + ' (@' + publicID(m.author) + ')\n\n' + (m.kind === 'deleted' ? '削除された投稿' : m.body) +
             (metadata.length ? '\n\n' + metadata.join('\n') : '')));
         after_seq = m.seq;
         count++;
@@ -4075,6 +4811,7 @@ async function refreshView() {
       ++sessionVersion;
       for (const req of requests) req.abort();
       me = person;
+      closeProfileEditor();
       resumeRoom = active?.id;
       discardAccess(rooms, true);
       rooms = [];
@@ -4099,8 +4836,8 @@ async function refreshView() {
   }
   roomManagement.refreshSearch();
   if (inbox.open) await loadInbox();
-  else if (page === 'agents') await loadAgents();
-  if (page === 'settings') await Promise.all([loadKeys(), roomManagement.loadArchived()]);
+  else if (managePanel === 'agents') await loadAgents();
+  if (managePanel === 'settings') await Promise.all([loadKeys(), roomManagement.loadArchived()]);
   if (version !== syncVersion || !me) return;
   // The participant list carries only profile revisions, not image bytes.
   void participants(true).catch(() => {});
@@ -4118,6 +4855,7 @@ async function refreshView() {
   // tombstones before comparing the loaded window with the unread count.
   if (room.last_seq > view.last) await moveWindow(view, false, true);
   await pollReactions(view);
+  scheduleReads();
   await mark(view);
   syncLatest(view);
 }
@@ -4207,6 +4945,8 @@ window.addEventListener('offline', () => {
 });
 
 async function start() {
+  if (lockEnabled && (!screenKey || document.hidden)) return leaveScreen();
+  renderLock();
   const session = sessionVersion;
   $('passkey-login').disabled = true;
   try {
@@ -4221,16 +4961,17 @@ async function start() {
     $('identity').querySelector('.avatar').replaceWith(portrait(me.id));
     $('avatar-current').replaceChildren(portrait(me.id));
     setProfile(me.id, me.avatar_version ?? null);
-    const role = isOwner() ? 'オーナー' : 'メンバー';
-    $('identity-role').textContent = role;
-    $('identity-role').hidden = me.display_name === role;
-    $('identity-name').textContent = me.display_name;
-    $('identity-id').textContent = '@' + me.id;
+    displayAccount(person);
     navigate('welcome');
     $('control').disabled = !isOwner();
     $('gate').hidden = true;
     $('app').hidden = false;
+    if (phone.matches) roomDrawer.initial();
     await run(refresh);
+    if (session !== sessionVersion || !me) return;
+    const target = reopen;
+    reopen = undefined;
+    if (target) await run(target.open);
     connectLive();
   } catch (e) {
     if (session !== sessionVersion) return;
@@ -4239,7 +4980,10 @@ async function start() {
 }
 const auth = bindPasskeys({
   $, icon, request: (op, args) => request('/auth/' + op, args), start, loadKeys,
-  invalidate: () => { if (me) endSession('別の画面でログイン状態が変わりました。再度ログインしてください。'); }
+  invalidate: () => {
+    reopen = undefined;
+    if (me) endSession('別の画面でログイン状態が変わりました。再度ログインしてください。');
+  }
 });
 $('logout').onclick = () => run(async () => {
   try {
@@ -4271,6 +5015,7 @@ function growComposer() {
 
 const root = document.documentElement;
 const viewport = window.visualViewport;
+const installed = matchMedia('(display-mode: standalone)');
 let frame, normalHeight = innerHeight, normalWidth = innerWidth;
 let composerAtZero = false, pendingZero, probeUntil = 0, layoutRequested = false;
 function fitScreen() {
@@ -4324,8 +5069,13 @@ function scheduleScreenFit() {
     pendingZero = undefined;
     composerAtZero = zero;
     if (zero && now < probeUntil) scheduleScreenFit();
-    if (overlay) {
-      root.style.setProperty('--screen-height', height + 'px');
+    // In an installed app there is no dynamic browser toolbar. A cached
+    // 100dvh may be shorter than the layout viewport on launch or rotation.
+    // Use the actual viewport, not screen.height or a guessed toolbar offset.
+    const standalone = installed.matches || navigator.standalone === true;
+    root.toggleAttribute('data-installed', standalone);
+    if (overlay || (standalone && unzoomed)) {
+      root.style.setProperty('--screen-height', (overlay ? height : innerHeight) + 'px');
       root.style.setProperty('--screen-top', top + 'px');
     } else {
       root.style.removeProperty('--screen-height');
@@ -4339,16 +5089,20 @@ function scheduleScreenFit() {
 viewport?.addEventListener('resize', fitScreen);
 viewport?.addEventListener('scroll', fitScreen);
 window.addEventListener('resize', fitScreen);
+window.addEventListener('pageshow', fitScreen);
+installed.addEventListener('change', fitScreen);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) fitScreen(); });
+fitScreen();
 document.addEventListener('focusin', fitScreen);
 document.addEventListener('focusout', fitScreen);
 $('hide-keys').onclick = () => $('body').blur();
 
 // Open from a compact header, expand quickly, then settle. Translate and
 // scale are independent of the transform used to position the emoji picker.
-function sheetMotion(panel, grip, dismiss, { scroll, shade, inline, mobile = phone, blocked } = {}) {
+function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, mobile = phone, blocked } = {}) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let motion, dim, size, start, closing = false;
-  const still = () => reduced.matches || !panel.animate || (inline && !mobile.matches);
+  const still = () => reduced.matches || !panel.animate;
   function reset() {
     if (motion) motion.onfinish = null;
     motion?.cancel();
@@ -4359,23 +5113,34 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, inline, mobile = pho
     panel.style.removeProperty('translate');
     shade?.style.removeProperty('opacity');
   }
+  // Fold from the trigger edge. Keep travel short even as the keyboard
+  // changes the viewport halfway through an entrance.
+  let fold;
   function open() {
     reset();
     if (still()) return;
-    const rise = mobile.matches && !inline;
-    const folded = 'inset(0 0 calc(100% - 56px) 0 round 16px)';
-    const full = 'inset(0 0 0 0 round 0px)';
+    const source = origin?.()?.getBoundingClientRect();
+    const rect = panel.getBoundingClientRect();
+    if (source?.width) {
+      const x = Math.min(rect.width, Math.max(0, source.left + source.width / 2 - rect.left));
+      const below = source.top + source.height / 2 > rect.top + rect.height / 2;
+      panel.style.transformOrigin = x + 'px ' + (below ? 'bottom' : 'top');
+      fold = { translate: '0 ' + (below ? 32 : -32) + 'px', scale: '.81 .65', opacity: 0 };
+    } else {
+      panel.style.removeProperty('transform-origin');
+      fold = mobile.matches ? { translate: '0 100%', scale: '1', opacity: 1 } :
+        { translate: '0 12px', scale: '.94', opacity: 0 };
+    }
     motion = panel.animate([
-      { translate: rise ? '0 102%' : '0 -10px', scale: '.94', clipPath: folded, opacity: rise ? 1 : 0,
-        easing: 'cubic-bezier(.22,.72,.26,1)' },
-      { translate: '0 0', scale: '1 1.008', clipPath: full, opacity: 1, offset: .72, easing: 'ease-in-out' },
-      { translate: '0 0', scale: '1', clipPath: full, opacity: 1 }
-    ], 300);
+      { ...fold, easing: 'cubic-bezier(.2,.76,.22,1)' },
+      { translate: '0 0', scale: '1 1.008', opacity: 1, offset: .78, easing: 'ease-in-out' },
+      { translate: '0 0', scale: '1', opacity: 1 }
+    ], 290);
     dim = shade?.animate({ opacity: [0, 1] }, { duration: 220, easing: 'ease-out' });
   }
   // A slow response must not snap an already visible header to a new height.
   function resize(from) {
-    if (!from || closing || start?.drag || still() || (motion?.currentTime ?? 100) < 60) return;
+    if (!from || closing || start?.drag || still()) return;
     size?.cancel();
     const to = panel.offsetHeight;
     if (Math.abs(from - to) < 8) return;
@@ -4387,15 +5152,19 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, inline, mobile = pho
     if (still()) { reset(); return done(); }
     closing = true;
     const y = start?.dy || 0;
-    const slide = (mobile.matches || y) && !inline;
-    const end = slide ? { translate: mobile.matches ? '0 103%' : '0 calc(50dvh + 60%)' } : {
-      translate: y ? '0 ' + (y + 28) + 'px' : '0 -8px', scale: '.95', opacity: 0,
-      clipPath: 'inset(0 0 calc(100% - 56px) 0 round 16px)'
-    };
-    const duration = y ? Math.max(100, 210 * (1 - y / panel.offsetHeight)) : 195;
-    const options = { duration, easing: 'cubic-bezier(.36,0,.72,.4)', fill: 'forwards' };
-    motion = panel.animate([slide ? {} : { clipPath: 'inset(0 0 0 0 round 0px)' }, end], options);
-    dim = shade?.animate([{}, { opacity: 0 }], options);
+    // A rapid close takes over from this painted frame. Restarting at
+    // full size would flash the sheet and the backdrop for a frame.
+    const style = getComputedStyle(panel);
+    const current = { translate: style.translate, scale: style.scale, opacity: style.opacity };
+    const alpha = shade ? getComputedStyle(shade).opacity : 1;
+    motion?.cancel();
+    dim?.cancel();
+    const end = y ? { translate: '0 calc(50dvh + 60%)', opacity: 0, scale: '1' } :
+      fold || { translate: '0 32px', scale: '.95', opacity: 0 };
+    const duration = y ? Math.max(95, 205 * (1 - y / panel.offsetHeight)) : 185;
+    const options = { duration, easing: 'cubic-bezier(.38,0,.72,.55)', fill: 'forwards' };
+    motion = panel.animate([current, end], options);
+    dim = shade?.animate({ opacity: [alpha, 0] }, options);
     motion.onfinish = () => { reset(); done(); };
   }
   function cancel() {
@@ -4412,9 +5181,9 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, inline, mobile = pho
   // Only take over a downward gesture that *starts* at the top. Let the
   // scroller finish a normal scroll even if it later reaches its boundary.
   function begin(target, point, time) {
-    if (closing || blocked?.() || (inline && !mobile.matches) || root.hasAttribute('data-zoomed') ||
+    if (closing || blocked?.() || root.hasAttribute('data-zoomed') ||
         target.closest('input,textarea,button,select,summary,a,label,[contenteditable]') ||
-        (!grip.contains(target) && (!scroll?.contains(target) || scroll.scrollTop > 0 || !getSelection()?.isCollapsed))) return;
+        (!grip.contains(target) && (!scroll?.contains(target) || scroll.scrollTop > 0 || target.closest('.content')?.scrollTop > 0 || !getSelection()?.isCollapsed))) return;
     start = { x: point.clientX, y: point.clientY, t: time, dy: 0 };
   }
   function move(e, point) {

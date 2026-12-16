@@ -54,7 +54,7 @@ impl Call<'_> {
 
     fn require_guest(&self, session: Option<&str>) -> Result<()> {
         if let Some(cookie) = session {
-            match self.session(cookie, false) {
+            match self.hint_session(cookie) {
                 Ok(_) => return Err(FORBIDDEN),
                 Err(f) if f.0 == "UNAUTHORIZED" => {}
                 Err(f) => return Err(f),

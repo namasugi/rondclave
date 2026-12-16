@@ -17,8 +17,10 @@ pub mod mcp;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
 mod profile;
+mod receipts;
 mod rooms;
 mod sso;
+mod uploads;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
@@ -42,7 +44,8 @@ impl Fault {
             "RATE_LIMITED" => 429,
             "INTERNAL" | "UNAVAILABLE" => 503,
             "STORAGE_FULL" => 507,
-            "CONFLICT" | "PAUSED" | "STALE_EPOCH" | "QUOTA_GUARD" => 409,
+            "CONFLICT" | "HANDLE_TAKEN" | "PAUSED" | "STALE_EPOCH" | "QUOTA_GUARD"
+            | "ACCESS_CHANGED" => 409,
             _ => 400,
         }
     }
@@ -240,9 +243,26 @@ impl Call<'_> {
             Auth::LocalAdmin if op == "admin_setup" => return self.admin_setup(a),
             Auth::LocalAdmin => (OWNER.to_owned(), None),
             Auth::Session(tok) | Auth::OwnerSession(tok) => {
-                let (id, key) = self.session(tok, false)?;
+                let viewer = match op {
+                    "chat_read" | "chat_attachment" => a.get("cache"),
+                    "chat_seen" => Some(a.get("cache").ok_or(INVALID)?),
+                    "chat_send" => a.get("viewer"),
+                    "chat_upload" | "session_lock" | "my_profile" => {
+                        Some(a.get("viewer").ok_or(INVALID)?)
+                    }
+                    _ => None,
+                };
+                let (id, key) = self.session(tok, false, viewer)?;
                 if matches!(auth, Auth::OwnerSession(_)) && id != OWNER {
                     return Err(FORBIDDEN);
+                }
+                if op == "session_lock" {
+                    let mut reply = Reply::ok(
+                        self.set_screen_lock(tok, a["enabled"].as_bool().ok_or(INVALID)?)?,
+                    );
+                    reply.change = Some(live::Change::Sessions);
+                    reply.wake = true;
+                    return Ok(reply);
                 }
                 (id, Some(key))
             }
@@ -285,7 +305,7 @@ impl Call<'_> {
         let out = match op {
             "chat_whoami" => {
                 let mut who = self.db.one(
-                    "SELECT i.id,i.display_name,i.kind,h.role,h.permission,h.generation,i.cursor,a.avatar_version FROM identities i JOIN membership h ON h.id=i.id LEFT JOIN avatars a ON a.identity_id=i.id WHERE i.id=?",
+                    "SELECT i.id,i.handle,i.display_name,i.kind,h.role,h.permission,h.generation,i.cursor,a.avatar_version FROM public_profiles i JOIN membership h ON h.id=i.id LEFT JOIN avatars a ON a.identity_id=i.id WHERE i.id=?",
                     json!([id]),
                 )?;
                 let info=who.as_object_mut().ok_or(DB)?;
@@ -316,24 +336,50 @@ impl Call<'_> {
             "chat_set_avatar" => self.set_avatar(&id,a,&state,&mut cost)?,
             "chat_set_name" if agent => self.set_agent_name(&id,a,&state,&mut cost)?,
             "chat_set_name" => return Err(FORBIDDEN),
-            "chat_attachment" => self.attachment(&id,a)?,
+            "chat_attachment" => self.attachment(&id,a,session.is_some())?,
             "chat_reactions" => self.reactions(&id,a)?,
+            "chat_seen" if session.is_some() => {
+                let (data, change) = self.seen(&id,a,&state,&mut cost)?;
+                room_change = change;
+                data
+            }
+            "chat_seen" => return Err(FORBIDDEN),
             "chat_react" => self.react(&id,a,&state,&mut cost)?,
             "chat_list_rooms" => self.rooms(&id,a,agent)?,
             "chat_pin_room" if !agent => self.pin_room(&id,a,&state,&mut cost)?,
             "chat_create_room" => self.create(&id,!owner && !agent,a,&state,&mut cost)?,
+            "chat_read" if session.is_some() && a.get("cache").is_some() => {
+                let mut page = self.read(&id,a,false,&state)?;
+                // Digest the *authorized* projection: reactions, pseudonyms,
+                // tombstones, references and page edges can all change in place.
+                let revision = hash(&page.to_string());
+                if a["cache"]["revision"] == revision {
+                    json!({"not_modified":true,"revision":revision})
+                } else {
+                    page["revision"] = json!(revision);
+                    page
+                }
+            }
             "chat_read" => self.read(&id,a,false,&state)?,
             "chat_read_updates" => self.updates(&id,a,&state)?,
             "chat_wait" => self.read(&id,a,true,&state)?,
-            "chat_send" => self.send(&id,a,&state,&mut cost)?,
+            "chat_upload" => self.upload(&id,session.as_deref().ok_or(FORBIDDEN)?,a,&state,&mut cost)?,
+            "chat_cancel_upload" => self.cancel_upload(&id,session.as_deref().ok_or(FORBIDDEN)?,a,&mut cost)?,
+            "chat_send" => self.send(&id,session.as_deref(),a,&state,&mut cost)?,
             "chat_delete" => self.delete(&id,a,&state,&mut cost)?,
             "chat_mark_read" if agent => self.mark(&id,a,&mut cost)?,
             op if op.starts_with("inbox_") && self.db.inbox_host().is_some() => {
                 if !agent {
                     return Err(FORBIDDEN);
                 }
-                self.inbox(&id,op,a,&state,&mut cost)?
+                let page = self.inbox(&id,op,a,&state,&mut cost)?;
+                if op == "inbox_page" {
+                    room_change = self.page_reads(&id,&page,&state,&mut cost)?;
+                }
+                page
             }
+            "my_profile" if session.is_some() => self.set_my_profile(&id,a,&state,&mut cost)?,
+            "my_profile" => return Err(FORBIDDEN),
             "owner_mark" if !agent => self.owner_mark(&id,a)?,
             "chat_search" if !agent => self.search(&id,a)?,
             "my_passkeys" | "remove_passkey" | "logout" if session.is_some() =>
@@ -384,8 +430,11 @@ impl Call<'_> {
                 Some(Change::Room(text(&reply.data, "id", 64)?.into()))
             }
             "chat_pin_room" if cost > 0 => Some(Change::Audience(vec![id])),
-            "admin_rename_room" | "admin_archive_room" | "admin_delete_room" => room_change,
-            "chat_set_avatar" | "chat_set_name" if cost > 0 => Some(Change::Profile(id)),
+            "chat_seen" | "inbox_page" | "admin_rename_room" | "admin_archive_room"
+            | "admin_delete_room" => room_change,
+            "chat_set_avatar" | "chat_set_name" | "my_profile" if cost > 0 => {
+                Some(Change::Profile(id))
+            }
             "admin_rename" if cost > 0 => Some(Change::Profile(text(a, "id", 48)?.into())),
             "admin_grant" | "admin_member" => Some(Change::Access(text(a, "id", 48)?.into())),
             "admin_invite"
@@ -510,7 +559,11 @@ impl Call<'_> {
             };
             if !self
                 .db
-                .query("SELECT id FROM identities WHERE id=?", json!([id]))?
+                .query(
+                    "SELECT id FROM identities WHERE id=? UNION ALL
+                     SELECT identity_id FROM user_handles WHERE handle=?",
+                    json!([id, id]),
+                )?
                 .is_empty()
             {
                 return Err(CONFLICT);

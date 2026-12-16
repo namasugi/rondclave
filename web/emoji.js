@@ -91,7 +91,12 @@ window.RondclaveEmoji = (() => {
     grid.setAttribute('aria-label', '絵文字');
     dialog.append(row, bar, grid);
     document.body.append(dialog);
-    const motion = sheetMotion(dialog, row, dismissPicker, { mobile: matchMedia('(max-width: 470px)'), scroll: grid });
+    const mobile = matchMedia('(max-width: 470px)');
+    let settle;
+    const closed = new Promise(resolve => { settle = resolve; });
+    const motion = sheetMotion(dialog, row, dismissPicker, {
+      mobile, scroll: grid, origin: () => mobile.matches ? null : trigger,
+    });
     function dismissPicker() { motion.close(close); }
     dialog.oncancel = e => { e.preventDefault(); dismissPicker(); };
     dialog.onclick = e => {
@@ -102,13 +107,15 @@ window.RondclaveEmoji = (() => {
     dialog.showModal();
     motion.open();
     let data, matches = [];
+    dialog.addEventListener('close', close, { once: true });
     function close() {
-      if (!dialog.open) return;
+      if (!dialog.isConnected) return;
       motion.reset();
       dialog.close();
       dialog.remove();
       dismiss();
       if (trigger.isConnected) trigger.focus({ preventScroll: true });
+      settle();
     }
     function update(next) {
       pressed = next;
@@ -122,8 +129,8 @@ window.RondclaveEmoji = (() => {
       for (const { glyph, label } of matches.slice(offset, offset + 96)) {
         const b = button(glyph, 'plain emoji', () => {
           if (motion.closing) return;
-          close();
-          return choose(glyph);
+          dismissPicker();
+          return choose(glyph, closed, b);
         });
         b.tabIndex = -1;
         b.dataset.emoji = glyph;
@@ -162,7 +169,7 @@ window.RondclaveEmoji = (() => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        return close();
+        return dismissPicker();
       }
       if (!matches.length) return;
       if (e.key === 'ArrowDown') {

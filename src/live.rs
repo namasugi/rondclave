@@ -9,6 +9,7 @@ pub enum Change {
     Room(String),
     Audience(Vec<String>),
     Message(i64),
+    Reads(Vec<i64>),
     Profile(String),
     Access(String),
     Owner,
@@ -34,7 +35,7 @@ impl Call<'_> {
     /// Hibernation attachments hold a signed session lookup key, never the
     /// raw cookie. Rotating the owner's signing secret invalidates the seal.
     pub fn subscribe(&self, token: &str, owner_only: bool) -> Result<Subscriber> {
-        let (viewer, key) = self.session(token, false)?;
+        let (viewer, key) = self.hint_session(token)?;
         if owner_only && viewer != OWNER {
             return Err(FORBIDDEN);
         }
@@ -63,6 +64,7 @@ impl Call<'_> {
             Change::Room(room) => self.room_access(id, room, false).is_ok(),
             // Reactions to posts before an invitation are not visible either.
             Change::Message(seq) => self.message_access(id, *seq, false).is_ok(),
+            Change::Reads(seqs) => self.authored_visible(id, seqs),
             Change::Profile(who) => self.profile_access(id, who).is_ok(),
             Change::Access(who) => id == OWNER || who == id,
             Change::Owner => id == OWNER,

@@ -73,8 +73,16 @@ def login_owner(page, origin):
 
 def open_sidebar(page, method="tap"):
     """Use the same sidebar whether it is docked or a touch drawer."""
+    if page.locator("#management").is_visible():
+        getattr(page.locator("#close-manage"), method)()
+        expect(page.locator("#management")).to_be_hidden()
     if page.evaluate("matchMedia('(max-width: 760px)').matches"):
         drawer = page.locator("#room-drawer")
+        if drawer.is_visible():
+            page.locator("#sidebar").evaluate("""async el => {
+                await Promise.allSettled(el.getAnimations().map(a => a.finished));
+                await new Promise(requestAnimationFrame);
+            }""")
         if not drawer.is_visible():
             getattr(page.locator("#open-drawer"), method)()
         expect(drawer).to_be_visible()
@@ -93,7 +101,10 @@ def close_sidebar(page):
 def sidebar_tap(page, selector, method="tap"):
     open_sidebar(page, method)
     control = page.locator(selector) if isinstance(selector, str) else selector
+    selects_room = control.evaluate("e => !!e.closest('.room-link, .sidebar-hit')")
     getattr(control, method)()
+    if selects_room:
+        expect(page.locator("#room-drawer")).to_be_hidden()
 
 
 def manage_people(page, method="tap"):

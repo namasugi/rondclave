@@ -939,6 +939,40 @@ mod agent_name;
 mod deletion;
 #[path = "access/oidc.rs"]
 mod oidc;
+#[path = "access/user_profile.rs"]
+mod user_profile;
+
+#[test]
+fn receipt_signals_are_idempotent_and_only_for_current_authors() {
+    use rondclave::live::Signal;
+    let h = &mut hub(":memory:");
+    let root = owner(h);
+    let (author, key) = member(h, "author", "write");
+    let (_, bystander) = member(h, "bystander", "read");
+    let r = room(h, "work", true);
+    let msg = ok(h, Auth::Session(&key), "chat_send", post(&r, "note"));
+    let token = root["session"].as_str().unwrap();
+    let viewer = ok(h, Auth::Session(token), "chat_whoami", json!({}));
+    let seen = json!({"room_id":r,"seqs":[msg["seq"],msg["seq"]],"cache":viewer});
+    let reply = call(h, Auth::Session(token), "chat_seen", seen.clone(), NOW);
+    assert_eq!(reply.data, json!({"counts":{}}));
+    let event = reply.change.as_ref().unwrap();
+    assert!(call(h, Auth::Session(token), "chat_seen", seen, NOW)
+        .change
+        .is_none());
+    let subscriber = |key| h.observer(NOW).subscribe(key, false).unwrap();
+    let sender = subscriber(&key);
+    assert_eq!(
+        h.observer(NOW).signal(&sender, event, false),
+        Signal::Refresh
+    );
+    for sub in [subscriber(token), subscriber(&bystander)] {
+        assert_eq!(h.observer(NOW).signal(&sub, event, false), Signal::Skip);
+    }
+    grant(h, &r, &author, "none");
+    grant(h, &r, &author, "write");
+    assert_eq!(h.observer(NOW).signal(&sender, event, false), Signal::Skip);
+}
 
 #[test]
 fn live_recipient_policy_survives_rehydration_but_not_expiry_or_logout() {
@@ -1003,3 +1037,9 @@ fn live_recipient_policy_survives_rehydration_but_not_expiry_or_logout() {
 
 #[path = "access/room_lifecycle.rs"]
 mod room_lifecycle;
+
+#[path = "access/return_lock.rs"]
+mod return_lock;
+
+#[path = "access/attachment_uploads.rs"]
+mod attachment_uploads;

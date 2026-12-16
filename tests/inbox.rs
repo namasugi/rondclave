@@ -842,3 +842,64 @@ fn narrowing_routes_preserves_unrouted_work_without_spending_a_slot_or_blocking_
 
 #[path = "inbox/room_lifecycle.rs"]
 mod room_lifecycle;
+
+#[test]
+fn reader_counts_follow_exact_inbox_pages_not_a_notification_or_cursor() {
+    let h = Hub::new(1);
+    let peer = h.peer();
+    let reads = || {
+        h.db.query(
+            "SELECT seq FROM message_reads WHERE viewer='bot' ORDER BY seq",
+            json!([]),
+        )
+        .unwrap()
+    };
+    let first = h.owner(
+        0,
+        "chat_send",
+        json!({"room_id":h.rooms[0],"body":"月".repeat(8000),"client_msg_id":"full"}),
+    );
+    h.peer_post(1, &peer, false); // Ineligible inside the claimed range.
+    h.bot(
+        2,
+        "chat_send",
+        json!({"room_id":h.rooms[0],"body":"me","client_msg_id":"me","epoch":0}),
+    );
+    let next = h.post(3, 0, true);
+    let wake = h.take(4);
+    h.settle(5, &wake, false);
+    let mut job = h.bot(
+        6,
+        "inbox_claim",
+        json!({"run_id":"turn","batch_id":wake["event"]["batch_id"]}),
+    );
+    assert_eq!(job["status"], "claimed");
+    assert!(reads().is_empty());
+
+    let page = h.bot(7, "inbox_page", job.clone());
+    assert_eq!(page["has_more"], true);
+    assert_eq!(h.bot(8, "inbox_page", job.clone()), page);
+    assert_eq!(reads(), vec![json!({"seq":first["seq"]})]);
+    job["receipt"] = page["receipt"].clone();
+    let mut bad = job.clone();
+    bad["receipt"]["to"] = next["seq"].clone();
+    assert!(h
+        .call(9, Some(Auth::Agent(&h.token)), "inbox_page", bad)
+        .is_err());
+    assert_eq!(reads().len(), 1);
+    h.bot(10, "inbox_page", job);
+    assert_eq!(
+        reads(),
+        vec![json!({"seq":first["seq"]}), json!({"seq":next["seq"]})]
+    );
+    assert_eq!(h.bot(11, "chat_whoami", json!({}))["cursor"], 0);
+    h.owner(12, "chat_delete", json!({"seq":first["seq"]}));
+    assert_eq!(reads(), vec![json!({"seq":next["seq"]})]);
+    let room = &h.rooms[0];
+    h.owner(
+        13,
+        "admin_delete_room",
+        json!({"room_id":room,"confirm_room_id":room,"expected_version":0}),
+    );
+    assert!(reads().is_empty());
+}

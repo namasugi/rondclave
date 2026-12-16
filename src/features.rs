@@ -76,6 +76,7 @@ fn mime(file: &V) -> Result<String> {
 }
 struct FileBodies<'a> {
     original: &'a str,
+    upload: Option<&'a str>,
     thumbnail: Option<&'a str>,
 }
 
@@ -110,7 +111,7 @@ pub(super) struct Extra<'a> {
     contents: Vec<FileBodies<'a>>,
 }
 impl<'a> Extra<'a> {
-    pub fn parse(a: &'a V) -> Result<Self> {
+    pub fn parse(ctx: &Call, actor: &str, session: Option<&str>, a: &'a V) -> Result<Self> {
         let quote = if a["quote_of"].is_null() {
             None
         } else {
@@ -133,12 +134,13 @@ impl<'a> Extra<'a> {
         }
         let files = optional_list(a, "attachments")?;
         if files.len() > MAX_FILES {
-            return Err(TOO_BIG);
+            return Err(Fault("TOO_LONG", "Use up to four attachments"));
         }
         let mut metadata = vec![];
         let mut contents = vec![];
         let mut remaining = MAX_BYTES;
-        for file in files {
+        let mut total = 0;
+        for (slot, file) in files.iter().enumerate() {
             let name = text(file, "name", 180)?;
             if name.trim() == "."
                 || name.trim() == ".."
@@ -150,25 +152,59 @@ impl<'a> Extra<'a> {
                 return Err(INVALID_FILE);
             }
             let mut mime = mime(file)?;
-            let encoded = file["data_base64"].as_str().ok_or(INVALID_FILE)?;
-            if encoded.is_empty() {
-                return Err(INVALID_FILE);
+            let upload = file
+                .get("upload_id")
+                .map(|_| text(file, "upload_id", 64))
+                .transpose()?;
+            let (encoded, size, sha, previewable) = if let Some(id) = upload {
+                if file.get("data_base64").is_some() {
+                    return Err(INVALID_FILE);
+                }
+                let staged = ctx.staged(actor, session.ok_or(FORBIDDEN)?, a, slot, id)?;
+                if file["sha256"] != staged["sha256"] {
+                    return Err(CONFLICT);
+                }
+                (
+                    "",
+                    number(&staged["size"])?,
+                    staged["sha256"].clone(),
+                    staged["raster"] == mime,
+                )
+            } else {
+                let encoded = file["data_base64"].as_str().ok_or(INVALID_FILE)?;
+                if encoded.is_empty() {
+                    return Err(INVALID_FILE);
+                }
+                if encoded.len() > remaining.div_ceil(3) * 4 {
+                    return Err(TOO_BIG);
+                }
+                let bytes = STANDARD.decode(encoded).map_err(|_| INVALID_FILE)?;
+                remaining = remaining.checked_sub(bytes.len()).ok_or(TOO_BIG)?;
+                let previewable = images::raster(&bytes, 8192) == Some(mime.as_str());
+                (
+                    encoded,
+                    bytes.len() as i64,
+                    json!(hex(&Sha256::digest(&bytes))),
+                    previewable,
+                )
+            };
+            total += size;
+            if total > uploads::TOTAL {
+                return Err(uploads::TOO_BIG);
             }
-            if encoded.len() > remaining.div_ceil(3) * 4 {
-                return Err(TOO_BIG);
-            }
-            let bytes = STANDARD.decode(encoded).map_err(|_| INVALID_FILE)?;
-            remaining = remaining.checked_sub(bytes.len()).ok_or(TOO_BIG)?;
-            let previewable = images::raster(&bytes, 8192) == Some(mime.as_str());
             if !previewable && mime.starts_with("image/") {
                 mime = "application/octet-stream".into()
             }
-            let sha = hex(&Sha256::digest(&bytes));
-            let mut meta = json!({"name":name,"mime":mime,"size":bytes.len(),"sha256":sha,"previewable":previewable});
+            let mut meta =
+                json!({"name":name,"mime":mime,"size":size,"sha256":sha,"previewable":previewable});
+            if upload.is_some() {
+                meta["part_bytes"] = json!(uploads::PART);
+            }
             let thumb = thumbnail(file, previewable, &mut meta)?;
             metadata.push(meta);
             contents.push(FileBodies {
                 original: encoded,
+                upload,
                 thumbnail: thumb,
             });
         }
@@ -213,6 +249,14 @@ impl<'a> Extra<'a> {
                 json!([id, seq, data.original]),
             )?;
             *cost += 3;
+            if let Some(upload) = data.upload {
+                ctx.db.one(
+                    "UPDATE attachment_uploads SET file_id=?,session_hash=NULL,expires=NULL
+                    WHERE id=? AND file_id IS NULL AND expires>? RETURNING id",
+                    json!([id, upload, ctx.now]),
+                )?;
+                *cost += 4;
+            }
             if let Some(thumb) = data.thumbnail {
                 ctx.db.run(
                     "INSERT INTO attachment_thumbnails(id,message_seq,data_base64) VALUES(?,?,?)",
@@ -231,12 +275,22 @@ impl<'a> Extra<'a> {
             ]),
         )?;
         *cost += 1;
+        if !self.mentions.is_empty() {
+            let snapshots = ctx.db.query(
+                "INSERT INTO message_handles(seq,handles_json)
+                 SELECT ?,json_group_object(identity_id,handle) FROM user_handles
+                 WHERE active=1 AND identity_id IN (SELECT value FROM json_each(?))
+                 HAVING count(*)>0 RETURNING seq",
+                json!([seq, json!(self.mentions).to_string()]),
+            )?;
+            *cost += snapshots.len() as i64;
+        }
         Ok(())
     }
 }
 
 impl Call<'_> {
-    pub(super) fn attachment(&self, viewer: &str, a: &V) -> Result<V> {
+    pub(super) fn attachment(&self, viewer: &str, a: &V, browser: bool) -> Result<V> {
         let id = text(a, "id", 64)?;
         // Never fetch the large original to fulfill a thumbnail request.
         let thumbnail = match a.get("variant").map(V::as_str) {
@@ -244,16 +298,19 @@ impl Call<'_> {
             Some(Some("thumbnail")) => true,
             _ => return Err(INVALID),
         };
+        // For a verified cache entry re-check the exact authorized row but
+        // keep its large immutable payload entirely on the SQL side.
+        let check = browser && a["cache"]["revision"].is_string();
         let sql = if thumbnail {
-            "SELECT d.data_base64,x.files_json FROM attachment_thumbnails d
+            "SELECT CASE WHEN ?=0 THEN d.data_base64 END AS data_base64,x.files_json FROM attachment_thumbnails d
              JOIN message_features x ON x.seq=d.message_seq JOIN messages m ON m.seq=d.message_seq
              JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq WHERE d.id=? AND a.viewer=? AND m.kind='text'"
         } else {
-            "SELECT d.data_base64,x.files_json FROM attachment_data d
+            "SELECT CASE WHEN ?=0 THEN d.data_base64 END AS data_base64,x.files_json FROM attachment_data d
              JOIN message_features x ON x.seq=d.message_seq JOIN messages m ON m.seq=d.message_seq
              JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq WHERE d.id=? AND a.viewer=? AND m.kind='text'"
         };
-        let mut row = self.db.one(sql, json!([id, viewer]))?;
+        let mut row = self.db.one(sql, json!([i64::from(check), id, viewer]))?;
         let files = list_json(&row["files_json"])?;
         let source = files
             .as_array()
@@ -274,7 +331,33 @@ impl Call<'_> {
         } else {
             source.clone()
         };
-        result["data_base64"] = row["data_base64"].take();
+        if check {
+            if a["cache"]["revision"] != result["sha256"] {
+                return Err(CONFLICT);
+            }
+            return Ok(json!({"not_modified":true,"id":id,"revision":result["sha256"]}));
+        }
+        // Never return a truncated original to a client expecting the
+        // single-part response. A new request authorizes every part.
+        if !thumbnail && result["part_bytes"] == uploads::PART {
+            let part = number(&a["part"])
+                .map_err(|_| Fault("INVALID_INPUT", "Send a zero-based part index"))?;
+            if part > (number(&result["size"])? - 1) / uploads::PART {
+                return Err(INVALID);
+            }
+            let mut chunk = self.db.one(
+                "SELECT p.data_base64 FROM attachment_uploads u JOIN attachment_parts p
+                ON u.id=p.upload_id WHERE u.file_id=? AND p.part=?",
+                json!([id, part]),
+            )?;
+            result["part"] = json!(part);
+            result["data_base64"] = chunk["data_base64"].take();
+        } else {
+            if a.get("part").is_some() {
+                return Err(INVALID);
+            }
+            result["data_base64"] = row["data_base64"].take();
+        }
         Ok(result)
     }
     fn reaction_row(&self, seq: i64) -> Result<V> {
@@ -361,10 +444,14 @@ impl Call<'_> {
             if total >= MAX_REACTIONS {
                 return Err(Fault("TOO_LONG", "Reaction capacity reached"));
             }
-            let actor = self.db.one(
-                "SELECT id,display_name FROM identities WHERE id=?",
+            let mut actor = self.db.one(
+                "SELECT id,display_name,handle FROM public_profiles WHERE id=?",
                 json!([id]),
             )?;
+            // Preserve the address at the time of a reaction for former participants.
+            if actor["handle"] == id {
+                actor.as_object_mut().ok_or(DB)?.remove("handle");
+            }
             if let Some(i) = group {
                 let users = groups[i]["users"].as_array_mut().ok_or(DB)?;
                 users.push(actor);

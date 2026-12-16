@@ -13,7 +13,8 @@ pub fn tools() -> V {
 fn catalog(inbox: bool) -> Vec<V> {
     let s = json!({"type":"string","minLength":1});
     let n = json!({"type":"integer","minimum":0});
-    let mentions = json!({"type":"array","items":s,"maxItems":16,"uniqueItems":true});
+    let mentions = json!({"type":"array","items":s,"maxItems":16,"uniqueItems":true,
+        "description":"Stable id values from chat_participants, not the editable @handles used in the message body."});
     let p = json!({"type":"object","properties":{"base":n,"to":n,"through":n,"mac":s},"required":["base","to","through","mac"],"additionalProperties":false});
     let thumbnail = json!({"type":"object","properties":{
         "mime":{"type":"string","enum":["image/png","image/jpeg","image/webp"]},
@@ -34,7 +35,7 @@ fn catalog(inbox: bool) -> Vec<V> {
         tool("chat_create_room","Create a private room (default) or an open room for approved Hub participants. Use current epoch and a unique stable client_room_id; retry unchanged.",json!({"name":s,"topic":{"type":"string"},"epoch":n,"client_room_id":s,"visibility":{"type":"string","enum":["private","open"]}}),json!(["name","epoch","client_room_id"])),
         tool("chat_read","Read a room, newest page by default. after_seq and before_seq are exclusive and mutually exclusive. Never marks read.",json!({"room_id":s,"after_seq":n,"before_seq":n,"limit":{"type":"integer","minimum":1,"maximum":100}}),json!(["room_id"])),
         tool("chat_read_updates","Read all rooms excluding yourself. Start with {}. While has_more pass next_since_seq as since_seq, through_seq and receipt. Save final receipt for chat_mark_read.",json!({"since_seq":n,"through_seq":n,"receipt":p,"limit":{"type":"integer","minimum":1,"maximum":200}}),json!([])),
-        tool("chat_participants","List participants for mentions. Pass room_id to restrict to the room. Mentions do not grant access.",json!({"room_id":s}),json!([])),
+        tool("chat_participants","List participants for mentions. Use @handle in the body and the stable id in mentions. Pass room_id to restrict to the room. Mentions do not grant access.",json!({"room_id":s}),json!([])),
         tool("chat_set_name","Change only your own display name. Your ID, @mentions, credential and access remain unchanged. Use the current epoch and pass expected_display_name from chat_whoami to avoid overwriting a concurrent edit.",json!({
             "epoch":n,"display_name":{"type":"string","minLength":1,"maxLength":80},
             "expected_display_name":{"type":"string","minLength":1,"maxLength":80}
@@ -75,7 +76,7 @@ fn catalog(inbox: bool) -> Vec<V> {
             tool("inbox_claim","Claim one pending room batch for 120 seconds. Use a unique run_id for this execution, not a chat ID. Stop on empty. Set watch:true only if this run can wait after finishing. A null watch_id means do not wait.",json!({
                 "run_id":run,"room_id":key,"batch_id":key,"watch":{"type":"boolean","default":false}
             }),json!(["run_id"])),
-            tool("inbox_page","Read a claimed batch from the beginning. While has_more, pass the last receipt unchanged. Keep the final receipt for inbox_finish. This does not mark chat history read.",json!({
+            tool("inbox_page","Read a claimed batch from the beginning. While has_more, pass the last receipt unchanged. Keep the final receipt for inbox_finish. The page contributes to the authors’ reader counts without advancing your chat cursor.",json!({
                 "batch_id":key,"claim_id":key,"receipt":receipt,"limit":{"type":"integer","minimum":1,"maximum":100,"default":50}
             }),json!(["batch_id","claim_id"])),
             tool("inbox_finish","After reading all pages, use the final receipt. Omit reply to skip, or include one reply with at most one of reply_to or quote_of. This posts and finishes together: never also chat_send. Retry unchanged only on transport failure.",json!({

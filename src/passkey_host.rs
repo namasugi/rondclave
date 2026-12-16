@@ -146,7 +146,8 @@ pub fn handle(
             step(
                 "auth_finish",
                 &json!({
-                    "ticket":ticket, "id":id, "credential":credential, "stamp":record.data["stamp"]
+                    "ticket":ticket, "id":id, "credential":credential, "stamp":record.data["stamp"],
+                    "lock_on_return":args["lock_on_return"] == true
                 }),
             )
         }

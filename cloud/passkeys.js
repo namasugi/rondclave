@@ -109,5 +109,6 @@ export async function ceremony({ origin, op, args }, step) {
     return denied();
   }
   if (!credential) return denied();
-  return step("auth_finish", { ticket, id, credential, stamp: record.data.stamp });
+  return step("auth_finish", { ticket, id, credential, stamp: record.data.stamp,
+    lock_on_return: args?.lock_on_return === true });
 }

@@ -228,7 +228,12 @@ def exercise(page, session):
     field.fill("下書き")
     get("#pick").set_input_files(notes)
     expect(files).to_have_count(1)
-    get("#pick").set_input_files({**notes, "name": "large.txt", "buffer": b"x" * (1024 * 1024 + 1)})
+    get("#pick").evaluate("""el => {
+        const files = new DataTransfer()
+        files.items.add(new File([new Uint8Array(20 * 1024 * 1024 + 1)], 'large.txt'))
+        el.files = files.files
+        el.dispatchEvent(new Event('change', {bubbles: true}))
+    }""")
     expect(get("#file-error")).to_be_visible()
     expect(files).to_have_count(1)
     expect(field).to_have_value("下書き")

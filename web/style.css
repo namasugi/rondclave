@@ -15,7 +15,6 @@
   --control-radius: 9px 7px 9px 7px / 7px 9px 7px 9px;
   --seal-radius: 46% 54% 49% 51% / 52% 45% 55% 48%;
   --display: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans CJK JP", system-ui, sans-serif;
-  --room-title: "Iowan Old Style", "Palatino Linotype", "Palatino", "Georgia", "Noto Serif", "Times New Roman", "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font: 15px/1.6 var(--display);
   background: var(--ink);
@@ -72,7 +71,7 @@ button, input, textarea, select, label, .row, .who { min-width: 0 }
 }
 .plain { background: transparent; border: 0; padding: 0; width: 44px; color: var(--muted) }
 .mini { padding: 6px 11px; min-height: 44px; font-size: 13px; color: var(--print) }
-.icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8 }
+.icon { width: 20px; height: 20px; flex: none }
 .brand { display: flex; align-items: center; font: 700 29px/1.15 var(--display); letter-spacing: -.045em; gap: 11px }
 .brand img { display: block; width: 36px; height: 36px }
 .card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 24px; border: 1px solid var(--line); border-radius: 2px; background: var(--shell) }
@@ -103,9 +102,8 @@ button, input, textarea, select, label, .row, .who { min-width: 0 }
 #status.unknown::before { background: var(--accent) }
 #control { background: var(--tile); color: var(--accent); border: 1px solid currentColor; padding-inline: 16px }
 #control:disabled { border-color:var(--line); color:var(--muted); background:var(--paper) }
-#control::before { content: ""; width: 4px; height: 12px; border: solid currentColor; border-width: 0 3px; border-radius: 1px }
+#control .icon { width:17px; height:17px; margin-inline:-2px }
 #control.resume { background: var(--text); color: var(--tile) }
-#control.resume::before { border-width: 7px 0 7px 11px; border-color: transparent transparent transparent currentColor; height: 0 }
 .notices { grid-area: notice; max-height: 21dvh; overflow-y: auto; overscroll-behavior-y: contain }
 #alert, #control-note { background: var(--red-dim); color: var(--warning); padding: 8px 16px; font-size: 14px; text-align: center; overflow-wrap: anywhere }
 #control-note { font-weight: 600 }
@@ -140,13 +138,23 @@ button, input, textarea, select, label, .row, .who { min-width: 0 }
 .room-label { padding: 8px 4px 7px 5px }
 .room-label h2, .speaker-head h2, #info-grip h2 { font-size: 15px; color: var(--muted) }
 #room-count, #speaker-count { font: italic 15px var(--display); color: var(--subtle); margin-left: 5px }
-#create { padding: 14px; margin: 0 0 9px; gap: 12px; background: var(--tile); border-color: var(--edge); border-radius: 2px }
+#create { display:grid; grid-template-columns:minmax(0,1fr); padding:20px; gap:12px; overflow:auto; overscroll-behavior:contain }
+#create-grip { position:sticky; top:-20px; padding:10px 0; background:var(--tile); z-index:1 }
 #create button { padding: 6px 9px; font-size: 13px }
 #identity {
   display:flex; align-items:center; gap:10px; min-width:0; padding:5px 1px;
 }
 #identity .who { flex:0 1 auto; min-width:0 }
 #identity-role { flex:none; color:var(--subtle); font-size:13px }
+#edit-profile { margin-inline-start:auto; color:var(--print) }
+#profile-editor { display:grid; gap:10px; grid-template-columns:minmax(0,1fr) }
+.profile-address { position:relative }
+.profile-address span { position:absolute; inset:50% auto auto 12px; translate:0 -50%; color:var(--muted); pointer-events:none }
+#profile-handle { padding-left:32px }
+#profile-format { margin-top:-4px; color:var(--muted) }
+#profile-error:empty { display:none }
+#profile-editor .row { justify-content:flex-end; flex-wrap:wrap }
+#profile-save { min-width:80px }
 #manage-people { justify-self:start }
 .who { display: grid; line-height: 1.55; font-size: 14px }
 .who bdi { font-size: 13px; color: var(--muted); font-weight: 400 }
@@ -180,7 +188,9 @@ main { position:relative; grid-area:main; background:var(--ink) }
   position:absolute; grid-area:2 / 1 / 3 / -1; inset:auto var(--gutter) 8px auto; z-index:1;
   gap:5px; background:var(--ink); color:var(--accent);
 }
-#latest .icon { width:16px; height:16px }
+#latest { width:44px; height:44px; border-radius:50%; padding:0; box-shadow:0 3px 16px var(--board-shadow) }
+#latest .icon { width:23px; height:23px }
+.folio .icon { width:16px; height:16px }
 #composer {
   display: grid; grid-template: minmax(0, 1fr) auto auto / minmax(0, 1fr); grid-row: -2 / -1; min-width: 0;
   padding: 10px var(--gutter) calc(16px + var(--bottom)); max-height: calc(var(--screen-height, 100dvh) * .52);
@@ -191,7 +201,6 @@ main { position:relative; grid-area:main; background:var(--ink) }
 #body { font-size: 16px; line-height: 25px; border: none; background: transparent; outline: 0; padding: 10px 8px; resize: none; max-height: 21dvh; min-height: 45px; overflow-y: auto; overscroll-behavior: contain }
 #hide-keys { display: none }
 #send { min-height: 44px; min-width: 44px; padding-inline: 14px; gap: 6px; border: 0 }
-#send .icon { stroke-width: 2.3 }
 #replying, #send-error { font-size: 14px; color: var(--accent); margin-bottom: 7px; padding-left: 9px; border-left: 2px solid var(--accent) }
 #send-error { color: var(--warning) }
 #cancel-reply { font-size: 22px }
@@ -211,11 +220,20 @@ main { position:relative; grid-area:main; background:var(--ink) }
 .message.mine .message-line { flex-direction:row-reverse }
 .message .entry {
   display:grid; justify-items:start; grid-template-columns:minmax(0,1fr);
-  min-width:0; max-width:min(76%,42rem); flex:0 1 auto;
+  min-width:0; max-width:min(100%,calc(42rem + 44px)); flex:0 1 auto;
 }
-.message.mine .entry { justify-items:end }
-.message-line > .avatar, .message-line > .post-actions { margin-top:20px }
-.message.continued .message-line > :is(.avatar,.post-actions) { margin-top:0 }
+.message.mine .entry { justify-items:end; max-width:min(100%,calc(42rem + 88px)) }
+.message-line > .avatar { margin-top:20px }
+.message.continued .message-line > .avatar { margin-top:0 }
+.bubble-line { display:flex; align-items:flex-start; max-width:100%; min-width:0 }
+.message.mine .bubble-line { flex-direction:row-reverse }
+.delivery {
+  flex:none; align-self:flex-end; display:grid; justify-items:end; min-width:3.5em;
+  margin-block-end:2px; font-size:12px; line-height:1.35; color:var(--subtle);
+  font-variant-numeric:tabular-nums; white-space:nowrap;
+}
+.bubble + .delivery { margin-inline-end:6px }
+.read-count:empty { display:none }
 .message.continued .avatar { visibility:hidden }
 .bubble {
   width:fit-content; max-width:100%; min-width:0; padding:9px 12px;
@@ -243,7 +261,7 @@ main { position:relative; grid-area:main; background:var(--ink) }
   display: grid; place-items: center; width: 38px; height: 38px; flex: none;
   border-block: 1px solid currentColor; font: italic 700 24px/1 var(--display);
 }
-.avatar .icon { width: 62%; height: 62%; stroke-width: 1.7 }
+.avatar .icon { width: 62%; height: 62% }
 .meta { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; color: var(--muted); line-height: 1.5; font-size: 13px; overflow-wrap: anywhere; margin-bottom: 3px }
 .meta strong { color: var(--text); font-weight: 700; font-size: 15px; unicode-bidi: isolate }
 .meta time { font-size: 12px; color: var(--subtle); font-variant-numeric: tabular-nums }
@@ -274,7 +292,7 @@ main { position:relative; grid-area:main; background:var(--ink) }
 .react-who p { margin-top: 10px; font-size: 13px }
 .emoji-picker { display: grid; grid-template-columns: repeat(8, 44px); justify-content: start }
 .emoji, .reaction { font-size: 19px }
-.emoji-more { font-size: 24px; line-height: 1; padding-bottom: 10px }
+.emoji-more { padding:0 }
 .emoji, .emoji-more { border-radius: 7px; overflow: hidden; white-space: nowrap }
 #emoji-dialog {
   --visible: var(--screen-height, 100dvh);
@@ -395,7 +413,6 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
     content:""; position:absolute; top:9px; right:8px; width:8px; height:8px; pointer-events:none;
     border-radius:var(--seal-radius); background:var(--accent); box-shadow:0 0 0 2px var(--paper);
   }
-  #create { padding: 18px }
   #room .pane-header, .pane .pane-header { padding:7px 10px 7px 58px; min-height:58px }
   .pane-header h1 { font-size:18px }
   .content { padding: 18px 16px }
@@ -419,7 +436,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   .note { font-size: 12px; margin-top: 5px }
   #room-info { top: auto; max-height: 88%; width: 100%; padding: 0 22px calc(24px + var(--bottom)); border-radius: 16px 16px 0 0 }
   #info-grip { position: sticky; top: 0; z-index: 1; padding-top: 16px; background: var(--shell) }
-  #create-grip { position: relative; padding: 18px 0 4px; margin-top: -14px }
+  #create-grip { padding:22px 0 8px; margin-top:-20px }
   .grip::before {
     content: ""; position: absolute; width: 38px; height: 4px; left: calc(50% - 19px);
     top: 9px; border-radius: 4px; background: var(--edge);
@@ -457,17 +474,15 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   :is(#room,.pane) .pane-header { padding-block:2px; min-height:48px }
   #open-drawer { top:2px }
   .room-info p, .note { display: none }
-  #composer { padding-block: 5px; max-height: 49dvh }
+  #composer { padding-block:5px max(5px,var(--bottom)); max-height:49dvh }
   #body { max-height: 15dvh }
   #login { padding-block: 18px; gap: 12px }
 }
-:is(#room-info[data-sheet], #inbox-card, #emoji-dialog) .grip {
+:is(#room-info[data-sheet], #inbox-card, .layer-card, #emoji-dialog) .grip {
   touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none;
 }
 .grip:active { cursor: grabbing }
-#create { transform-origin: top }
 @media (max-width: 760px) {
-  #create-grip { touch-action: none; user-select: none; -webkit-user-select: none }
   .emoji-grip::before { display: none }
 }
 @media (max-width: 470px) {
@@ -486,14 +501,14 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #login .wordmark { width:160px; height:48px }
 #gate { background:var(--shell) }
 #title, #context-name {
-  font-family:var(--room-title); font-weight:600; letter-spacing:.02em;
+  font-family:var(--display); font-weight:600; letter-spacing:.005em;
 }
 #status::before { width:7px; height:7px; border-radius:65% 40% 48% 50% }
 #status.paused::before, #status.unknown::before { background:var(--accent) }
 .room-label h2 { font-size:17px; color:var(--text) }
 #room-count,#speaker-count { font:700 21px/1.1 var(--pencil); color:var(--subtle) }
 
-/* The room boards carry the handwriting, not the navigation controls. */
+/* The same ink weight carries from boards to small navigation glyphs. */
 :is(#rooms,#sidebar-results) { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; padding:2px 1px 4px }
 :is(#rooms,#sidebar-results) > p { padding:6px 4px; font-size:14px }
 :is(#rooms,#sidebar-results) > :is(.room-link,.room-tile,.sidebar-hit) {
@@ -511,7 +526,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 .room-link .folio { color:var(--muted); flex:none; min-width:23px; font:700 19px/1.15 var(--pencil); transform:rotate(-5deg) }
 .room-link .room-name, .sidebar-hit .room-name {
   position:relative; max-width:100%; min-width:0; padding-block:4px 5px;
-  font:inherit; font-family:var(--room-title); letter-spacing:.02em;
+  font:inherit; letter-spacing:.005em;
 }
 .sidebar-hit { display:grid; justify-content:stretch; gap:0; padding:5px 10px; text-align:start }
 .sidebar-hit .room-name { white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
@@ -548,7 +563,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #sidebar-tools button { width:46px; min-height:44px }
 #sidebar-tools button[aria-expanded="true"], #sidebar-tools button[aria-current] { color:var(--accent); background:var(--spot) }
 #sidebar-tools #add-room { color:var(--accent) }
-#add-room .icon { width:23px; height:23px; stroke-width:2.15 }
+#add-room .icon { width:23px; height:23px }
 #drawer-fold { display:none }
 @media (prefers-reduced-motion:no-preference) {
   #sidebar-search { transition:grid-template-rows .23s cubic-bezier(.24,.78,.3,1), opacity .16s ease, visibility 0s linear .23s }
@@ -602,7 +617,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 }
 .avatar { position:relative; font:700 32px/1 var(--pencil); border:0; rotate:-8deg }
 .avatar.mine { color:var(--accent); background:transparent; rotate:4deg }
-.avatar.mine .icon { width:84%; height:84%; stroke-width:1.6 }
+.avatar.mine .icon { width:84%; height:84% }
 .tone0,#room-info .tone0 { color:var(--mark-a); rotate:-5deg }
 .tone1,#room-info .tone1 { color:var(--mark-b); rotate:6deg }
 .tone2,#room-info .tone2 { color:var(--mark-c); rotate:-8deg }
@@ -611,7 +626,21 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 .meta strong { font-size:15px }
 .quote { font-size:14px; border-left:1.5px solid var(--edge); margin:6px 0 3px; min-height:32px }
 .quote.explicit { background:var(--spot); color:var(--text); border-left:2px solid var(--accent) }
-.reaction { background:var(--paper); border:1px solid transparent }
+.reaction { background:var(--paper); border:1px solid transparent; column-gap:.24em }
+.reaction-glyph { display:inline-block; line-height:1; transform-origin:50% 76%; pointer-events:none }
+.reaction-count { pointer-events:none }
+:is(.emoji,.reaction)[data-pick-pending] { background:var(--spot) }
+.reaction-exit {
+  display:inline-flex; flex:none; align-items:center; justify-content:center;
+  font-size:15px; line-height:1.2; font-variant-numeric:tabular-nums;
+  color:var(--text); background:var(--paper); border-radius:var(--control-radius);
+  border:1px solid transparent; pointer-events:none; user-select:none;
+}
+.reaction-exit[data-stamped] { color:var(--accent); border-color:currentColor; background:var(--red-dim) }
+@media(prefers-reduced-motion:no-preference) {
+  :is(.reaction,.emoji,.emoji-more):enabled { transition:scale .15s ease-out }
+  :is(.reaction,.emoji,.emoji-more):enabled:active { scale:.86; transition-duration:.055s }
+}
 .reaction[aria-pressed="true"], .emoji[aria-pressed="true"] {
   position:relative; color:var(--accent); border:1px solid currentColor; background:var(--red-dim);
 }
@@ -821,23 +850,28 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #inbox-method, #inbox-note { font-size:13px }
 #inbox-note:empty { display:none }
 #review-invites { background:none; color:var(--accent); justify-self:start; border:0; padding-inline:0 }
-#notifications {
+#notifications, .layer {
   position:fixed; inset:var(--screen-top,0px) 0 auto; margin:0; width:100%; max-width:none;
   height:var(--screen-height,100dvh); max-height:none; overflow:hidden; border:none;
   padding:max(18px,var(--safe-top)) 20px max(18px,var(--bottom));
   background:transparent; color:var(--text);
 }
-#notifications[open] { display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); place-items:center }
-#notifications::backdrop { background:transparent }
-#inbox-shade { position:absolute; inset:0; background:rgb(12 16 18 / 38%); pointer-events:none }
-#inbox-card {
+#notifications[open], .layer[open] { display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); place-items:center }
+#notifications::backdrop, .layer::backdrop { background:transparent }
+#inbox-shade, .layer-shade { position:absolute; inset:0; background:rgb(12 16 18 / 38%); pointer-events:none }
+#inbox-card, .layer-card {
   position:relative; display:flex; flex-direction:column; width:min(458px,100%); max-height:min(680px,100%);
   border-radius:16px; background:var(--tile); box-shadow:0 16px 54px #0002; overflow:hidden;
 }
-#inbox-grip { position:relative; display:flex; align-items:center; flex:none; padding:10px 10px 10px 22px }
-#inbox-title { display:flex; align-items:center; gap:10px; margin-right:auto; font-size:20px; font-weight:600 }
+#inbox-grip, #manage-grip { position:relative; display:flex; align-items:center; flex:none; padding:10px 10px 10px 22px }
+#inbox-title, #settings-title { display:flex; align-items:center; gap:10px; margin-right:auto; font-size:20px; font-weight:600 }
 #inbox-title .icon { color:var(--accent); width:22px; height:22px }
-#inbox-card #alert { flex:none; max-height:min(6em,24%); overflow:auto; overscroll-behavior:contain }
+#inbox-card #alert, .layer-card #alert { flex:none; max-height:min(6em,24%); overflow:auto; overscroll-behavior:contain }
+#inbox-card { min-height:min(188px,92%) }
+#manage-card { width:min(724px,100%); height:min(860px,100%); max-height:100% }
+#manage-card .pane { grid-template-rows:minmax(0,1fr); flex:auto; height:auto; background:var(--ink) }
+#settings-title { margin-block:0 }
+#manage-back { margin-left:-10px; margin-right:6px }
 #inbox-scroll { flex:1 1 auto; padding:16px 24px 8px; overflow:auto; overscroll-behavior:contain; background:var(--ink) }
 #inbox-scroll h3 { font-size:14px; font-weight:600; color:var(--muted); margin-bottom:12px }
 #inbox-scroll:has(#pending-invites:empty) h3 { display:none }
@@ -845,9 +879,11 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #inbox-clear:not([hidden]) + #inbox-status { text-align:center }
 #inbox-status { padding:8px 0 24px; color:var(--text); font-size:15px }
 @media(max-width:760px) {
-  #notifications { padding:max(12px,var(--safe-top)) 0 0 }
-  #inbox-card { align-self:end; width:100%; max-height:92%; border-radius:16px 16px 0 0 }
-  #inbox-grip { padding:16px max(10px,env(safe-area-inset-right,0px)) 8px max(20px,env(safe-area-inset-left,0px)) }
+  #notifications, .layer { padding:max(12px,var(--safe-top)) 0 0 }
+  #inbox-card, .layer-card { align-self:end; width:100%; max-height:92%; border-radius:16px 16px 0 0 }
+  #inbox-grip, #manage-grip { padding:16px max(10px,env(safe-area-inset-right,0px)) 8px max(20px,env(safe-area-inset-left,0px)) }
+  #manage-card { height:96%; max-height:96%; width:100% }
+  #create { padding-inline:max(20px,env(safe-area-inset-left)) max(20px,env(safe-area-inset-right)); padding-bottom:calc(16px + var(--bottom)) }
   #inbox-scroll { padding:16px max(20px,env(safe-area-inset-right,0px)) calc(8px + var(--bottom)) max(20px,env(safe-area-inset-left,0px)) }
   #inbox-scroll:has(.approval-number:focus) { scroll-padding-block:16px }
 }
@@ -887,14 +923,16 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   #grant .access-row > label { flex-basis:140px }
 }
 
-/* Stop horizontal scroll chaining where supported, not Safari's own
-   screen-edge navigation. Keep overflow inside code and tables scrollable. */
+/* Suppress scroll chaining on every screen; nested code and tables retain
+   native horizontal scrolling. OS gestures outside the page are not ours. */
+html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room-info, #inbox-scroll {
+  overscroll-behavior-x:none;
+}
 @media (max-width:760px), (pointer:coarse) {
-  html, body, #feed, #room-drawer :is(#sidebar,.sidebar-body) { overscroll-behavior-x:none }
   :root:not([data-zoomed]) :is(#app,dialog[open]) { touch-action:pan-x pan-y }
 }
 @media (max-width:760px) {
-  :root:not([data-zoomed]) #feed { touch-action:pan-y }
+  :root:not([data-zoomed]) :is(#welcome,#feed) { touch-action:pan-y }
   :root:not([data-zoomed]) #room .pane-header { touch-action:none }
 }
 #room-drawer {
@@ -903,6 +941,8 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   background:transparent; color:var(--text); overscroll-behavior:none;
 }
 #room-drawer::backdrop { background:transparent }
+#room-drawer #sidebar { transform-origin:right center }
+#split main { transform-origin:left center }
 #drawer-shade {
   position:absolute; inset:0; background:rgb(12 16 18 / 38%); pointer-events:none;
 }
@@ -936,7 +976,29 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   border:1px solid var(--edge); border-radius:15px 15px 15px 9px;
   background:var(--ink); color:var(--text); overflow:auto; overscroll-behavior:contain;
 }
+#room-actions[data-menu] {
+  position:fixed; margin:0; inset:auto; width:min(238px,calc(100% - 32px)); padding:0; border:none;
+  border-radius:18px 17px 17px 14px; background:var(--tile);
+  box-shadow:0 4px 12px var(--board-shadow), 0 20px 52px var(--board-shadow);
+}
+#room-actions[data-menu] .room-modal-card { position:relative; padding:7px }
+#room-actions[data-menu] h2 {
+  margin:0; padding:9px 42px 10px 11px; color:var(--muted); font:600 15px/1.4 var(--display);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+#room-actions[data-menu] .room-modal-body { gap:1px }
+#room-actions[data-menu] .room-op {
+  min-height:46px; padding:8px 11px; font-size:15px; font-weight:550; gap:14px; border:0;
+}
+#room-actions[data-menu] .room-op .icon { width:21px; height:21px }
+#room-actions[data-menu] .room-op:is(:active,:focus-visible) { background:var(--spot) }
+#room-actions[data-menu] .room-cancel {
+  position:absolute; top:4px; right:4px; width:44px; padding:0; border:none; background:transparent; color:var(--muted);
+}
+#room-actions[data-menu] .room-cancel .icon { width:17px; height:17px }
+.room-tile[data-context] { background:var(--tile); border-radius:12px 10px 13px 12px }
 .room-modal::backdrop { background:rgb(12 16 18 / 38%) }
+#room-actions[data-menu]::backdrop { background:rgb(12 16 18 / 18%) }
 .room-modal-card { padding:18px; min-width:0 }
 .room-modal-card h2 { margin:0 0 8px; overflow-wrap:anywhere }
 .room-modal-body { display:grid; gap:6px }
@@ -950,7 +1012,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 .room-modal p { margin:4px 0; overflow-wrap:anywhere }
 .room-modal .room-error { margin-top:8px }
 .room-modal .room-footer { justify-content:flex-end; margin-top:8px; flex-wrap:wrap }
-.room-delete-name { font-family:var(--room-title); font-size:1.12rem; font-weight:700 }
+.room-delete-name { font-family:var(--display); font-size:1.12rem; font-weight:700 }
 .room-delete-warning,.room-hold-instruction { font-size:.9rem }
 .room-hold-instruction { color:var(--subtle) }
 .room-hold {
@@ -977,7 +1039,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 .room-more { min-width:44px; min-height:44px }
 @media(prefers-reduced-motion:no-preference) {
   .room-hold[data-holding]::before { transition:transform 1.05s linear }
-  .room-modal[open] { animation:roomModalIn .19s cubic-bezier(.2,.8,.3,1) }
+  .room-modal[open]:not([data-menu]) { animation:roomModalIn .19s cubic-bezier(.2,.8,.3,1) }
   @keyframes roomModalIn { from { opacity:0; translate:0 9px } to { opacity:1; translate:0 0 } }
 }
 @media(max-width:520px) {
@@ -1014,4 +1076,56 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 @media(max-width:520px) {
   #archive-history { width:100% }
   .archived-feed { max-height:min(66dvh,540px) }
+}
+
+
+/* Home-screen layouts reserve the home gesture inset once, not on top of
+   the usual gutter. The keyboard takes its place while typing. */
+:root[data-installed]:not([data-typing]) #composer { padding-bottom:max(10px,var(--bottom)) }
+:root[data-installed]:not([data-typing]) #sidebar { padding-bottom:0 }
+:root[data-installed]:not([data-typing]) .sidebar-footer { padding-bottom:max(10px,var(--bottom)) }
+
+/* The transcript scrolls under the floating controls, including behind
+   the status area in standalone mode. Leave room for the first message. */
+@media (max-width:760px) {
+  #app button, #gate button, dialog button, #sidebar-tools,
+  #rooms > .room-tile, #sidebar-results > .sidebar-hit { border-color:transparent !important }
+  #app:has(#split[data-page="room"]):not(:has(#split > .notices > :not([hidden]))) {
+    --roof:var(--safe-top);
+    padding-top:0;
+  }
+  #split[data-page="room"] main { --bar:calc(60px + var(--roof,0px)) }
+  #room { grid-template-rows:0 minmax(0,1fr) auto auto }
+  #room > #feed { grid-row:2; padding-top:calc(var(--bar) + 10px); scroll-padding-top:calc(var(--bar) + 10px) }
+  #room > .pane-header {
+    position:absolute; inset:0 0 auto; z-index:1; display:flex; align-items:center;
+    padding:var(--roof,0px) 64px 0; height:var(--bar); min-height:0; pointer-events:none;
+  }
+  #room > .pane-header::before {
+    content:""; position:absolute; inset:0 0 -24px; z-index:-1;
+    background:linear-gradient(var(--ink),transparent);
+    -webkit-backdrop-filter:blur(15px); backdrop-filter:blur(15px);
+    -webkit-mask-image:linear-gradient(#000 0 calc(var(--roof,0px) + 22px),#000d calc(100% - 40px),transparent);
+    mask-image:linear-gradient(#000 0 calc(var(--roof,0px) + 22px),#000d calc(100% - 40px),transparent);
+  }
+  @supports (backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px)) {
+    #room > .pane-header::before { background:color-mix(in srgb, var(--ink) 41%, transparent) }
+  }
+  #room #description { display:none }
+  #room #title { margin:0; font-size:19px; text-shadow:0 1px 3px var(--ink) }
+  #room #title[data-faded]:not(:focus-visible) { opacity:0 }
+  #split[data-page="room"] :is(#open-drawer,#peek-mobile) {
+    z-index:2; display:inline-flex; position:absolute; top:calc(8px + var(--roof,0px)); height:44px;
+    border-radius:50%; color:var(--print); background:var(--tile); pointer-events:auto;
+    box-shadow:0 2px 10px var(--board-shadow);
+  }
+  #room #peek-mobile { right:10px }
+  #split[data-page="room"] #open-drawer { left:10px }
+  #peek-mobile .icon { width:23px; height:23px }
+  @media (prefers-reduced-motion:no-preference) {
+    #room #title[data-faded] { transition:opacity .46s ease-out }
+  }
+  @media (forced-colors:active) {
+    #app button, #gate button, dialog button { border-color:ButtonText !important }
+  }
 }

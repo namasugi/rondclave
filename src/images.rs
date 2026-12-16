@@ -3,7 +3,7 @@
 // bounded dimensions and a matching MIME. This is not a malware scanner and
 // does not attempt to decode user content in the Hub.
 fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
-    if !data.starts_with(&[255, 216]) || !data.ends_with(&[255, 217]) {
+    if !data.starts_with(&[255, 216]) {
         return None;
     }
     let mut rest = &data[2..];
@@ -50,7 +50,7 @@ fn webp_frame(chunk: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-fn inspect(bytes: &[u8], max_edge: u32) -> Option<(&'static str, (u32, u32))> {
+fn inspect_head(bytes: &[u8], size: usize, max_edge: u32) -> Option<(&'static str, (u32, u32))> {
     let bounded = |kind, (w, h): (u32, u32)| {
         ((1..=max_edge).contains(&w)
             && (1..=max_edge).contains(&h)
@@ -60,16 +60,10 @@ fn inspect(bytes: &[u8], max_edge: u32) -> Option<(&'static str, (u32, u32))> {
     let le16 = |n: usize| u16::from_le_bytes([bytes[n], bytes[n + 1]]) as u32;
     let le24 = |n: usize| le16(n) + ((bytes[n + 2] as u32) << 16);
     let be32 = |n: usize| u32::from_be_bytes([bytes[n], bytes[n + 1], bytes[n + 2], bytes[n + 3]]);
-    if bytes.len() >= 45
-        && bytes.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
-        && bytes.ends_with(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82")
-    {
+    if bytes.len() >= 45 && bytes.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR") {
         return bounded("image/png", (be32(16), be32(20)));
     }
-    if bytes.len() >= 14
-        && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"))
-        && bytes.ends_with(&[0x3b])
-    {
+    if bytes.len() >= 14 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
         return bounded("image/gif", (le16(6), le16(8)));
     }
     if let Some(size) = jpeg_dimensions(bytes) {
@@ -78,7 +72,7 @@ fn inspect(bytes: &[u8], max_edge: u32) -> Option<(&'static str, (u32, u32))> {
     if bytes.len() >= 25
         && &bytes[..4] == b"RIFF"
         && &bytes[8..12] == b"WEBP"
-        && u32::from_le_bytes(bytes[4..8].try_into().ok()?) as usize == bytes.len() - 8
+        && u32::from_le_bytes(bytes[4..8].try_into().ok()?) as usize == size - 8
     {
         let size = match &bytes[12..16] {
             b"VP8X" if bytes.len() >= 30 => (le24(24) + 1, le24(27) + 1),
@@ -87,6 +81,24 @@ fn inspect(bytes: &[u8], max_edge: u32) -> Option<(&'static str, (u32, u32))> {
         return bounded("image/webp", size);
     }
     None
+}
+
+pub(super) fn raster_head(bytes: &[u8], size: usize) -> Option<&'static str> {
+    inspect_head(bytes, size, 8192).map(|(mime, _)| mime)
+}
+
+pub(super) fn raster_end(mime: &str, suffix: &[u8]) -> bool {
+    match mime {
+        "image/jpeg" => suffix.ends_with(&[255, 217]),
+        "image/gif" => suffix.ends_with(&[0x3b]),
+        "image/png" => suffix.ends_with(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"),
+        "image/webp" => true,
+        _ => false,
+    }
+}
+
+fn inspect(bytes: &[u8], max_edge: u32) -> Option<(&'static str, (u32, u32))> {
+    inspect_head(bytes, bytes.len(), max_edge).filter(|(mime, _)| raster_end(mime, bytes))
 }
 
 pub(super) fn raster(bytes: &[u8], max_edge: u32) -> Option<&'static str> {

@@ -418,6 +418,7 @@ fn handle(mut req: Request, state: &Shared) {
                 include_bytes!("../web/manifest.webmanifest"),
             ),
             "/logo.svg" => ("image/svg+xml", include_bytes!("../web/logo.svg")),
+            "/ink-icons.svg" => ("image/svg+xml", include_bytes!("../web/ink-icons.svg")),
             "/favicon.svg" => ("image/svg+xml", include_bytes!("../web/favicon.svg")),
             "/favicon-32.png" => ("image/png", include_bytes!("../web/favicon-32.png")),
             "/apple-touch-icon.png" => ("image/png", include_bytes!("../web/apple-touch-icon.png")),
@@ -450,10 +451,32 @@ fn handle(mut req: Request, state: &Shared) {
     if req.method() != &Method::Post || content.split(';').next() != Some("application/json") {
         return reject(req, 400, "INVALID_INPUT");
     }
+    let bearer = req.headers().iter().any(|h| h.field.equiv("Authorization"));
+    let guarded;
+    let session = if !bearer
+        && !matches!(op, "providers" | "start")
+        && req
+            .headers()
+            .iter()
+            .any(|h| h.field.equiv("X-Rondclave-Screen"))
+    {
+        let key = header(&req, "X-Rondclave-Screen");
+        if !same
+            || session.is_none()
+            || key.len() != 64
+            || !key.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return reject(req, 401, "UNAUTHORIZED");
+        }
+        guarded = format!("{}{key}", session.unwrap_or_default());
+        Some(guarded.as_str())
+    } else {
+        session
+    };
     let auth = header(&req, "Authorization");
     // An explicitly supplied credential must not silently fall back to the
     // browser session if it is malformed or duplicated.
-    let auth = if req.headers().iter().any(|h| h.field.equiv("Authorization")) {
+    let auth = if bearer {
         if ceremony {
             return reject(req, 401, "UNAUTHORIZED");
         }
@@ -479,6 +502,7 @@ fn handle(mut req: Request, state: &Shared) {
     };
     let max = match op {
         "chat_send" => MAX_SEND,
+        "chat_upload" => 1040 * 1024,
         "chat_set_avatar" => 192 * 1024,
         _ => MAX_BODY,
     };

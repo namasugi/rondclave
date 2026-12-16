@@ -40,7 +40,7 @@ fn build_polling_tools() -> Vec<V> {
             ));
         }
         t["annotations"] = json!({
-            "readOnlyHint":t["name"]=="chat_whoami" || t["name"]=="inbox_page",
+            "readOnlyHint":t["name"]=="chat_whoami",
             "destructiveHint":t["name"]=="inbox_finish"
         });
     }

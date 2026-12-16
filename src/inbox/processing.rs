@@ -394,7 +394,7 @@ impl Call<'_> {
                 reply["epoch"] = b["epoch"].clone();
                 reply["client_msg_id"] =
                     json!(sign(self.owner_hash, json!(["inbox-post", b["batch_id"]])));
-                let sent = self.send(text(b, "agent_id", 48)?, &reply, state, cost)?;
+                let sent = self.send(text(b, "agent_id", 48)?, None, &reply, state, cost)?;
                 reply_seq = sent["seq"].clone();
             }
             self.db.run(

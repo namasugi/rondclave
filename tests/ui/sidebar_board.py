@@ -34,7 +34,7 @@ def exercise(page, session):
 
     page.context.add_cookies([session])
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
-    expect(sidebar).to_be_hidden()
+    expect(sidebar).to_be_visible()
     expect(get("#welcome h1")).to_have_accessible_name("Rondclave")
     sidebar_tap(page, chosen)
     expect(get("#title")).to_have_text("編集室")
@@ -125,7 +125,7 @@ def exercise(page, session):
     expect(field).to_be_hidden()
     fits(get("#sidebar-tools"), 1280, 780)
     sidebar_tap(page, "#sidebar-manage")
-    expect(get("#settings h1")).to_have_text("管理")
+    expect(get("#settings-title")).to_have_text("管理")
     expect(get("#settings #identity-role")).to_have_text("オーナー")
     expect(get("#settings #manage-people")).to_be_visible()
     if folder := os.environ.get("RCLV_BOARD_SCREENSHOTS"):

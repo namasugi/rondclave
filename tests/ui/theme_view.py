@@ -116,7 +116,8 @@ def exercise(page, session):
     page.context.add_cookies([session])
     page.reload()
     expect(get("#welcome h1")).to_have_accessible_name("Rondclave")
-    expect(get("#sidebar")).to_be_hidden()
+    expect(get("#sidebar")).to_be_visible()
+    close_sidebar(page)
     touch_targets(page, ["#open-drawer"])
     page.emulate_media(reduced_motion="reduce")
     sidebar_tap(page, "#sidebar-search-toggle")
@@ -135,6 +136,7 @@ def exercise(page, session):
     choose("light", "light")
     device("dark")
     appearance("light", "light")
+    sidebar_tap(page, "#sidebar-manage")
     choose("system", "dark")
     page.reload()
     appearance("system", "dark")
@@ -151,7 +153,7 @@ def exercise(page, session):
         for width, height in ((1320, 820), (320, 568)):
             layout(page, width, height)
             touch_targets(page, ["#attach", "#mention", "#send", ".more"])
-            contrast(page, [".markdown p", ".markdown a", ".markdown code", ".meta time",
+            contrast(page, [".markdown p", ".markdown a", ".markdown code", ".delivery time", ".read-count",
                             "#status", "#control", "#body", "#send", "#attach", "#mention"])
         expect(get("#body")).to_have_value("残す下書き")
     assert not errors, errors

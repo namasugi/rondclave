@@ -26,7 +26,7 @@ def exercise(page, setup_token):
     drawer = get("#room-drawer")
 
     def click(selector):
-        if selector in ("#control", "#refresh", "#add-room", "#home", ".room-link", "#sidebar-search-toggle") or selector.startswith("[data-open="):
+        if selector in ("#control", "#refresh", "#add-room", "#home", ".room-link", ".sidebar-hit", "#sidebar-search-toggle") or selector.startswith("[data-open="):
             was_open = drawer.is_visible()
             sidebar_tap(page, selector, method="click")
             if selector == "#refresh" and not was_open:
@@ -83,6 +83,9 @@ def exercise(page, setup_token):
         if not was_open:
             close_sidebar(page)
 
+    # Test manual recovery with push unavailable: a live hint can repair the
+    # failed read and remove its retry button before the manual click.
+    page.add_init_script("window.WebSocket = window.EventSource = undefined")
     session = setup_owner(page, e2e.origin, setup_token)
     expect(get("#rooms")).not_to_be_empty()
     viewports()
@@ -119,6 +122,7 @@ def exercise(page, setup_token):
     expect(get("#room-name")).not_to_be_editable()
     click("#submit-room")
     expect(get("#body")).to_be_visible()
+    expect(drawer).to_be_hidden()
     assert retries[0] == retries[1] and retries[0]["client_room_id"]
     assert retries[0]["visibility"] == "open"
     expect(get("#description span")).to_have_count(0)

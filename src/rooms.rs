@@ -120,17 +120,18 @@ impl Call<'_> {
             self.db.query(
                 "SELECT m.seq,m.room_id,m.kind,m.created_at,m.reply_to,
                     CASE WHEN m.kind='deleted' THEN '' ELSE m.body END AS body,
-                    i.id AS author_id,i.display_name,i.kind AS author_kind,
+                    i.id AS author_id,i.handle AS author_handle,i.display_name,i.kind AS author_kind,
                     x.quote_of,x.mentions_json,x.files_json,r.reactions_json,
+                    (SELECT handles_json FROM message_handles WHERE seq=x.seq) AS handles_json,
                     ref.seq AS ref_seq,ref.kind AS ref_kind,
                     CASE WHEN ref.kind='deleted' THEN '' ELSE substr(ref.body,1,241) END AS ref_body,
-                    ref.author_id AS ref_id,writer.display_name AS ref_name
-                 FROM messages m JOIN identities i ON i.id=m.author_id
+                    ref.author_id AS ref_id,writer.display_name AS ref_name,writer.handle AS ref_handle
+                 FROM messages m JOIN public_profiles i ON i.id=m.author_id
                  LEFT JOIN message_features x ON m.kind='text' AND x.seq=m.seq
                  LEFT JOIN message_reactions r ON m.kind='text' AND r.seq=m.seq
                  LEFT JOIN messages ref ON m.kind='text' AND ref.room_id=m.room_id
                     AND ref.seq=COALESCE(m.reply_to,x.quote_of)
-                 LEFT JOIN identities writer ON writer.id=ref.author_id
+                 LEFT JOIN public_profiles writer ON writer.id=ref.author_id
                  WHERE m.room_id=? AND m.seq<? ORDER BY m.seq DESC LIMIT ?",
                 json!([room, edge, count]),
             )
@@ -254,6 +255,8 @@ impl Call<'_> {
                     }
                     self.change_access(room, cost)?;
                 }
+                let uploads = self.db.query("DELETE FROM attachment_uploads WHERE file_id IS NULL AND room_id=? RETURNING received",json!([room]))?;
+                *cost += uploads::removal_cost(&uploads)?;
                 change = live::Change::Audience(viewers);
                 // Cascades fence inflight claims, attempts and watchers. A
                 // restore never reactivates a notification destination.
@@ -320,16 +323,28 @@ impl Call<'_> {
 
     fn purge_page(&self, room: &str, after: i64, cost: &mut i64) -> Result<Option<i64>> {
         let seqs = self.db.query(
-            "SELECT seq FROM messages WHERE room_id=? AND seq>? ORDER BY seq LIMIT ?",
+            "SELECT m.seq,EXISTS(SELECT 1 FROM attachment_data d WHERE d.message_seq=m.seq AND d.data_base64='') AS segmented
+             FROM messages m WHERE m.room_id=? AND m.seq>? ORDER BY m.seq LIMIT ?",
             json!([room, after, PAGE + 1]),
         )?;
         if !seqs.is_empty() {
-            let through = number(&seqs[PAGE.min(seqs.len()) - 1]["seq"])?;
+            // Delete at most one segmented post per hosted transaction.
+            // Never let a page of full-size attachments monopolize the Hub.
+            let count = seqs
+                .iter()
+                .take(PAGE)
+                .position(|row| row["segmented"] == 1)
+                .map_or(PAGE.min(seqs.len()), |i| i + 1);
+            let through = number(&seqs[count - 1]["seq"])?;
+            if seqs[count - 1]["segmented"] == 1 {
+                *cost += self.segment_removal_cost(through)?;
+            }
             let scope = "SELECT seq FROM messages WHERE room_id=? AND seq>? AND seq<=?";
             for (table, col, weight) in [
                 ("attachment_data", "message_seq", 5),
                 ("message_features", "seq", 1),
                 ("message_reactions", "seq", 1),
+                ("message_reads", "seq", 1),
             ] {
                 let removed = self.db.query(
                     &format!("DELETE FROM {table} WHERE {col} IN ({scope}) RETURNING 1 AS removed"),
@@ -344,8 +359,8 @@ impl Call<'_> {
                 WHERE room_id=? AND seq>? AND seq<=?",
                 json!([room, after, through]),
             )?;
-            *cost += PAGE.min(seqs.len()) as i64;
-            if seqs.len() > PAGE {
+            *cost += count as i64;
+            if seqs.len() > count {
                 self.db.run(
                     "UPDATE room_purge SET after_seq=? WHERE room_id=?",
                     json!([through, room]),
@@ -361,11 +376,9 @@ impl Call<'_> {
     }
 
     pub(crate) fn purge_pending(&self) -> Result<Reply> {
-        let state = self.state()?;
-        if state["quota"] == true {
-            return Ok(Reply::ok(json!((self.now / 86400 + 1) * 86_400_000)));
-        }
-        if let Some(next) = self
+        let mut cost = 0;
+        self.expire_uploads(&mut cost)?;
+        let next = self
             .db
             .query(
                 "SELECT q.room_id,q.after_seq FROM room_purge q
@@ -373,21 +386,31 @@ impl Call<'_> {
              ORDER BY q.rowid LIMIT 1",
                 json!([]),
             )?
-            .first()
-        {
-            let mut cost = 0;
-            self.purge_page(
-                text(next, "room_id", 64)?,
-                number(&next["after_seq"])?,
-                &mut cost,
-            )?;
-            let mut reply = Reply::ok(json!(self.db.inbox_host().ok_or(DB)?.now_ms + 1500));
-            if self.guard > 0 && self.meter(cost + 1)? {
-                reply.wake = true;
-                reply.change = Some(live::Change::Control);
-            }
-            return Ok(reply);
+            .into_iter()
+            .next();
+        let mut due = self.db.one(
+            "SELECT MIN(expires)*1000 AS due FROM attachment_uploads WHERE file_id IS NULL",
+            json!([]),
+        )?["due"]
+            .as_i64();
+        if let Some(next) = next {
+            let next_page = if self.state()?["quota"] == true {
+                (self.now / 86400 + 1) * 86_400_000
+            } else {
+                self.purge_page(
+                    text(&next, "room_id", 64)?,
+                    number(&next["after_seq"])?,
+                    &mut cost,
+                )?;
+                self.db.inbox_host().ok_or(DB)?.now_ms + 1500
+            };
+            due = Some(due.map_or(next_page, |t| t.min(next_page)));
         }
-        Ok(Reply::ok(V::Null))
+        let mut reply = Reply::ok(json!(due));
+        if cost > 0 && self.guard > 0 && self.meter(cost + 1)? {
+            reply.wake = true;
+            reply.change = Some(live::Change::Control);
+        }
+        Ok(reply)
     }
 }

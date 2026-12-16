@@ -69,12 +69,11 @@ def exercise(page, session):
     for x, delta in ((4, 150), (27, 128), (width - 4, -150)):
         swipe(x, delta)
         expect(drawer).to_be_hidden()
-    # Contacts that reach the DOM are not cancelled just for starting at an
-    # edge. Normal taps and text/scroll affordances still belong to the browser.
+    # Only cancellable starts at the outer edge are suppressed.
     assert page.evaluate("""y => [4, innerWidth - 4].every(clientX => {
         const event = new Event('touchstart', { bubbles: true, cancelable: true });
         Object.defineProperty(event, 'touches', { value: [{ clientX }] });
-        return document.elementFromPoint(clientX, y).dispatchEvent(event);
+        return !document.elementFromPoint(clientX, y).dispatchEvent(event);
     })""", y)
 
     swipe(35, 130)
@@ -108,12 +107,8 @@ def exercise(page, session):
     expect(drawer).to_be_hidden()
     assert page.evaluate("[history.length, history.state]") == history
 
-    # There is at most the app's existing route marker before the preceding
-    # document. Verify the browser Back and Forward buttons stay usable.
-    for _ in range(2):
-        if page.url == previous:
-            break
-        page.go_back()
+    # No artificial route markers, and no navigation trap.
+    page.go_back()
     expect(page.get_by_role("heading", name="Previous page")).to_be_visible()
     page.go_forward()
     assert page.url == e2e.origin + "/ui"

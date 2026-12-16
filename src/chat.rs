@@ -4,16 +4,17 @@ use super::features::{list_json, Extra};
 
 // No join to attachment_data here. Body bytes are read only on explicit fetch.
 pub(super) const MESSAGE: &str = "SELECT m.seq,m.room_id,m.kind,m.body,m.reply_to,m.created_at,
-    i.id AS author_id,i.display_name,i.kind AS author_kind,
+    i.id AS author_id,i.handle AS author_handle,i.display_name,i.kind AS author_kind,
     x.quote_of,x.mentions_json,x.files_json,r.reactions_json,
+    (SELECT handles_json FROM message_handles WHERE seq=x.seq) AS handles_json,
     ref.seq AS ref_seq,ref.kind AS ref_kind,substr(ref.body,1,241) AS ref_body,
-    ref.author_id AS ref_id,writer.display_name AS ref_name
-    FROM messages m JOIN identities i ON i.id=m.author_id
+    ref.author_id AS ref_id,writer.display_name AS ref_name,writer.handle AS ref_handle
+    FROM messages m JOIN public_profiles i ON i.id=m.author_id
     JOIN room_access acl ON acl.viewer=? AND acl.room_id=m.room_id AND m.seq>acl.since_seq
     LEFT JOIN message_features x ON x.seq=m.seq
     LEFT JOIN message_reactions r ON r.seq=m.seq
     LEFT JOIN messages ref ON ref.seq=COALESCE(m.reply_to,x.quote_of) AND ref.room_id=m.room_id AND ref.seq>acl.since_seq
-    LEFT JOIN identities writer ON writer.id=ref.author_id";
+    LEFT JOIN public_profiles writer ON writer.id=ref.author_id";
 const ROOM: &str = "SELECT r.id,r.name,r.topic,r.created_by,r.created_at,r.archived,COALESCE(p.visibility,'private') AS visibility
     FROM rooms r LEFT JOIN room_policy p ON p.room_id=r.id";
 pub(super) const BYTE_LIMIT: usize = 120 * 1024;
@@ -41,14 +42,14 @@ fn message(v: &V) -> Result<V> {
     } else {
         let mut chars = v["ref_body"].as_str().ok_or(DB)?.chars();
         let body = chars.by_ref().take(240).collect::<String>();
-        let mut reference = json!({"seq":v["ref_seq"],"author":{"id":v["ref_id"],"display_name":v["ref_name"]},
+        let mut reference = json!({"seq":v["ref_seq"],"author":{"id":v["ref_id"],"handle":v["ref_handle"],"display_name":v["ref_name"]},
             "body":body,"truncated":chars.next().is_some()});
         if v["ref_kind"] == "deleted" {
             reference["deleted"] = json!(true);
         }
         reference
     };
-    Ok(json!({
+    let mut result = json!({
         "seq":v["seq"],"room_id":v["room_id"],"kind":v["kind"],"body":v["body"],
         "reply_to":if reference.is_null() {V::Null} else {v["reply_to"].clone()},
         "quote_of":if reference.is_null() {V::Null} else {v["quote_of"].clone()},"reference":reference,
@@ -56,8 +57,12 @@ fn message(v: &V) -> Result<V> {
         "attachments":list_json(&v["files_json"])?,
         "reactions":list_json(&v["reactions_json"])?,
         "created_at":iso(number(&v["created_at"])?)?,
-        "author":{"id":v["author_id"],"display_name":v["display_name"],"kind":v["author_kind"]}
-    }))
+        "author":{"id":v["author_id"],"handle":v["author_handle"],"display_name":v["display_name"],"kind":v["author_kind"]}
+    });
+    if let Some(handles) = v["handles_json"].as_str() {
+        result["mention_handles"] = serde_json::from_str(handles).map_err(|_| DB)?;
+    }
+    Ok(result)
 }
 /// The byte cap applies to the serialized message array. Do not first hydrate all
 /// 201 maximum-length messages across the Wasm boundary. Each query resumes at a
@@ -184,11 +189,18 @@ impl Call<'_> {
         row["archived"] = json!(false);
         Ok(row)
     }
-    pub(super) fn send(&self, id: &str, a: &V, state: &V, cost: &mut i64) -> Result<V> {
+    pub(super) fn send(
+        &self,
+        id: &str,
+        session: Option<&str>,
+        a: &V,
+        state: &V,
+        cost: &mut i64,
+    ) -> Result<V> {
         let room = text(a, "room_id", 64)?;
         self.room_access(id, room, true)?;
         let key = text(a, "client_msg_id", 128)?;
-        let extra = Extra::parse(a)?;
+        let extra = Extra::parse(self, id, session, a)?;
         let reply = if a["reply_to"].is_null() {
             None
         } else {
@@ -314,7 +326,8 @@ impl Call<'_> {
             "UPDATE messages SET kind='deleted',body='',reply_to=NULL WHERE seq=?",
             json!([seq]),
         )?;
-        // The original's FK cascades to its thumbnail in both SQLite hosts.
+        // The same FK cascade removes the thumbnail and any segmented data.
+        *cost += self.segment_removal_cost(seq)?;
         let files = self.db.query(
             "DELETE FROM attachment_data WHERE message_seq=? RETURNING id",
             json!([seq]),
@@ -323,7 +336,11 @@ impl Call<'_> {
             .run("DELETE FROM message_features WHERE seq=?", json!([seq]))?;
         self.db
             .run("DELETE FROM message_reactions WHERE seq=?", json!([seq]))?;
-        *cost += 3 + 5 * files.len() as i64;
+        let readers = self.db.query(
+            "DELETE FROM message_reads WHERE seq=? RETURNING 1 AS removed",
+            json!([seq]),
+        )?;
+        *cost += 3 + 5 * files.len() as i64 + readers.len() as i64;
         Ok(deleted)
     }
     pub(super) fn read(&self, id: &str, a: &V, wait: bool, state: &V) -> Result<V> {
@@ -518,7 +535,7 @@ impl Call<'_> {
                 json!([OWNER])
             )?);
             out["identities"] = json!(self.db.query(
-                "SELECT i.id,i.display_name,i.kind,h.role,i.disabled,i.created_at FROM identities i JOIN membership h ON h.id=i.id",
+                "SELECT i.id,i.handle,i.display_name,i.kind,h.role,i.disabled,i.created_at FROM public_profiles i JOIN membership h ON h.id=i.id",
                 json!([])
             )?);
             out["events"] = json!(self.db.query(

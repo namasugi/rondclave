@@ -78,15 +78,35 @@ def exercise(page, session):
         expect(bell).to_be_focused()
         expect(get("#pending-invites article")).to_have_count(0)
         expect(field).to_have_value("未送信")
-        assert page.evaluate("""async () => {
-            for (let i=0; i<60 && history.state?.rclvInbox; i++) await new Promise(requestAnimationFrame);
-            return !history.state?.rclvInbox;
-        }""")
+        assert page.evaluate("[history.length,history.state]") == history
         close_sidebar(page)
 
-    # Hiding the inline create panel must not discard its unfinished draft.
+    # Both management and creation are independent top layers. Swiping the
+    # gripper, Escape and the close affordance each return to the sidebar.
+    history = page.evaluate("[history.length,history.state]")
+    for how in ("swipe", "escape", "button"):
+        sidebar_tap(page, "#sidebar-manage")
+        expect(get("#management")).to_be_visible()
+        settled(get("#manage-card"))
+        assert get("#management").evaluate("d=>d.matches(':modal')")
+        if how == "swipe":
+            drag("#manage-grip", 180)
+        elif how == "escape":
+            page.keyboard.press("Escape")
+        else:
+            get("#manage-people").tap()
+            expect(get("#agents")).to_be_visible()
+            get("#manage-back").tap()
+            expect(get("#settings")).to_be_visible()
+            get("#close-manage").tap()
+        expect(get("#management")).to_be_hidden()
+        expect(get("#sidebar-manage")).to_be_focused()
+    assert page.evaluate("[history.length,history.state]") == history
+
+    # Hiding the create sheet must not discard its unfinished draft.
     sidebar_tap(page, "#add-room")
     settled(get("#create"))
+    assert get("#create-dialog").evaluate("d=>d.matches(':modal')")
     get("#room-name").fill("あとで作る")
     drag("#create-grip", 142)
     expect(get("#create")).to_be_hidden()
@@ -116,7 +136,7 @@ def exercise(page, session):
     closed()
     assert abs(feed.evaluate("f => f.scrollTop") - position) <= 1
     opened()
-    page.go_back()
+    page.keyboard.press("Escape")
     closed()
     opened()
     page.touchscreen.tap(60, 100)

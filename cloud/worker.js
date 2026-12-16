@@ -20,6 +20,7 @@ import mediaCss from "../web/media.css";
 import css from "../web/style.css";
 import manifest from "../web/manifest.webmanifest";
 import logo from "../web/logo.svg";
+import inkIcons from "../web/ink-icons.svg";
 import favicon from "../web/favicon.svg";
 import favicon32 from "../web/favicon-32.png";
 import appleIcon from "../web/apple-touch-icon.png";
@@ -57,6 +58,7 @@ const assets = new Map([
   ["/markdown.js", [markdown, "text/javascript; charset=utf-8"]],
   ["/manifest.webmanifest", [manifest, "application/manifest+json"]],
   ["/logo.svg", [logo, "image/svg+xml"]],
+  ["/ink-icons.svg", [inkIcons, "image/svg+xml"]],
   ["/favicon.svg", [favicon, "image/svg+xml"]],
   ["/favicon-32.png", [favicon32, "image/png"]],
   ["/apple-touch-icon.png", [appleIcon, "image/png"]],
@@ -74,7 +76,7 @@ function hub(env) {
 }
 
 async function boundedJSON(req, op) {
-  const max = (op === "chat_send" ? 1792 : op === "chat_set_avatar" ? 192 : 96) * 1024;
+  const max = (op === "chat_send" ? 1792 : op === "chat_upload" ? 1040 : op === "chat_set_avatar" ? 192 : 96) * 1024;
   if (!req.body) throw new Error();
   if (Number(req.headers.get("Content-Length")) > max) throw new RangeError();
   const reader = req.body.getReader();
@@ -142,6 +144,7 @@ export default {
     let auth, token, session, browser;
     if (bearer !== null) {
       if (isCeremony || isSSO) return fail(401, "UNAUTHORIZED");
+      if (op === "chat_upload" || op === "chat_cancel_upload") return fail(403, "FORBIDDEN");
       if (maintenance === "owner-only") return fail(503, "UNAVAILABLE");
       if (!/^Bearer [a-f0-9]{64}$/.test(bearer)) return fail(401, "UNAUTHORIZED");
       auth = "agent";
@@ -150,6 +153,11 @@ export default {
       if (!callback && origin !== url.origin) return fail(403, "FORBIDDEN");
       const cookies = req.headers.get("Cookie") || "";
       session = browserCookie(req);
+      if (!isSSO && req.headers.has("X-Rondclave-Screen")) {
+        const key = req.headers.get("X-Rondclave-Screen");
+        if (!session || !/^[a-f0-9]{64}$/.test(key)) return fail(401, "UNAUTHORIZED");
+        session += key;
+      }
       if (isCeremony || isSSO) {
         auth = isSSO ? "sso" : "ceremony";
         token = req.headers.get("CF-Connecting-IP") || "unknown";
@@ -238,6 +246,10 @@ export class Hub extends DurableObject {
     this.purgeEnabled = (env.MAINTENANCE || "0") === "0";
     this.purgeAt = this.purgeEnabled && ctx.storage.sql.exec("SELECT 1 FROM room_purge LIMIT 1").toArray().length
       ? Date.now() : Infinity;
+    if (this.purgeEnabled) {
+      const [pending] = ctx.storage.sql.exec("SELECT MIN(expires)*1000 AS due FROM attachment_uploads WHERE file_id IS NULL").toArray();
+      this.purgeAt = Math.min(this.purgeAt, pending.due ?? Infinity);
+    }
     if (this.dispatchAvailable || Number.isFinite(this.purgeAt)) ctx.blockConcurrencyWhile(async () => {
       try {
         this.armedFor = await this.storage.getAlarm() ?? Infinity;
@@ -324,7 +336,10 @@ export class Hub extends DurableObject {
     }
     const purging = reply.commit && op === "admin_delete_room" && this.purgeEnabled;
     if (purging) this.purgeAt = Math.min(this.purgeAt, Date.now() + 100);
-    if (reply.commit && (purging || this.recheckAlarm ||
+    const uploadAt = op === "chat_upload" && reply.commit && this.purgeEnabled ? reply.data.expires * 1000 : Infinity;
+    const uploading = Number.isFinite(uploadAt) && uploadAt < this.purgeAt;
+    if (uploading) this.purgeAt = uploadAt;
+    if (reply.commit && (purging || uploading || this.recheckAlarm ||
         (this.dispatchAvailable && (reply.wake || op === "inbox_claim" || op === "inbox_wait" ||
          (input.auth === "inbox_mcp" && args.params?.name === "inbox_claim"))))) {
       // Do not await between the SQL snapshot and waiter registration.

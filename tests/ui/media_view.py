@@ -202,7 +202,7 @@ def exercise(page, session):
     expect(dialog).to_be_hidden()
     expect(earlier).to_be_focused()
     open_file(tiles.last.locator(".preview-file"), 512)
-    page.go_back()
+    page.tap("#media-close")
     expect(dialog).to_be_hidden()
     expect(get("#body")).to_be_visible()
     assert page.evaluate("shares.length") == 1

@@ -12,7 +12,7 @@ from ui.passkey_fixture import close_sidebar, open_sidebar, sidebar_tap  # noqa:
 def exercise(page, session):
     get = page.locator
     cdp = None if "--webkit" in sys.argv else page.context.new_cdp_session(page)
-    room = e2e.post("chat_create_room", {"name": "窓辺", "client_room_id": "safe-area"})["id"]
+    room = e2e.post("chat_create_room", {"name": "窓辺で考える秋の制作ノートと紙見本の長い部屋名", "client_room_id": "safe-area"})["id"]
     e2e.post("chat_send", {"room_id": room, "client_msg_id": "sample", "body": "のんびり話す"})
 
     def inset(px):
@@ -33,10 +33,18 @@ def exercise(page, session):
     def top_padding(selector, px):
         expect(get(selector)).to_have_css("padding-top", f"{px}px")
 
+    # Model installation separately from viewport insets. Override the CSS
+    # fallback to reproduce a shorter dynamic viewport, not the JS measurement.
+    page.add_init_script("Object.defineProperty(navigator,'standalone',{value:true})")
     page.context.add_cookies([session])
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
     expect(get('meta[name="apple-mobile-web-app-status-bar-style"]')).to_have_count(0)
     expect(get("#welcome")).to_be_visible()
+    expect(get("html[data-installed]")).to_have_count(1)
+    page.evaluate("""() => {
+        $('app').style.height = 'var(--screen-height,calc(100dvh - 68px))';
+    }""")
+    close_sidebar(page)
 
     for width, height, top, theme, canvas in (
         (320, 568, 0, "light", "rgb(248, 249, 249)"),
@@ -55,7 +63,7 @@ def exercise(page, session):
         drawer_box = get("#room-drawer #sidebar").bounding_box()
         tools_box = get("#sidebar-tools").bounding_box()
         assert drawer_box["width"] == width
-        assert abs(drawer_box["y"] + drawer_box["height"] - tools_box["y"] - tools_box["height"] - 44) <= 1
+        assert abs(drawer_box["y"] + drawer_box["height"] - tools_box["y"] - tools_box["height"] - 34) <= 1
         # The top layer should use the same inset once, not stack over the app's inset.
         for selector in ("#home", "#bell", "#refresh", "#drawer-fold"):
             assert top <= get(selector).bounding_box()["y"] < top + 26, selector
@@ -67,15 +75,62 @@ def exercise(page, session):
         close_sidebar(page)
         sidebar_tap(page, ".room-link")
         layout(page, width, height)
+        expect(get("#app")).to_have_css("height", f"{height}px")
         assert get("#body").bounding_box()["y"] > top + 44
-        expect(get("#composer")).to_have_css("padding-bottom", "44px")
+        expect(get("#composer")).to_have_css("padding-bottom", "34px")
         app = get("#app").bounding_box()
         line = get("#composer .write-line").bounding_box()
-        assert abs(app["y"] + app["height"] - line["y"] - line["height"] - 44) <= 1
+        assert abs(app["y"] + app["height"] - line["y"] - line["height"] - 34) <= 1
+        assert abs(app["height"] - height) <= 1
+        assert get("#feed").bounding_box()["y"] == 0
+        assert top <= get("#peek-mobile").bounding_box()["y"] < top + 16
+        title = get("#title").bounding_box()
+        drawer_button = get("#open-drawer").bounding_box()
+        info_button = get("#peek-mobile").bounding_box()
+        assert drawer_button["x"] + drawer_button["width"] + 8 <= title["x"] < width / 2
+        assert title["x"] + title["width"] + 8 <= info_button["x"]
+        expect(get("#title")).to_have_css("text-align", "start")
+        expect(get("#title")).to_have_css("text-overflow", "ellipsis")
+        assert get("#title").evaluate("el => el.scrollWidth > el.clientWidth")
+        assert not any(x in get("#title").evaluate("e => getComputedStyle(e).fontFamily")
+                       for x in ("Mincho", "Serif CJK"))
+        assert get("#messages article").first.bounding_box()["y"] >= top + 58
+        assert get("#room .pane-header").evaluate("""e => {
+          const s = getComputedStyle(e,'::before');
+          return (s.backdropFilter || s.webkitBackdropFilter).includes('blur') &&
+            (s.maskImage || s.webkitMaskImage).includes('gradient');
+        }""")
         open_sidebar(page)
         page.tap("#home")
         expect(get("#welcome")).to_be_visible()
         expect(get("#room-drawer")).to_be_hidden()
+
+    # Rotation with the software keyboard dismissed must never cover the
+    # gesture inset. An open keyboard replaces that inset, even if env() did
+    # not change. The same session returns to the original composer position.
+    sidebar_tap(page, ".room-link")
+    for w, h in [(900,420), (420,900)]:
+        layout(page, w, h)
+        expect(get("#app")).to_have_css("height", f"{h}px")
+        line = get("#composer .write-line").bounding_box()
+        assert abs(h - line["y"] - line["height"] - 34) <= 1, line
+    get("#body").tap()
+    page.evaluate("""() => {
+      Object.defineProperties(visualViewport, {
+        height:{value:470, configurable:true}, offsetTop:{value:130, configurable:true}
+      });
+      visualViewport.dispatchEvent(new Event('resize'));
+    }""")
+    expect(get("#composer")).to_have_css("padding-bottom","5px")
+    line = get("#composer .write-line").bounding_box()
+    assert abs(600 - line["y"] - line["height"] - 5) <= 1, line
+    get("#body").blur()
+    page.evaluate("""() => {
+      delete visualViewport.height; delete visualViewport.offsetTop;
+      visualViewport.dispatchEvent(new Event('resize'));
+    }""")
+    expect(get("#composer")).to_have_css("padding-bottom","34px")
+    assert get("#app").bounding_box()["height"] == 900
 
 
 if __name__ == "__main__":

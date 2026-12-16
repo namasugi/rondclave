@@ -81,6 +81,11 @@ def exercise(page, session):
     drag("up")
     expect(actions).to_be_visible()
     assert not deletes
+    expect(actions.locator(".room-op")).to_have_text(["名前を変更", "ピン留め", "アーカイブ", "削除"])
+    expect(actions.locator(".room-op svg")).to_have_count(4)
+    actions.evaluate("e=>Promise.allSettled(e.getAnimations().map(a=>a.finished))")
+    row, menu_box = tile(first).bounding_box(), actions.bounding_box()
+    assert abs(menu_box["y"] - row["y"] - row["height"] - 4) < 2, (row, menu_box)
     expect(get("#title")).to_have_text("紙の棚")
     expect(get("#body")).to_have_value("作業中の下書き")
 

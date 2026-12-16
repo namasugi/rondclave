@@ -39,7 +39,89 @@ pub(super) fn label(name: &str) -> Result<&str> {
     Ok(name)
 }
 
+fn public_handle(a: &V, id: &str) -> Result<String> {
+    let handle = text(a, "handle", 48)?.to_ascii_lowercase();
+    // Match the mention grammar, but keep generated member IDs unavailable
+    // even before an invitation has been redeemed.
+    if !handle.as_bytes()[0].is_ascii_alphanumeric()
+        || !handle
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        || (handle != id
+            && handle.strip_prefix("m_").is_some_and(|suffix| {
+                suffix.len() == 24 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+            }))
+    {
+        return Err(INVALID);
+    }
+    Ok(handle)
+}
+
 impl Call<'_> {
+    /// The session determines the identity. No credential, author, grant,
+    /// inbox recipient or WebAuthn user handle is ever rekeyed.
+    pub(super) fn set_my_profile(&self, id: &str, a: &V, state: &V, cost: &mut i64) -> Result<V> {
+        if a.as_object().ok_or(INVALID)?.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "viewer" | "display_name" | "handle" | "expected_display_name" | "expected_handle"
+            )
+        }) {
+            return Err(INVALID);
+        }
+        let name = label(text(a, "display_name", 80)?)?;
+        let handle = public_handle(a, id)?;
+        let expected_name = a["expected_display_name"].as_str().ok_or(INVALID)?;
+        let expected_handle = a["expected_handle"].as_str().ok_or(INVALID)?;
+        self.check_write(id, a, state)?;
+        let current = self.db.one(
+            "SELECT display_name,handle FROM public_profiles WHERE id=?",
+            json!([id]),
+        )?;
+        let result = json!({"id":id,"display_name":name,"handle":handle});
+        if current["display_name"] == name && current["handle"] == handle {
+            return Ok(result);
+        }
+        if current["display_name"] != expected_name || current["handle"] != expected_handle {
+            return Err(CONFLICT);
+        }
+        if current["handle"] != handle {
+            // Checked and updated in the same Hub transaction. A retired handle
+            // can be restored only by its original owner.
+            let taken = self.db.query(
+                "SELECT id FROM identities WHERE id=? AND id<>? UNION ALL
+                 SELECT identity_id FROM user_handles WHERE handle=? AND identity_id<>?",
+                json!([handle, id, handle, id]),
+            )?;
+            if !taken.is_empty() {
+                return Err(Fault("HANDLE_TAKEN", "This handle is unavailable"));
+            }
+            if current["handle"] != id {
+                self.db.run(
+                    "UPDATE user_handles SET active=0 WHERE identity_id=? AND active=1",
+                    json!([id]),
+                )?;
+                *cost += 2;
+            }
+            if handle != id {
+                self.db.run(
+                    "INSERT INTO user_handles(handle,identity_id,active) VALUES(?,?,1)
+                     ON CONFLICT(handle) DO UPDATE SET active=1 WHERE identity_id=excluded.identity_id",
+                    json!([handle,id]),
+                )?;
+                *cost += 3;
+            }
+        }
+        if current["display_name"] != name {
+            self.db.run(
+                "UPDATE identities SET display_name=? WHERE id=?",
+                json!([name, id]),
+            )?;
+            *cost += 1;
+        }
+        Ok(result)
+    }
+
     pub(super) fn set_agent_name(
         &self,
         actor: &str,

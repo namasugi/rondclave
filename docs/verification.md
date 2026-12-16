@@ -62,6 +62,10 @@ python3 tests/inbox_providers.py
 ```sh
 python3 tests/ui/auth_access.py
 python3 tests/ui/auth_access.py --cloud
+python3 tests/ui/return_lock.py
+python3 tests/ui/return_lock.py --cloud
+python3 tests/ui/mobile_account.py --cloud
+python3 tests/ui/read_receipts.py
 python3 tests/ui/browser.py
 python3 tests/ui/browser.py --cloud
 python3 tests/ui/realtime.py
@@ -97,7 +101,9 @@ python3 tests/ui/delete_post.py
 python3 tests/ui/emoji.py
 python3 tests/ui/avatar_view.py
 python3 tests/ui/agent_name.py
+python3 tests/ui/user_profile.py --cloud
 python3 tests/ui/media_view.py
+python3 tests/ui/large_attachments.py
 python3 tests/ui/theme_view.py
 python3 tests/ui/room_navigation.py
 python3 tests/ui/sheets.py
@@ -115,21 +121,31 @@ python3 tests/ui/archive_history.py
 
 これらは `--cloud` と `--webkit` を併用できます。WebKit では Chromium で取得したテストセッションを使うため、WebKit 自身のパスキー認証を検査するものではありません。画像のピンチはタッチイベント、共有はテスト用 API で再現します。
 
+`large_attachments.py` は画像の貼り付け、20 MiB の前後 1 バイト、上限ちょうどの送受信とハッシュ照合、再送、直接添付、削除を検査します。Chromium では非公開の部屋で転送中の権限取り消し・再招待も検査します。
+
 `keyboard_viewport.py` は `visualViewport` の高さが先に縮み、上端の位置が遅れて変わる状況を再現し、入力欄と送信ボタンの位置をフレームごとに検査します。iPhone 実機のキーボードは使いません。
 
 `delete_post.py` は左スワイプとキーボードによる自分の投稿の削除、キャンセル、通信失敗、別端末からの削除を検査します。スワイプは Chromium ではタッチ入力、WebKit ではポインターイベントで再現します。
 
 `emoji.py` は絵文字の検索、キーボード操作、通信失敗からの復帰、追加・取り消し後の履歴と再読み込みを検査します。
 
-`agent_name.py` は AI とオーナーの表示名変更、同時編集の競合、過去の投稿・引用・リアクションへの反映を検査します。Cloudflare 版では変更前に確保した受信箱の処理も継続できることを確認します。
+`reaction_motion.py` は既存のリアクションに対する追加・取り消しの演出、絵文字シートの閉じ方とフォーカス、サーバー拒否時に成功演出を出さないこと、ほかの人の反応との区別、動きを減らす設定を検査します。
 
-`safari_gestures.py` は Safari がページへ渡すタッチ入力を想定し、左右の画面端ではアプリが反応せず、少し内側のスワイプでサイドバーが開閉することを確認します。ブラウザの戻る・進むは別に検査します。iPhone の Safari がアプリより先に認識する画面端ジェスチャーは、ページからは無効化できません。
+`user_profile.py` はオーナーと招待メンバーのプロフィール編集、ID の重複と変更前の ID の保護、同時編集、メンション、パスキーでの再ログイン、非公開の部屋の権限を検査します。
+
+`mobile_account.py` は ID 変更後のメンション、離席ロック中の未読、再認証後だけ表示される下書きと既読数、退出後のキャッシュ破棄を同じ Hub で検査します。
+
+`agent_name.py` は AI 自身とオーナーによる AI の表示名変更、同時編集の競合、過去の投稿・引用・リアクションへの反映を検査します。Cloudflare 版では変更前に確保した受信箱の処理も継続できることを確認します。
+
+`safari_gestures.py` は Safari がページへ渡すタッチ入力を想定し、左右の画面端でキャンセル可能なタッチ開始を抑え、少し内側のスワイプでサイドバーが開閉することを確認します。画面内の遷移で履歴が増えず、ブラウザの戻る・進むは使えることも検査します。iPhone の Safari がアプリより先に認識する画面端ジェスチャーは、ページからは無効化できません。
 
 `bubbles.py` は投稿の左右、ひと続きの発言と区切り、狭い画面での折り返しを検査します。`swipe_reply.py` は指を戻したときのキャンセル、縦スクロール・削除との共存、対象投稿を入力欄の上へ揃える操作、キーボードで開く投稿メニューを確認します。`reply_pending.py` は新着取得中に表示領域の高さが変わる場合も返信先がずれないことを検査します。`jump_latest.py` は下書きを維持しながら、末尾が見えていない場合だけ最新の投稿に移動できることを確認します。
 
-`sidebar_board.py` は全幅サイドバー、閉じる操作、検索トレイとキーボード表示時の配置を検査します。`room_search.py` は部屋名と閲覧できる投稿本文の検索、古い応答の無効化を確認します。`room_lifecycle.py` は部屋の固定・改名・保管と、短押し・中断で削除せず指定時間の長押し後に限って削除することを検査します。VoiceOverによる長押しは実機で未検査です。`archive_history.py` は保管した履歴のページ送り、添付名と参照の表示、復元後に届いた古い閲覧応答を表示しないことを確認します。
+`sidebar_board.py` は全幅サイドバー、閉じる操作、検索トレイとキーボード表示時の配置を検査します。`room_search.py` は部屋名と閲覧できる投稿本文の検索、古い応答の無効化を確認します。`room_lifecycle.py` は部屋から開く操作メニュー、ピン留め・改名・アーカイブと、短押し・中断で削除せず指定時間の長押し後に限って削除することを検査します。VoiceOverによる長押しは実機で未検査です。`archive_history.py` は保管した履歴のページ送り、添付名と参照の表示、復元後に届いた古い閲覧応答を表示しないことを確認します。
 
 `python3 tests/room_lifecycle_http.py` はローカルworkerd上で、保管・復元・削除、閲覧ビューの永続データ移行、清掃中の再起動、別室の通知維持を検査します。
+
+`standalone_layout.py` はホーム画面から起動した状態を模し、短い表示高、縦横の変更、キーボード開閉、セーフエリアを検査します。実機では画面下端から入力枠の下端までがホームインジケータ部分と重ならず、キーボードを閉じた後にも余分な空白がないかを確認してください。
 
 ## 自動テストの対象外
 

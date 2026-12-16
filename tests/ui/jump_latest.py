@@ -50,6 +50,9 @@ def exercise(page, session):
     before = feed.bounding_box()
     feed.evaluate("f => f.scrollTop = 0")
     expect(latest).to_be_visible()
+    expect(latest).to_have_accessible_name("最新のメッセージへ")
+    expect(latest).to_have_text("")
+    expect(latest.locator("svg")).to_have_count(1)
     assert feed.bounding_box() == before
     assert latest.bounding_box()["y"] + latest.bounding_box()["height"] <= get("#composer").bounding_box()["y"]
     before_reads = len(reads)

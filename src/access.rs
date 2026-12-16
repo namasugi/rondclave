@@ -36,8 +36,8 @@ impl Call<'_> {
 
     // Outside a room only expose oneself, the owner and people with shared access.
     pub(super) fn participants(&self, id: &str, a: &V) -> Result<V> {
-        let cols = "SELECT i.id,i.display_name,h.role,i.kind,av.avatar_version
-                    FROM identities i JOIN membership h ON h.id=i.id
+        let cols = "SELECT i.id,i.handle,i.display_name,h.role,i.kind,av.avatar_version
+                    FROM public_profiles i JOIN membership h ON h.id=i.id
                     LEFT JOIN avatars av ON av.identity_id=i.id";
         let rows = if a["room_id"].is_null() {
             let sql = format!(
@@ -88,7 +88,7 @@ impl Call<'_> {
                      CASE WHEN credential_id IS NULL THEN 'issued' ELSE 'pending' END AS status
                      FROM invitations WHERE expires>? ORDER BY expires,id",json!([self.now]))?,
                     "members": self.db.query(
-                        "SELECT i.id,i.display_name,h.permission FROM membership h JOIN identities i ON i.id=h.id
+                        "SELECT i.id,i.handle,i.display_name,h.permission FROM membership h JOIN public_profiles i ON i.id=h.id
                          WHERE h.role='member' AND i.disabled=0 ORDER BY i.id",json!([]))?,
                     "grants": self.db.query(
                         "SELECT g.room_id,g.id,g.permission FROM room_grants g JOIN identities i ON i.id=g.id
@@ -190,6 +190,13 @@ impl Call<'_> {
                 self.event(&format!("grant:{room}:{id}:{p}"))?;
             }
             _ => return Err(NOT_FOUND),
+        }
+        if matches!(op, "admin_member" | "admin_grant") {
+            self.db.run(
+                "DELETE FROM attachment_uploads WHERE file_id IS NULL AND actor=? AND
+                generation<>(SELECT generation FROM membership WHERE id=?)",
+                json!([a["id"], a["id"]]),
+            )?;
         }
         Ok(json!({"ok":true}))
     }

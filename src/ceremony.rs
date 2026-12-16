@@ -103,21 +103,101 @@ impl Call<'_> {
         sign(self.owner_hash, json!(["browser-session", token]))
     }
 
-    pub(super) fn session(&self, token: &str, recent: bool) -> Result<(String, String)> {
-        if token.len() != 64 {
+    // Only the adapters can append an in-memory screen key to an HttpOnly
+    // cookie. A plain cookie never resolves to an API session while locked,
+    // even when a backgrounded client has no network to send a logout.
+    pub(super) fn session(
+        &self,
+        token: &str,
+        recent: bool,
+        viewer: Option<&V>,
+    ) -> Result<(String, String)> {
+        if !matches!(token.len(), 64 | 128) || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(UNAUTH);
         }
         let key = self.session_key(token);
-        let id = self.session_by_key(&key, recent)?;
+        let id = self.verify_session(&key, recent, viewer)?;
         Ok((id, key))
     }
 
+    pub(super) fn hint_session(&self, cookie: &str) -> Result<(String, String)> {
+        if cookie.len() != 64 {
+            return Err(UNAUTH);
+        }
+        let cookie_key = self.session_key(cookie);
+        let key = self
+            .db
+            .query(
+                "SELECT session_key FROM browser_stream_keys WHERE cookie_key=?",
+                json!([cookie_key]),
+            )?
+            .first()
+            .and_then(|r| r["session_key"].as_str())
+            .unwrap_or(&cookie_key)
+            .to_owned();
+        Ok((self.session_by_key(&key, false)?, key))
+    }
+
+    // Rekey just this browser. Do not extend expiry, grant recent verification,
+    // or touch another device's sessions. Existing consumers cannot use the
+    // old lookup key after the transaction commits.
+    pub(super) fn set_screen_lock(&self, token: &str, enabled: bool) -> Result<V> {
+        let cookie = token.get(..64).ok_or(UNAUTH)?;
+        if enabled == (token.len() == 128) {
+            return Err(CONFLICT);
+        }
+        let old = self.session_key(token);
+        let cookie_key = self.session_key(cookie);
+        let screen_key = if enabled {
+            sign(self.random, json!(["tab", old]))
+        } else {
+            String::new()
+        };
+        let new = self.session_key(&format!("{cookie}{screen_key}"));
+        self.db.run(
+            "DELETE FROM browser_stream_keys WHERE session_key=?",
+            json!([old]),
+        )?;
+        // Pending chunks belong to the pre-lock session only. Never move
+        // them across a key change or let a failed send block the setting.
+        self.db.run(
+            "DELETE FROM attachment_uploads WHERE session_hash=? AND file_id IS NULL",
+            json!([old]),
+        )?;
+        self.db.run(
+            "UPDATE browser_sessions SET hash=? WHERE hash=?",
+            json!([new, old]),
+        )?;
+        if enabled {
+            self.db.run(
+                "INSERT INTO browser_stream_keys(cookie_key,session_key) VALUES(?,?)",
+                json!([cookie_key, new]),
+            )?;
+            return Ok(json!({"locked":true,"screen_key":screen_key}));
+        }
+        Ok(json!({"locked":false}))
+    }
+
     pub(super) fn session_by_key(&self, key: &str, recent: bool) -> Result<String> {
+        self.verify_session(key, recent, None)
+    }
+
+    fn verify_session(&self, key: &str, recent: bool, viewer: Option<&V>) -> Result<String> {
         let row=self.db.query(
-            "SELECT h.id,s.created_at FROM browser_sessions s JOIN passkeys p ON p.id=s.passkey_id
+            "SELECT h.id,h.role,h.generation,s.created_at FROM browser_sessions s JOIN passkeys p ON p.id=s.passkey_id
              JOIN membership h ON h.id=p.identity_id JOIN identities i ON i.id=h.id
              WHERE s.hash=? AND s.expires>? AND h.role IN ('member','owner') AND i.disabled=0",
             json!([key,self.now]))?.into_iter().next().ok_or(UNAUTH)?;
+        // A shared cookie can be replaced in another tab, or a private grant
+        // revoked and reissued under the same room id, between two reads.
+        if let Some(expected) = viewer {
+            if expected["id"] != row["id"] || expected["role"] != row["role"] {
+                return Err(UNAUTH);
+            }
+            if expected["generation"] != row["generation"] {
+                return Err(Fault("ACCESS_CHANGED", "Refresh room permissions"));
+            }
+        }
         if recent && number(&row["created_at"])? + RECENT <= self.now {
             return Err(REAUTH);
         }
@@ -221,7 +301,7 @@ impl Call<'_> {
     }
 
     fn add_subject(&self, c: &Context) -> Result<(String, String)> {
-        let (id, key) = self.session(c.session.ok_or(UNAUTH)?, true)?;
+        let (id, key) = self.session(c.session.ok_or(UNAUTH)?, true, None)?;
         if id != OWNER && c.owner_only {
             return Err(FORBIDDEN);
         }
@@ -419,14 +499,19 @@ impl Call<'_> {
                 out
             }
             "auth_finish" if t["state"].is_string() => {
-                return self.finish(c, &t, Verified::from_adapter(a)?)
+                return self.finish(
+                    c,
+                    &t,
+                    Verified::from_adapter(a)?,
+                    a["lock_on_return"] == true,
+                )
             }
             _ => return Err(UNAUTH),
         };
         Ok(Reply::ok(out))
     }
 
-    fn finish(&self, c: &Context, t: &V, proof: Verified<'_>) -> Result<Reply> {
+    fn finish(&self, c: &Context, t: &V, proof: Verified<'_>, lock: bool) -> Result<Reply> {
         let Verified {
             id,
             stamp: verification,
@@ -537,9 +622,29 @@ impl Call<'_> {
             "INSERT INTO browser_sessions(hash,passkey_id,created_at,expires) VALUES(?,?,?,?)",
             json!([self.session_key(&token), id, self.now, self.now + 43200]),
         )?;
+        let protected = lock || (mode == "add" && c.session.is_some_and(|s| s.len() == 128));
+        if protected {
+            answer["screen_key"] = self.set_screen_lock(&token, true)?["screen_key"].take();
+        }
+        let mut replaced = false;
+        if mode == "login" {
+            // Replace only the protected session previously occupying this
+            // browser's cookie slot. Other devices and passkeys stay valid.
+            if let Some(cookie) = c.session.and_then(|s| s.get(..64)) {
+                replaced = !self
+                    .db
+                    .query(
+                        "DELETE FROM browser_sessions WHERE hash IN
+                     (SELECT session_key FROM browser_stream_keys WHERE cookie_key=?)
+                     RETURNING 1 AS deleted",
+                        json!([self.session_key(cookie)]),
+                    )?
+                    .is_empty();
+            }
+        }
         answer["session"] = json!(token);
         let mut result = Reply::ok(answer);
-        result.wake = matches!(mode, "recover" | "add");
+        result.wake = replaced || matches!(mode, "recover" | "add");
         if result.wake {
             result.change = Some(live::Change::Sessions);
         }
