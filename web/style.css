@@ -1161,6 +1161,21 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
   }
 }
 
-@media (max-width: 760px) and (forced-colors: none) {
-  #open-drawer[data-pointer-focus]:focus-visible { outline: none }
+/* Icon controls retain their focus for keyboard and assistive navigation.
+   Touch must not paint an outline when an overlay hands that focus back. */
+:where(#app, #gate, dialog) button:has(> svg.icon):focus-visible,
+:root[data-focus-input="keyboard"] :where(#app, #gate, dialog) button:has(> svg.icon):focus {
+  outline: var(--toolbar-outline, 2px solid var(--accent));
+  outline-offset: 2px;
+}
+:root[data-focus-input="touch"] { --toolbar-outline: none }
+@media (hover: none) and (pointer: coarse) {
+  /* Also cover programmatic focus before the first physical input. */
+  :root:not([data-focus-input="keyboard"]) { --toolbar-outline: none }
+  :root:not([data-focus-input]) :where(#app, #gate, dialog) button:focus-visible > svg.icon {
+    color: var(--accent);
+  }
+}
+@media (forced-colors: active) {
+  :root { --toolbar-outline: 2px solid Highlight !important }
 }

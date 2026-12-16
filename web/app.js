@@ -9,6 +9,29 @@ const clock = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-dig
 const calendarDay = new Intl.DateTimeFormat('ja-JP', { month: 'long', day: 'numeric', weekday: 'short' });
 const phone = matchMedia('(max-width: 760px)');
 const inspector = matchMedia('(min-width: 1260px)');
+
+// A dialog can restore focus to its opener and WebKit can keep treating
+// that focus as keyboard-visible after a touch. Keep the DOM focus; record
+// how the person moved it so only the toolbar frame responds differently.
+const focusRoot = document.documentElement;
+const focusKeys = new Set(['Tab', 'Escape', 'Enter', ' ', 'ArrowLeft', 'ArrowRight',
+  'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'ContextMenu', 'F10']);
+document.addEventListener('pointerdown', e => {
+  if (e.isTrusted && e.pointerType) {
+    focusRoot.dataset.focusInput = e.pointerType === 'mouse' ? 'mouse' : 'touch';
+  }
+}, { capture: true, passive: true });
+document.addEventListener('touchstart', e => {
+  if (e.isTrusted) focusRoot.dataset.focusInput = 'touch';
+}, { capture: true, passive: true });
+document.addEventListener('keydown', e => {
+  if (!e.isTrusted || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || !focusKeys.has(e.key)) return;
+  const editing = e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable]');
+  // Ordinary onscreen typing must not turn the next toolbar return into a
+  // keyboard ring. Tab can intentionally move focus out of the editor.
+  if (e.key === 'Tab' || !editing) focusRoot.dataset.focusInput = 'keyboard';
+}, true);
+
 const drafts = new Map();
 const requests = new Set();
 const WINDOW_SIZE = 150;
@@ -2987,15 +3010,6 @@ const roomDrawer = installRoomDrawer();
 function installRoomDrawer() {
   const dialog = $('room-drawer'), panel = $('sidebar'), shade = $('drawer-shade');
   const opener = $('open-drawer'), head = panel.querySelector('.sidebar-head');
-  // A restored focus should remain available to assistive technology, but
-  // must not show a keyboard ring after a pointer gesture.
-  document.addEventListener('pointerdown', e => {
-    if (e.isTrusted) opener.setAttribute('data-pointer-focus', '');
-  }, true);
-  document.addEventListener('keydown', e => {
-    if (e.isTrusted && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing)
-      opener.removeAttribute('data-pointer-focus');
-  }, true);
   const behind = $('split').querySelector('main');
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   let drag, motion, dim, stackMotion, progress = 0, swiped = false;
