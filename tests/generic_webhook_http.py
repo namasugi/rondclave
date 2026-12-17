@@ -61,6 +61,19 @@ export class Capture extends WorkerEntrypoint {
     return new Response(null,{status:204,headers});
   }
 }
+export class LegacyCapture extends WorkerEntrypoint {
+  async fetch(req) {
+    if (req.method !== "POST" || req.url !== "https://inbox.internal/wake" ||
+        req.headers.has("Authorization") || req.headers.has("Cookie"))
+      return new Response(null,{status:400});
+    const hint=await req.json();
+    if (Object.keys(hint).sort().join(",") !== "agent_id,batch_id,channel_id,type" ||
+        hint.type !== "inbox.ready" || hint.agent_id !== "legacy")
+      return new Response(null,{status:400});
+    console.log('LOCAL_LEGACY=' + JSON.stringify(hint));
+    return new Response(null,{status:204});
+  }
+}
 """
 
 
@@ -80,17 +93,18 @@ def binding(root):
     config.update(name="rondclave-webhook-fixture", main="fixture.mjs",
                   kv_namespaces=[{"binding":"SYNTHETIC","id":"8"*32}], services=[
         {"binding": "WEBHOOK_EGRESS", "service": "rondclave-webhook-fixture", "entrypoint": "Capture"},
+        {"binding": "INBOX_WAKE", "service": "rondclave-webhook-fixture", "entrypoint": "LegacyCapture"},
     ])
+    config["vars"]["INBOX_WAKE_AGENTS"] = ["legacy"]
     path = root / "wrangler.json"
     path.write_text(json.dumps(config))
     return path
 
 
-def packets(log, expected, timeout=4):
+def packets(log, expected, timeout=4, marker="LOCAL_CALLBACK="):
     end = time.monotonic() + timeout
     while True:
-        found = [json.loads(line.split("LOCAL_CALLBACK=", 1)[1]) for line in log.read_text().splitlines()
-                 if "LOCAL_CALLBACK=" in line]
+        found = [json.loads(line.split(marker, 1)[1]) for line in log.read_text().splitlines() if marker in line]
         if len(found) >= expected or time.monotonic() >= end:
             assert len(found) == expected, (len(found), expected)
             return found
@@ -128,6 +142,17 @@ def run():
                 manage_people(page)
                 expect(page.locator("#agent-inbox")).to_be_visible()
                 page.select_option("#inbox-agent", "bot")
+                wait, rate = page.locator("#inbox-delay"), page.locator("#inbox-rate")
+                expect(wait).to_have_value("20")
+                expect(rate).to_have_value("3")
+                wait.fill("-1")
+                expect(page.locator("#save-inbox")).to_be_disabled()
+                wait.fill("3")
+                rate.fill("2")
+                with page.expect_response(e2e.origin + "/api/admin_inbox") as saved:
+                    page.locator("#save-inbox").click()
+                assert saved.value.json()["batch_delay_s"] == 3
+                assert saved.value.json()["max_per_minute"] == 2
                 page.locator("#generic-webhook summary").click()
                 expect(page.locator("#generic-webhook-form")).to_be_visible()
                 page.locator("#generic-webhook-url").fill("https://receiver.example.org/synthetic")
@@ -158,7 +183,17 @@ def run():
                 with page.expect_response(e2e.origin + "/api/admin_webhook") as done:
                     page.locator("#generic-webhook-scope button").click()
                 assert done.value.status == 200
-                send(outside, "should not leave outside room", ["bot"])
+                e2e.post("admin_add", {"id": "legacy", "display_name": "Legacy AI"})
+                e2e.post("admin_grant", {"id": "legacy", "room_id": outside, "permission": "read"})
+                legacy_config = {"id": "legacy", "enabled": True, "rooms": [outside], "mode": "notify",
+                                 "batch_delay_s": 0, "max_per_minute": 1}
+                e2e.post("admin_inbox", legacy_config)
+                send(outside, "should not go to generic receiver", ["bot"])
+                assert packets(log, 1, timeout=2, marker="LOCAL_LEGACY=")[0]["agent_id"] == "legacy"
+                send(outside, "held in the rolling window")
+                assert len(packets(log, 1, .1, marker="LOCAL_LEGACY=")) == 1
+                e2e.post("admin_inbox", dict(legacy_config, max_per_minute=2))
+                packets(log, 2, timeout=2, marker="LOCAL_LEGACY=")
                 waiting = send(room, "buffered entry", reply_to=old["seq"])
                 time.sleep(.25)
                 assert len(packets(log, 1, .1)) == 1
@@ -172,17 +207,24 @@ def run():
                 assert "reply_to" not in json.dumps(event) and "base64" not in json.dumps(event)
                 claim = e2e.post("inbox_claim", {"run_id": "ordinary-flow"}, agent=agent)
                 assert claim["status"] == "claimed"
+                started = time.monotonic()
+                regular = send(room, "normal batch uses configured wait")
+                time.sleep(.6)
+                assert len(packets(log, 2, .1)) == 2
+                rendered = signed_event(packets(log, 3, timeout=5)[2], secret)
+                assert 2.6 <= time.monotonic() - started <= 6
+                assert [m["seq"] for m in rendered["posts"]] == [regular["seq"]]
                 e2e.post("admin_inbox", {"id":"bot","enabled":False,"rooms":[],"mode":"poll"})
                 admin({"action":"remove","expected":check["generation"]})
                 assert admin({"action":"get"})["origin"] is None
                 send(room, "after remove",["bot"])
-                assert len(packets(log, 2, .2)) == 2
+                assert len(packets(log, 3, .2)) == 3
                 with closing(e2e.fixture_connection(timeout=15)) as conn:
                     conn.request("POST", "/api/admin_webhook", '{"id":"bot","action":"get"}',
                                  {"Content-Type":"application/json","Origin": e2e.origin})
                     res=conn.getresponse()
                     assert res.status == 401
-    print("PASS: local Workerd registered a webhook through the owner UI and sent signed, isolated synthetic previews without consuming Inbox.")
+    print("PASS: local Workerd owner UI settings, independent legacy/generic timing and rolling caps, protected proof and scoped previews")
 
 
 if __name__ == "__main__":

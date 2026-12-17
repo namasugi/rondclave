@@ -907,3 +907,6 @@ fn reader_counts_follow_exact_inbox_pages_not_a_notification_or_cursor() {
 
 #[path = "inbox/generic_webhook.rs"]
 mod generic_webhook;
+
+#[path = "inbox/timing.rs"]
+mod timing;

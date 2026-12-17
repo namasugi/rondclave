@@ -17,7 +17,7 @@ pub struct InboxHost {
     pub wait_deadline_ms: Option<i64>,
 }
 
-const BATCH_MS: i64 = 20_000;
+const DEFAULT_BATCH_DELAY_S: i64 = 20;
 const IDLE_MS: i64 = 60_000;
 const LEASE_MS: i64 = 120_000;
 const WAIT_RECEIPT_MS: i64 = 10_000;
@@ -38,9 +38,10 @@ fn bounded(a: &V, key: &str, default: i64, max: i64) -> Result<i64> {
 impl Call<'_> {
     fn inbox_config(&self, id: &str) -> Result<V> {
         let row = self.db.one(
-            "SELECT h.generation,i.token_hash,c.revision,c.ai_mentions,c.max_per_minute,c.mode
+            "SELECT h.generation,i.token_hash,c.revision,c.ai_mentions,c.max_per_minute,c.mode,t.batch_delay_s
              FROM membership h JOIN identities i ON h.id=i.id
              LEFT JOIN inbox_agents c ON c.agent_id=h.id
+             LEFT JOIN inbox_timing t ON t.agent_id=h.id
              WHERE h.id=? AND h.role='agent' AND i.disabled=0",
             json!([id]),
         )?;
@@ -75,6 +76,7 @@ impl Call<'_> {
             "ai_mentions":row["ai_mentions"]==1,
             "mode":row["mode"].as_str().unwrap_or("poll"),
             "max_per_minute":row["max_per_minute"].as_i64().unwrap_or(3),
+            "batch_delay_s":row["batch_delay_s"].as_i64().unwrap_or(DEFAULT_BATCH_DELAY_S),
             "dispatch_available":self.db.inbox_host().ok_or(DB)?.dispatch_available,
         }))
     }
@@ -83,7 +85,13 @@ impl Call<'_> {
         if a.as_object().ok_or(INVALID)?.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "id" | "enabled" | "version" | "rooms" | "mode" | "ai_mentions" | "max_per_minute"
+                "id" | "enabled"
+                    | "version"
+                    | "rooms"
+                    | "mode"
+                    | "ai_mentions"
+                    | "max_per_minute"
+                    | "batch_delay_s"
             )
         }) {
             return Err(INVALID);
@@ -102,16 +110,21 @@ impl Call<'_> {
         }
         let enabled = a["enabled"].as_bool().ok_or(INVALID)?;
         let ai = enabled && optional_bool(a, "ai_mentions")?;
-        let rate = if enabled {
-            bounded(a, "max_per_minute", 3, 60)?
-        } else {
-            3
-        };
+        // Missing fields (from an older editor or an off/on toggle) never
+        // quietly reset a configured notification policy.
+        let rate = bounded(a, "max_per_minute", number(&current["max_per_minute"])?, 60)?;
+        let existing_delay = number(&current["batch_delay_s"])?;
+        let delay = a.get("batch_delay_s").map_or(Ok(existing_delay), number)?;
+        if !(0..=60).contains(&delay) {
+            return Err(INVALID);
+        }
         let mode = match (enabled, a.get("mode")) {
             (false, _) | (true, None) => "poll",
             (true, Some(v)) if v == "poll" => "poll",
             (true, Some(v)) if v == "notify" && current["dispatch_available"] == true => {
-                if self.has_webhook(id)? { return Err(CONFLICT); }
+                if self.has_webhook(id)? {
+                    return Err(CONFLICT);
+                }
                 "notify"
             }
             _ => return Err(INVALID),
@@ -139,6 +152,7 @@ impl Call<'_> {
             && old == &rooms
             && current["mode"] == mode
             && current["max_per_minute"] == rate
+            && existing_delay == delay
         {
             return Ok(current);
         }
@@ -149,6 +163,20 @@ impl Call<'_> {
             json!([id,self.random,ai as i64,mode,rate]),
         )?;
         *cost = 2;
+        if existing_delay != delay {
+            if delay == DEFAULT_BATCH_DELAY_S {
+                self.db
+                    .run("DELETE FROM inbox_timing WHERE agent_id=?", json!([id]))?;
+                *cost += 1;
+            } else {
+                self.db.run(
+                    "INSERT INTO inbox_timing(agent_id,batch_delay_s) VALUES(?,?)
+                     ON CONFLICT(agent_id) DO UPDATE SET batch_delay_s=excluded.batch_delay_s",
+                    json!([id, delay]),
+                )?;
+                *cost += 2;
+            }
+        }
         if current["mode"] == "poll" && mode != "poll" {
             // Switching away from a manual connector retires its credentials
             // without losing any queued work or changing another agent.
@@ -223,10 +251,11 @@ impl Call<'_> {
         let sender = &msg["author"]["id"];
         let mentions = msg["mentions"].as_array().ok_or(DB)?;
         let channels = self.db.query(
-            "SELECT c.channel_id,c.agent_id,c.watch_epoch,c.idle_until,g.ai_mentions,h.role AS sender_role
+            "SELECT c.channel_id,c.agent_id,c.watch_epoch,c.idle_until,g.ai_mentions,t.batch_delay_s,h.role AS sender_role
              FROM inbox_channels c JOIN inbox_agents g ON g.agent_id=c.agent_id
              JOIN room_access a ON a.viewer=c.agent_id AND a.room_id=c.room_id
              JOIN membership h ON h.id=?
+             LEFT JOIN inbox_timing t ON t.agent_id=c.agent_id
              WHERE c.room_id=? AND a.role='agent' AND a.since_seq<?",
             json!([sender,msg["room_id"],msg["seq"]]),
         )?;
@@ -252,26 +281,32 @@ impl Call<'_> {
                 self.random,
                 json!(["inbox-batch", c["channel_id"], msg["seq"]]),
             );
-            let due = if mention { now } else { now + BATCH_MS };
+            let delay = c["batch_delay_s"].as_i64().unwrap_or(DEFAULT_BATCH_DELAY_S);
+            let due = if mention { now } else { now + delay * 1000 };
             let human_due = (c["sender_role"] != "agent").then_some(due);
             if host.webhook_available {
-                self.webhook_enqueue(msg, &c, state, due, cost)?;
+                self.webhook_enqueue(msg, &c, state, (due, mention), cost)?;
             }
-            // One wake covers the mutable tail. Never slide the first deadline.
-            // If a previous hint left the Hub, start a fresh window for new input.
-            self.db.run(
+            // One wake covers the mutable tail. Keep its armed deadline even
+            // when a later ordinary post has a new configured delay. A mention
+            // can promote it. A consumed hint starts a new timing window.
+            let tail = self.db.one(
                 "INSERT INTO inbox_batches(batch_id,channel_id,epoch,first_seq,through_seq,last_ms,due_ms,human_due_ms)
                  VALUES(?,?,?,?,?,?,?,?)
                  ON CONFLICT(channel_id,epoch) WHERE open=1 DO UPDATE SET
                    through_seq=excluded.through_seq,last_ms=excluded.last_ms,
-                   due_ms=MIN(COALESCE(due_ms,excluded.due_ms),excluded.due_ms),
+                   due_ms=CASE
+                     WHEN due_ms IS NULL THEN excluded.due_ms
+                     WHEN ?9=1 THEN MIN(due_ms,excluded.due_ms)
+                     ELSE due_ms END,
                    human_due_ms=CASE
                      WHEN due_ms IS NULL OR human_due_ms IS NULL THEN excluded.human_due_ms
-                     WHEN excluded.human_due_ms IS NULL THEN human_due_ms
+                     WHEN excluded.human_due_ms IS NULL OR ?9=0 THEN human_due_ms
                      ELSE MIN(human_due_ms,excluded.human_due_ms) END,
                    attempts=CASE WHEN due_ms IS NULL THEN 0 ELSE attempts END,
-                   attempt_id=CASE WHEN due_ms IS NULL THEN NULL ELSE attempt_id END",
-                json!([batch,c["channel_id"],state["epoch"],msg["seq"],msg["seq"],now,due,human_due]),
+                   attempt_id=CASE WHEN due_ms IS NULL THEN NULL ELSE attempt_id END
+                 RETURNING due_ms,human_due_ms",
+                json!([batch,c["channel_id"],state["epoch"],msg["seq"],msg["seq"],now,due,human_due,mention as i64]),
             )?;
             *cost += 5;
             // A previously claimed head stays immutable. Carry a newer trigger
@@ -287,7 +322,7 @@ impl Call<'_> {
                  WHERE channel_id=?3 AND epoch=?4 AND completion IS NULL AND open=0
                    AND (due_ms IS NULL OR due_ms>?1 OR (?2 IS NOT NULL AND (human_due_ms IS NULL OR human_due_ms>?2)))
                  RETURNING batch_id",
-                json!([due,human_due,c["channel_id"],state["epoch"]]),
+                json!([tail["due_ms"],tail["human_due_ms"],c["channel_id"],state["epoch"]]),
             )?;
             *cost += promoted.len() as i64;
         }

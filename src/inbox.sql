@@ -6,6 +6,12 @@ CREATE TABLE IF NOT EXISTS inbox_agents (
   mode TEXT NOT NULL CHECK(mode IN ('poll','notify')),
   max_per_minute INTEGER NOT NULL CHECK(max_per_minute BETWEEN 1 AND 60)
 );
+-- A missing timing row keeps the historical 20-second default, including on
+-- older SQLite state and normal Muse-created Inbox subscriptions.
+CREATE TABLE IF NOT EXISTS inbox_timing (
+  agent_id TEXT PRIMARY KEY REFERENCES inbox_agents(agent_id) ON DELETE CASCADE,
+  batch_delay_s INTEGER NOT NULL CHECK(batch_delay_s BETWEEN 0 AND 60)
+) WITHOUT ROWID;
 -- channel_id is an opaque route scoped to one uninterrupted room grant.
 CREATE TABLE IF NOT EXISTS inbox_channels (
   channel_id TEXT PRIMARY KEY,

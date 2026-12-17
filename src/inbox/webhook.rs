@@ -435,9 +435,10 @@ impl Call<'_> {
         msg: &V,
         channel: &V,
         state: &V,
-        due: i64,
+        timing: (i64, bool),
         cost: &mut i64,
     ) -> Result<()> {
+        let (due, urgent) = timing;
         let host = self.db.inbox_host().ok_or(DB)?;
         let row = self.db.query(
             "SELECT w.generation FROM inbox_webhooks w
@@ -467,8 +468,8 @@ impl Call<'_> {
             "INSERT INTO inbox_webhook_windows(event_id,generation,channel_id,epoch,first_seq,through_seq,expires_ms,due_ms)
              VALUES(?,?,?,?,?,?,?,?)
              ON CONFLICT(channel_id,generation,epoch) WHERE open=1 DO UPDATE SET
-             through_seq=excluded.through_seq,due_ms=MIN(due_ms,excluded.due_ms)",
-            json!([event_id,route["generation"],channel["channel_id"],state["epoch"],msg["seq"],msg["seq"],host.now_ms+EXPIRES_MS,due]),
+             through_seq=excluded.through_seq,due_ms=CASE WHEN ?9=1 THEN MIN(due_ms,excluded.due_ms) ELSE due_ms END",
+            json!([event_id,route["generation"],channel["channel_id"],state["epoch"],msg["seq"],msg["seq"],host.now_ms+EXPIRES_MS,due,urgent as i64]),
         )?;
         *cost += 4;
         Ok(())

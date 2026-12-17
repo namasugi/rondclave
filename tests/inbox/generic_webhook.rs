@@ -466,3 +466,74 @@ fn async_probe_of_replaced_receiver_never_activates_the_current_receiver() {
     assert_eq!(status["verified"], false);
     assert_eq!(status["rooms"][0]["approved"], false);
 }
+
+#[test]
+fn same_agent_settings_anchor_generic_windows_and_keep_the_rolling_budget() {
+    let (h, k) = fixture();
+    let base = 40_000;
+    let setting = |ms, s, rate| {
+        h.owner(
+            ms,
+            "admin_inbox",
+            json!({"id":"bot","enabled":true,"rooms":[h.rooms[0]],
+        "mode":"poll","batch_delay_s":s,"max_per_minute":rate}),
+        )
+    };
+    setting(base, 12, 1);
+    let route = set(&h, &k, base + 1, URL, V::Null);
+    let first = post(&h, base + 2, 0, "first anchored generic buffer", false);
+    assert_eq!(relay(&h, base + 2, "schedule", json!({})), base + 12_002);
+    setting(base + 3, 0, 1);
+    let later = post(
+        &h,
+        base + 4,
+        0,
+        "still belongs to the previous timing window",
+        false,
+    );
+    assert_eq!(relay(&h, base + 4, "schedule", json!({})), base + 12_002);
+    assert!(relay(&h, base + 4, "take", json!({})).is_null());
+    let mention = post(&h, base + 5, 0, "direct mention flushes live buffer", true);
+    let first_hint = relay(&h, base + 5, "take", json!({}));
+    assert_eq!(
+        event(&first_hint, &route["signing_secret"], URL)["posts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["seq"].clone())
+            .collect::<Vec<V>>(),
+        vec![
+            first["seq"].clone(),
+            later["seq"].clone(),
+            mention["seq"].clone()
+        ]
+    );
+    settle(&h, base + 6, &first_hint, false);
+    let carry = post(
+        &h,
+        base + 7,
+        0,
+        "next window has zero delay but is rate-limited",
+        false,
+    );
+    assert!(relay(&h, base + 7, "take", json!({})).is_null());
+    assert_eq!(relay(&h, base + 7, "schedule", json!({})), base + 60_005);
+    setting(base + 8, 40, 2);
+    assert_eq!(relay(&h, base + 8, "schedule", json!({})), base + 7);
+    let second_hint = relay(&h, base + 8, "take", json!({}));
+    assert_eq!(
+        event(&second_hint, &route["signing_secret"], URL)["posts"][0]["seq"],
+        carry["seq"]
+    );
+    settle(&h, base + 9, &second_hint, false);
+    post(
+        &h,
+        base + 10,
+        0,
+        "later window has 40 seconds plus rate budget",
+        false,
+    );
+    assert_eq!(relay(&h, base + 10, "schedule", json!({})), base + 60_005);
+    setting(base + 11, 3, 3);
+    assert_eq!(relay(&h, base + 11, "schedule", json!({})), base + 40_010);
+}

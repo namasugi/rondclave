@@ -5921,6 +5921,7 @@ function showAgentInbox(data) {
       typeof data.enabled !== 'boolean' || !['poll', 'notify'].includes(data.mode) ||
       typeof data.ai_mentions !== 'boolean' || typeof data.dispatch_available !== 'boolean' ||
       !Number.isInteger(data.max_per_minute) || data.max_per_minute < 1 || data.max_per_minute > 60 ||
+      !Number.isInteger(data.batch_delay_s) || data.batch_delay_s < 0 || data.batch_delay_s > 60 ||
       !Array.isArray(data.rooms) || !Array.isArray(data.available_rooms)) throw new Error('inbox');
   const eligible = new Set(data.available_rooms);
   const choices = rooms.filter(room => eligible.has(room.id));
@@ -5936,6 +5937,7 @@ function showAgentInbox(data) {
   mode.value = data.enabled ? data.mode : 'off';
   $('inbox-mentions').value = data.enabled && data.ai_mentions ? 'on' : 'off';
   $('inbox-rate').value = data.max_per_minute;
+  $('inbox-delay').value = data.batch_delay_s;
   const names = new Map();
   for (const r of choices) names.set(r.name, (names.get(r.name) || 0) + 1);
   $('inbox-rooms').replaceChildren(...choices.map(room => {
@@ -5986,7 +5988,7 @@ async function requestAgentInbox(changes, refresh = false) {
 
 function sameSubscription(a, b) {
   return a.enabled === b.enabled && (!a.enabled || (a.mode === b.mode &&
-    a.ai_mentions === b.ai_mentions && a.max_per_minute === b.max_per_minute &&
+    a.ai_mentions === b.ai_mentions && a.max_per_minute === b.max_per_minute && a.batch_delay_s === b.batch_delay_s &&
     a.rooms.length === b.rooms.length && a.rooms.every(id => b.rooms.includes(id))));
 }
 
@@ -5994,20 +5996,21 @@ function editAgentInbox() {
   if (!agentInbox) return;
   const mode = $('inbox-mode').value, notify = mode === 'notify', enabled = mode !== 'off';
   const ai_mentions = $('inbox-mentions').value === 'on';
-  const rate = notify || (enabled && !!agentWebhook?.generation);
-  const max_per_minute = rate ? $('inbox-rate').valueAsNumber : agentInbox.max_per_minute;
+  const limit = $('inbox-rate'), wait = $('inbox-delay');
+  const max_per_minute = limit.valueAsNumber, batch_delay_s = wait.valueAsNumber;
   const selected = [...all('#inbox-rooms input:checked')].map(input => input.value);
   $('inbox-options').hidden = !enabled;
-  $('inbox-limit').hidden = $('inbox-rate').disabled = !rate;
+  limit.disabled = wait.disabled = !enabled;
   $('inbox-method').textContent = !enabled ? t("participants.inboxOffHint") :
     !notify ? t("participants.inboxPollHint") :
     agentInbox.dispatch_available ? t("participants.inboxNotifyHint") :
       t("participants.inboxNoTargetHint");
   const issue =
     enabled && selected.length > 128 ? t("participants.inboxRoomLimit") :
-    rate && !$('inbox-rate').validity.valid ? t("participants.inboxRateInvalid") : '';
+    enabled && !wait.validity.valid ? t("participants.inboxDelayInvalid") :
+    enabled && !limit.validity.valid ? t("participants.inboxRateInvalid") : '';
   $('inbox-note').textContent = issue;
-  const changes = enabled ? { enabled, rooms: selected, mode, ai_mentions, max_per_minute } : { enabled };
+  const changes = enabled ? { enabled, rooms: selected, mode, ai_mentions, max_per_minute, batch_delay_s } : { enabled };
   $('save-inbox').disabled = sameSubscription(agentInbox, changes) || !!issue ||
     (enabled && !selected.length) || (notify && !agentInbox.dispatch_available);
   if (!$('save-inbox').disabled) return changes;

@@ -264,8 +264,13 @@ function Settings(props: SettingsActions & {
                       <option value="off">{t("participants.inboxExclude")}</option>
                       <option value="on">{t("participants.inboxMentions")}</option>
                     </select></label>
-                    <label id="inbox-limit" hidden>{t("participants.inboxRate")}
-                      <input id="inbox-rate" type="number" inputmode="numeric" min="1" max="60" required />
+                  </div>
+                  <div class="access-row">
+                    <label>{t("participants.inboxBatchDelay")}
+                      <input id="inbox-delay" type="number" inputmode="numeric" min="0" max="60" step="1" required />
+                    </label>
+                    <label>{t("participants.inboxRate")}
+                      <input id="inbox-rate" type="number" inputmode="numeric" min="1" max="60" step="1" required />
                     </label>
                   </div>
                 </div>
