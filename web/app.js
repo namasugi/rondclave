@@ -638,6 +638,14 @@ function setSidebarSearch(open, returnFocus = false) {
     sidebarFilter.dispatchEvent(new Event('input', { bubbles: true }));
   }
 }
+// Keep a pressed button under the pointer until click captures its position.
+// Otherwise blur can move the button away or make the loupe reopen search.
+$('sidebar-tools').addEventListener('mousedown', e => {
+  if (e.button === 0 && document.activeElement === sidebarFilter && e.target.closest('button')) e.preventDefault();
+});
+sidebarFilter.addEventListener('blur', () => {
+  if (!sidebarFilter.value.trim()) setSidebarSearch(false);
+});
 searchToggle.onclick = () => {
   const open = !sidebar.hasAttribute('data-searching');
   setSidebarSearch(open, !open);

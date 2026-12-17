@@ -35,6 +35,28 @@ def exercise(page, session):
     expect(tools.get_by_role("button")).to_have_count(3)
     expect(search).to_have_attribute("aria-expanded", "false")
 
+    # Leaving an empty field retracts the toolbar without taking focus back.
+    search.tap()
+    expect(field).to_be_focused()
+    get(".room-label h2").tap()
+    expect(search).to_have_attribute("aria-expanded", "false")
+    expect(field).to_be_hidden()
+    expect(get("#rooms")).to_be_visible()
+
+    # Blur must not move a pressed button before click, even without transitions.
+    page.emulate_media(reduced_motion="reduce")
+    for button, dialog in ((search, None), (get("#sidebar-manage"), get("#management")),
+                           (get("#add-room"), get("#create-dialog"))):
+        search.tap()
+        expect(field).to_be_focused()
+        button.tap()
+        expect(search).to_have_attribute("aria-expanded", "false")
+        if dialog:
+            expect(dialog).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(dialog).to_be_hidden()
+    page.emulate_media(reduced_motion="no-preference")
+
     search.tap()
     expect(search).to_have_attribute("aria-expanded", "true")
     expect(field).to_be_focused()
@@ -44,8 +66,17 @@ def exercise(page, session):
     expect(hits).to_have_attribute("data-room-id", maps)
     field.press("ArrowDown")
     expect(hits).to_be_focused()
-    field.focus()
+    expect(search).to_have_attribute("aria-expanded", "true")
+    expect(field).to_have_value("地図")
     expect(results).not_to_contain_text("古い地図")
+    field.fill("")
+    expect(field).to_be_focused()
+    get("#refresh").focus()
+    expect(search).to_have_attribute("aria-expanded", "false")
+    expect(get("#refresh")).to_be_focused()
+    expect(get("#rooms")).to_be_visible()
+    search.tap()
+    expect(field).to_be_focused()
 
     held = []
 
