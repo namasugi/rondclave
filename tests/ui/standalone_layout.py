@@ -173,11 +173,20 @@ def exercise(page, session):
             viewport(470, 130)
             page.clock.run_for(600)
             check_footer(600, 5, typing=True)
-            field.blur()
+            if silent_recovery:
+                # A move to a non-editor can dismiss the keyboard too.
+                get("#attach").focus()
+            else:
+                field.blur()
             viewport(788)
             check_footer(788, 5, typing=True)
             if silent_recovery:
+                # Read changes that WebKit made visible without firing an
+                # event. A 360ms fallback at the end would show a stale dock.
+                viewport(840, notify=False)
+                check_footer(840, 5, typing=True)
                 viewport(900, notify=False)
+                check_footer(900, 34, typing=False)
             else:
                 viewport(832)  # WebKit still reports a 68px shortfall.
             page.clock.run_for(600)
@@ -200,6 +209,37 @@ def exercise(page, session):
         }""")
         page.clock.run_for(32)
         check_footer(900, 34, typing=False)
+
+        # The drawer uses the same fitted viewport. Silent keyboard reports
+        # must move it too, whether blur retracts an empty search or preserves
+        # a query. The button's own opening animation is independent.
+        page.clock.resume()
+        open_sidebar(page)
+        page.clock.pause_at(page.evaluate("Date.now() / 1000 + 1"))
+        search = get("#filter")
+        loupe = get("#sidebar-search-toggle")
+        drawer = get("#room-drawer")
+        for query in ("", "窓辺"):
+            expect(drawer).to_be_visible()
+            loupe.tap()
+            expect(search).to_be_focused()
+            if query:
+                search.fill(query)
+            viewport(470, 130)
+            search.blur()
+            viewport(788)
+            viewport(840, notify=False)
+            assert abs(drawer.evaluate("e => e.getBoundingClientRect().bottom") - 840) <= 1
+            viewport(900, notify=False)
+            assert abs(drawer.evaluate("e => e.getBoundingClientRect().bottom") - 900) <= 1
+            expect(get("html[data-typing]")).to_have_count(0)
+            expect(loupe).to_have_attribute("aria-expanded", "true" if query else "false")
+            if query:
+                expect(search).to_have_value(query)
+                page.keyboard.press("Escape")
+        page.keyboard.press("Escape")
+        page.clock.run_for(420)
+        expect(drawer).to_be_hidden()
 
     # No home indicator: leave the normal mobile gutter.
     page.evaluate("document.documentElement.style.setProperty('--bottom','0px')")

@@ -6485,6 +6485,37 @@ let frame, normalHeight = innerHeight, normalWidth = innerWidth;
 let lastObscured = 0, keyboardVisible = false, resizedKeyboard = false, composerAtZero = false, pendingZero, probeUntil = 0, layoutRequested = false;
 let keyboardSettle;
 const editingField = 'input:not([readonly]),textarea:not([readonly])';
+const keyboardSettleMs = 360;
+let keyboardCloseProbe;
+function stopKeyboardCloseProbe() {
+  if (keyboardCloseProbe !== undefined) cancelAnimationFrame(keyboardCloseProbe);
+  keyboardCloseProbe = undefined;
+}
+function followKeyboardClose(event) {
+  fitScreen();
+  if ((event.target !== $('body') && event.target !== sidebarFilter) ||
+      !keyboardVisible || !viewport || document.hidden) return;
+  // WebKit does not always deliver resize/scroll for every new value during
+  // dismissal. Read during the existing close-settle window so an unreported
+  // change moves the dock promptly rather than jumping at the fallback.
+  // Leave the native timing and frames sent by WebKit untouched.
+  stopKeyboardCloseProbe();
+  const width = innerWidth, until = performance.now() + keyboardSettleMs;
+  const geometry = () => [innerHeight, Math.round(viewport.height), Math.round(viewport.offsetTop)];
+  let previous = geometry();
+  const sample = now => {
+    keyboardCloseProbe = undefined;
+    if (now >= until || !keyboardVisible || document.hidden || innerWidth !== width ||
+        document.activeElement?.matches(editingField) || Math.abs(viewport.scale - 1) >= .02) return;
+    const next = geometry();
+    if (next.some((value, i) => value !== previous[i])) {
+      previous = next;
+      requestScreenFit();
+    }
+    keyboardCloseProbe = requestAnimationFrame(sample);
+  };
+  keyboardCloseProbe = requestAnimationFrame(sample);
+}
 function fitScreen() {
   clearTimeout(keyboardSettle);
   if (keyboardVisible || document.activeElement?.matches(editingField)) {
@@ -6495,7 +6526,7 @@ function fitScreen() {
       if (!keyboardVisible) return;
       if (!document.activeElement?.matches(editingField)) keyboardVisible = resizedKeyboard = false;
       requestScreenFit();
-    }, 360);
+    }, keyboardSettleMs);
   }
   requestScreenFit();
 }
@@ -6641,10 +6672,16 @@ management.addEventListener('close', () => {
 });
 
 installed.addEventListener('change', fitScreen);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) fitScreen(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopKeyboardCloseProbe();
+  else fitScreen();
+});
 fitScreen();
-document.addEventListener('focusin', fitScreen);
-document.addEventListener('focusout', fitScreen);
+document.addEventListener('focusin', event => {
+  if (event.target.matches(editingField)) stopKeyboardCloseProbe();
+  fitScreen();
+});
+document.addEventListener('focusout', followKeyboardClose);
 $('hide-keys').onclick = () => $('body').blur();
 
 // Open from a compact header, expand quickly, then settle. Translate and
