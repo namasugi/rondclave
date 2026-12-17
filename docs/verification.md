@@ -60,6 +60,7 @@ python3 tests/muse_service_ui.py
 - `wake_relay.mjs`：通知先の設定生成、署名、宛先の分離、再送条件。
 - `inbox_providers.py`：Python の `websockets`（16 以上）が必要です。Dots 単独と Muse を追加した構成で、通知対象の選択画面・API、署名付き模擬受信、Muse の WebSocket、別の AI の HTTPS 巡回を検査します。[Muse 端末側の試験](../adapters/muse/README.md#local-test)は SDK の導入後に別途実行します。
 - `muse_web_http.py`：部屋ごとに発行したキーの認証、受信、返信、無効化。
+- `muse_room_actions_http.py`：紐づけた部屋の履歴・参加者・添付参照、追加同意を必要とする書き込み、再送、停止と失効。
 - `muse_service_http.py`、`muse_service_ui.py`：[共有登録](muse-service.md)での部屋ごとの許可、過去ログの除外、返信先の照合、個別解除、キー更新。
 
 ## パスキーと招待

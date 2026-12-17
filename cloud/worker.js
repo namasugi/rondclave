@@ -152,6 +152,7 @@ export default {
         const reply = await hub(env).fetch("https://hub.internal/", {
           method:"POST", redirect:"manual",
           body:JSON.stringify({...input, muse_expected:{...target, origin:url.origin}}),
+          ...(input.auth === SERVICE_CLIENT && input.op === "wait" ? {signal:req.signal} : {}),
         });
         // An older Hub can see a new Worker for a short period after deploy.
         // No legacy auth fallback, and no internal capability headers leak.
@@ -371,6 +372,8 @@ export class Hub extends DurableObject {
     }
     const { op, args } = input;
     const started = Date.now();
+    const museWait = input.auth === SERVICE_CLIENT && op === "wait";
+    if (museWait && req.signal.aborted) return fail(499, "DISCONNECTED");
     if (op === "inbox_wait") {
       if (req.signal.aborted) return fail(499, "DISCONNECTED");
       if (this.waiters.size >= 32) return fail(429, "RATE_LIMITED");
@@ -413,7 +416,7 @@ export class Hub extends DurableObject {
       this.ctx.waitUntil(this.#arm(owner_hash));
     }
     if (reply.wake) for (const wake of this.waiters) wake();
-    if ((op === "chat_wait" || op === "inbox_wait") && reply.status === 200) {
+    if ((op === "chat_wait" || op === "inbox_wait" || museWait) && reply.status === 200) {
       const end = input.wait_deadline_ms ?? (started + Math.min(20, args?.timeout_s ?? 20) * 1000);
       const epoch = reply.data.epoch;
       while (reply.status === 200) {
@@ -421,7 +424,10 @@ export class Hub extends DurableObject {
             reply.data.messages.length || reply.data.epoch !== epoch) break;
         const deadline = Math.min(end, reply.data.idle_until_ms ?? end);
         if (Date.now() >= deadline) break;
-        if (this.waiters.size >= 32) return fail(429, "RATE_LIMITED");
+        if (this.waiters.size >= 32) {
+          reply = {status:429,data:{error:{code:"RATE_LIMITED"}}};
+          break;
+        }
         // No await between the snapshot and waiter registration. Always re-authenticate on wake.
         await new Promise(resolve => {
           const wake = () => {
@@ -432,10 +438,10 @@ export class Hub extends DurableObject {
           };
           const timer = setTimeout(wake, Math.max(1, deadline - Date.now()));
           this.waiters.add(wake);
-          if (op === "inbox_wait") req.signal.addEventListener("abort", wake, { once: true });
+          if (op === "inbox_wait" || museWait) req.signal.addEventListener("abort", wake, { once: true });
         });
         // Never let a disconnected poll acquire a full processing lease.
-        if (op === "inbox_wait" && req.signal.aborted) return fail(499, "DISCONNECTED");
+        if ((op === "inbox_wait" || museWait) && req.signal.aborted) return fail(499, "DISCONNECTED");
         reply = this.transact(input);
         if (reply.wake) for (const wake of this.waiters) wake();
         if (op === "inbox_wait" && this.dispatchAvailable && reply.commit)
@@ -447,7 +453,7 @@ export class Hub extends DurableObject {
     }
     const h = { ...headers };
     if (muse) h[MUSE_ABI] = service ? "2" : "1";
-    if (op === "chat_attachment" && reply.status === 200) {
+    if ((op === "chat_attachment" || (input.auth === SERVICE_CLIENT && op === "attachment")) && reply.status === 200) {
       h["Content-Disposition"] = 'attachment; filename="attachment.json"';
     }
     if (input.auth === "ceremony" && op === "finish" && reply.status === 200 && reply.data.session) {

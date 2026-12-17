@@ -90,3 +90,11 @@ CREATE TABLE IF NOT EXISTS muse_service_routes (
   after_seq INTEGER NOT NULL CHECK(after_seq>=0)
 );
 CREATE INDEX IF NOT EXISTS muse_service_agent ON muse_service_routes(agent_id);
+
+-- Full room actions require separate consent. An existing reply-only route
+-- is unchanged on migration. An older deployment changing a route changes
+-- its approval revision too, so a rollback cannot revive stale consent.
+CREATE TABLE IF NOT EXISTS muse_service_actions (
+  channel_id TEXT PRIMARY KEY REFERENCES muse_service_routes(channel_id) ON DELETE CASCADE,
+  approval TEXT NOT NULL
+) WITHOUT ROWID;

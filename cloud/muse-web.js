@@ -33,7 +33,7 @@ const serviceKey = /^rms1_[a-f0-9]{64}$/;
 const isChat = value => typeof value === "string" && uuid.test(value);
 const routes = new Map([
   ["/connectors/muse/v2/me", [SERVICE_CLIENT,["GET","POST"],"me"]],
-  ...["pull","page","finish"].map(op => ["/connectors/muse/v2/"+op,[SERVICE_CLIENT,["POST"],op]]),
+  ...["pull","page","finish","read","wait","participants","reactions","attachment","send","react","delete"].map(op => ["/connectors/muse/v2/"+op,[SERVICE_CLIENT,["POST"],op]]),
   ...["status","issue","revoke","bind","unbind"].map(op =>
     ["/connectors/muse/v2/owner/"+op,[SERVICE_OWNER,["POST"],op]]),
   ["/connectors/muse/v1/me", [MUSE_CLIENT,["GET","POST"],"me"]],
@@ -81,7 +81,7 @@ export async function museWeb(req, url, headers, readCookie, parse, execute) {
   if(method==="POST") {
     if(req.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase()!=="application/json")
       return send(415,"INVALID_INPUT");
-    try { args=await parse(req); }
+    try { args=await parse(req, service && !owner && op === "send" ? "chat_send" : undefined); }
     catch(e) { return e instanceof RangeError?send(413,"TOO_LONG"):send(400,"INVALID_INPUT"); }
     if(!args || typeof args!=="object" || Array.isArray(args)) return send(400,"INVALID_INPUT");
   }

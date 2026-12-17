@@ -3,6 +3,9 @@
 //! The owner must create a new route for every uninterrupted grant.
 use super::*;
 
+mod actions;
+use actions::Paired;
+
 const SERVICE_PREFIX: &str = "rms1_";
 
 fn restricted_page(page: &mut V, after: i64) -> Result<()> {
@@ -50,7 +53,8 @@ impl Call<'_> {
                 || account["origin"] != origin
                 || account["identity_key"] != account["token_hash"]);
         let rows=self.db.query(
-            "SELECT a.room_id,r.name AS room_name,a.permission,c.channel_id,m.approval,m.permission AS route_permission
+            "SELECT a.room_id,r.name AS room_name,a.permission,c.channel_id,m.approval,m.permission AS route_permission,
+                EXISTS(SELECT 1 FROM muse_service_actions act WHERE act.channel_id=m.channel_id AND act.approval=m.approval) AS actions
              FROM room_grants p JOIN room_access a ON a.room_id=p.room_id AND a.viewer=p.id
              JOIN rooms r ON r.id=a.room_id
              LEFT JOIN inbox_channels c ON c.agent_id=a.viewer AND c.room_id=a.room_id
@@ -95,6 +99,7 @@ impl Call<'_> {
             "room_id":row["room_id"],"room_name":row["room_name"],"permission":row["permission"],
             "subscribed":!row["channel_id"].is_null(),"bound":!row["approval"].is_null(),
             "allow_reply":row["permission"]=="write" && row["route_permission"]=="write",
+            "allow_actions":row["permission"]=="write" && row["route_permission"]=="write" && row["actions"]==1,
         })).collect();
         Ok(
             json!({"agent_id":target.agent,"agent_name":account["display_name"].as_str().unwrap_or(target.agent),
@@ -129,6 +134,7 @@ impl Call<'_> {
                     "room_id",
                     "chat_id",
                     "allow_reply",
+                    "allow_actions",
                     "subscribe",
                 ],
                 "unbind" => &["expected_version", "room_id"],
@@ -216,7 +222,12 @@ impl Call<'_> {
                     let write = a
                         .get("allow_reply")
                         .map_or(Ok(false), |v| v.as_bool().ok_or(INVALID))?;
-                    if write && row["permission"] != "write" {
+                    let actions = a
+                        .get("allow_actions")
+                        .map_or(Ok(row["allow_actions"] == true && write), |v| {
+                            v.as_bool().ok_or(INVALID)
+                        })?;
+                    if (actions && !write) || (write && row["permission"] != "write") {
                         return Err(FORBIDDEN);
                     }
                     if row["subscribed"] != true {
@@ -275,7 +286,19 @@ impl Call<'_> {
                         self.db.run("INSERT INTO muse_service_routes(channel_id,agent_id,chat_hash,approval,permission,after_seq)
                             VALUES(?,?,?,?,?,?)",json!([channel,agent,cid,revision,permission,self.head()?]))?;
                     }
-                    cost += 10;
+                    if actions {
+                        self.db.run(
+                            "INSERT INTO muse_service_actions(channel_id,approval) VALUES(?,?)
+                             ON CONFLICT(channel_id) DO UPDATE SET approval=excluded.approval",
+                            json!([channel, revision]),
+                        )?;
+                    } else {
+                        self.db.run(
+                            "DELETE FROM muse_service_actions WHERE channel_id=?",
+                            json!([channel]),
+                        )?;
+                    }
+                    cost += 11;
                 }
                 self.db.run(
                     "UPDATE muse_services SET revision=? WHERE agent_id=?",
@@ -341,22 +364,25 @@ impl Call<'_> {
         if !valid_chat(chat) {
             return Err(UNAUTH);
         }
+        let chat_hash = hash(chat);
         let sql = format!(
             "{SCOPE} AND EXISTS(SELECT 1 FROM muse_service_routes m
                WHERE m.channel_id=c.channel_id AND m.agent_id=c.agent_id AND m.chat_hash=?3)"
         );
         let scope = self
             .db
-            .query(&sql, json!([target.agent, target.room, hash(chat)]))?
+            .query(&sql, json!([target.agent, target.room, chat_hash]))?
             .into_iter()
             .next()
             .ok_or(UNAUTH)?;
         let route = self.db.one(
-            "SELECT after_seq,permission,approval FROM muse_service_routes
-            WHERE agent_id=? AND channel_id=?",
+            "SELECT m.after_seq,m.permission,m.approval,
+                EXISTS(SELECT 1 FROM muse_service_actions act WHERE act.channel_id=m.channel_id AND act.approval=m.approval) AS actions
+            FROM muse_service_routes m WHERE agent_id=? AND channel_id=?",
             json!([target.agent, scope["channel_id"]]),
         )?;
         let write = route["permission"] == "write" && scope["permission"] == "write";
+        let actions = write && route["actions"] == 1;
         let state = self.state()?;
         let route_id = sign(
             self.owner_hash,
@@ -373,7 +399,9 @@ impl Call<'_> {
         if op == "me" {
             strict(a, &[])?;
             return Ok(Reply::ok(
-                json!({"route_id":route_id,"allow_reply":write,"paused":state["paused"]}),
+                json!({"route_id":route_id,"allow_reply":write,"allow_actions":actions,
+                    "paused":state["paused"],"epoch":state["epoch"],"room_id":scope["room_id"],
+                    "self":{"id":target.agent,"display_name":scope["agent_name"]}}),
             ));
         }
         if !a["route_id"]
@@ -385,6 +413,16 @@ impl Call<'_> {
         let mut args = a.clone();
         args.as_object_mut().ok_or(INVALID)?.remove("route_id");
         let after = number(&route["after_seq"])?;
+        if actions::is_room_op(op) {
+            let paired = Paired {
+                agent: target.agent,
+                room: text(&scope, "room_id", 64)?,
+                chat_hash: &chat_hash,
+                after,
+                actions,
+            };
+            return self.muse_room_action(paired, op, &args, &state);
+        }
         let actor = json!({"id":target.agent,"room_id":scope["room_id"],
             "channel_id":scope["channel_id"],"allow_reply":write});
         let mut result = self.muse_work(actor, &route_id, op, &args, Some(after))?;

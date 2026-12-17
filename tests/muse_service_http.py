@@ -92,17 +92,21 @@ def register(**kw):
     return result["key"]
 
 
-def bind(room, chat, *, reply=False, want=200, snapshot=None):
+def bind(room, chat, *, reply=False, actions=None, want=200, snapshot=None):
+    extra = {} if actions is None else {"allow_actions": actions}
     result = mutate("bind", room_id=room, chat_id=chat, allow_reply=reply,
-                    subscribe=True, want=want, snapshot=snapshot)
+                    subscribe=True, want=want, snapshot=snapshot, **extra)
     if want == 200:
         assert result["bound"] is True
     return result
 
 
-def check(key, chat, *, reply=False, paused=False):
+def check(key, chat, *, reply=False, actions=False, paused=False):
     public = call("me", {"chat_id": chat}, key=key)
-    assert set(public) == {"route_id", "allow_reply", "paused"}
+    assert set(public) == {"route_id", "allow_reply", "allow_actions", "paused", "epoch", "room_id", "self"}
+    assert public["allow_actions"] is actions
+    assert public["self"]["id"] == MUSE
+    assert isinstance(public["epoch"], int)
     assert HEX.fullmatch(public["route_id"])
     assert public["allow_reply"] is reply and public["paused"] is paused
     return {"chat_id": chat, "route_id": public["route_id"]}

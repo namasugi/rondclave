@@ -344,6 +344,17 @@ impl Call<'_> {
         Ok(deleted)
     }
     pub(super) fn read(&self, id: &str, a: &V, wait: bool, state: &V) -> Result<V> {
+        self.read_after_floor(id, a, wait, state, 0)
+    }
+
+    pub(super) fn read_after_floor(
+        &self,
+        id: &str,
+        a: &V,
+        wait: bool,
+        state: &V,
+        floor: i64,
+    ) -> Result<V> {
         let n = limit(a, 50, 100)?;
         let room = if wait && a["room_id"].is_null() {
             None
@@ -378,15 +389,24 @@ impl Call<'_> {
         let comparison = if forward { ">" } else { "<" };
         let order = if forward { "ASC" } else { "DESC" };
         let live_filter = if wait { "m.kind<>'deleted' AND" } else { "" };
-        let q=format!("{MESSAGE} WHERE {room_filter} {live_filter} m.seq {comparison} ? AND m.author_id<>? ORDER BY m.seq {order} LIMIT ?");
+        let q=format!("{MESSAGE} WHERE {room_filter} {live_filter} m.seq>? AND m.seq {comparison} ? AND m.author_id<>? ORDER BY m.seq {order} LIMIT ?");
         let exclude = if wait { id } else { "" };
         let (mut items, more) = page(edge, n, |boundary, count| {
             let args = if let Some(r) = room {
-                json!([id, r, boundary, exclude, count])
+                json!([id, r, floor, boundary, exclude, count])
             } else {
-                json!([id, boundary, exclude, count])
+                json!([id, floor, boundary, exclude, count])
             };
-            self.db.query(&q, args)
+            let mut rows = self.db.query(&q, args)?;
+            // Mask references before the page byte budget is calculated.
+            if floor > 0 {
+                for row in &mut rows {
+                    if row["ref_seq"].as_i64().is_some_and(|seq| seq <= floor) {
+                        row["ref_seq"] = V::Null;
+                    }
+                }
+            }
+            Ok(rows)
         })?;
         if !forward {
             items.reverse();

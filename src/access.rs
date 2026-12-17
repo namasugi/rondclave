@@ -207,6 +207,11 @@ impl Call<'_> {
                     // Restoring a room grant must not silently restore reply
                     // permission on a previously downgraded external key.
                     self.db.run(
+                        "DELETE FROM muse_service_actions WHERE channel_id IN (
+                           SELECT channel_id FROM inbox_channels WHERE agent_id=? AND room_id=?)",
+                        json!([id, room]),
+                    )?;
+                    self.db.run(
                         "UPDATE muse_service_routes SET permission='read',approval=?
                          WHERE permission='write' AND channel_id IN (
                            SELECT channel_id FROM inbox_channels WHERE agent_id=? AND room_id=?)",

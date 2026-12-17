@@ -77,7 +77,8 @@
         (data.active && (!data.expires || !data.registered)) ||
         data.rows.some(item => !item || typeof item.room_id !== 'string' || !/^[a-f0-9]{32}$/.test(item.room_id) ||
           typeof item.room_name !== 'string' || !['read','write'].includes(item.permission) ||
-          [item.subscribed,item.bound,item.allow_reply].some(flag => typeof flag !== 'boolean')) ||
+          [item.subscribed,item.bound,item.allow_reply,item.allow_actions].some(flag => typeof flag !== 'boolean') ||
+          (item.allow_actions && !item.allow_reply)) ||
         new Set(data.rows.map(item => item.room_id)).size !== data.rows.length) throw new Error('INVALID_RESPONSE');
     return data;
   }
@@ -104,9 +105,12 @@
     $('chat').disabled = locked || !selected;
     $('allow-reply').disabled = locked || selected?.permission !== 'write';
     if (selected?.permission !== 'write') $('allow-reply').checked = false;
+    $('allow-actions').disabled = locked || !$('allow-reply').checked;
+    if (!$('allow-reply').checked) $('allow-actions').checked = false;
     $('bind-room').disabled = locked || !permitted || !selected || !$('chat').value.trim();
     $('bind-room').textContent = selected?.bound ? '保存' :
-      $('allow-reply').checked ? '閲覧・返信を許可して紐づけ' : '閲覧を許可して紐づけ';
+      $('allow-actions').checked ? '書き込みを許可して紐づけ' :
+        $('allow-reply').checked ? '閲覧・返信を許可して紐づけ' : '閲覧を許可して紐づけ';
     $('binding-hint').hidden = !selected;
     $('binding-hint').textContent = selected?.bound ? '紐づけ済みのサイドチャットURLを使ってください。' :
       selected ? '紐づけた後の投稿だけを取得します。' : '';
@@ -137,6 +141,7 @@
   function resetInputs() {
     $('chat').value = '';
     $('allow-reply').checked = false;
+    $('allow-actions').checked = false;
     roomHandoff = null;
   }
 
@@ -178,7 +183,7 @@
       title.textContent = label;
       const permission = document.createElement('span');
       permission.className = 'room-permission';
-      permission.textContent = item.allow_reply ? '閲覧・返信' : '閲覧のみ';
+      permission.textContent = item.allow_actions ? '閲覧・書き込み' : item.allow_reply ? '閲覧・返信' : '閲覧のみ';
       const actions = document.createElement('div');
       actions.className = 'actions';
       const edit = document.createElement('button');
@@ -215,6 +220,7 @@
       $('room').value = draft.id;
       $('chat').value = draft.chat;
       $('allow-reply').checked = row().allow_reply;
+      $('allow-actions').checked = row().allow_actions;
     }
     render();
   }
@@ -222,6 +228,7 @@
   function selectRoom() {
     resetInputs();
     $('allow-reply').checked = !!row()?.bound && row().allow_reply;
+    $('allow-actions').checked = !!row()?.bound && row().allow_actions;
     offer('room-feedback', '');
     render();
   }
@@ -401,16 +408,17 @@
     }
     const room_id = selected.room_id;
     const allow_reply = selected.permission === 'write' && $('allow-reply').checked;
-    void mutate('bind', {room_id,chat_id,allow_reply,subscribe:true}, (result, next) => {
-      if (result.bound !== true || !next.rows.some(r => r.room_id === room_id && r.bound && r.allow_reply === allow_reply))
+    const allow_actions = allow_reply && $('allow-actions').checked;
+    void mutate('bind', {room_id,chat_id,allow_reply,allow_actions,subscribe:true}, (result, next) => {
+      if (result.bound !== true || !next.rows.some(r => r.room_id === room_id && r.bound && r.allow_reply === allow_reply && r.allow_actions === allow_actions))
         throw new Error('INVALID_RESPONSE');
-      roomHandoff = {chat_id, allow_reply};
+      roomHandoff = {chat_id, allow_reply, allow_actions};
       offer('room-feedback', selected.bound ? '保存しました。' : 'この部屋を紐づけました。');
     }, {id:room_id,chat});
   });
 
   $('room').addEventListener('change', selectRoom);
-  for (const id of ['chat','allow-reply']) $(id).addEventListener('input', () => {
+  for (const id of ['chat','allow-reply','allow-actions']) $(id).addEventListener('input', () => {
     roomHandoff = null;
     offer('room-feedback', '');
     render();
@@ -428,6 +436,17 @@
     ];
   }
 
+  function actionSteps(allowActions) {
+    const lines = [
+      '紐づけた後の履歴は POST read（after_seq または before_seq、limit）、参加者は POST participants、反応の一覧は POST reactions（seqs）、添付の本体は POST attachment（id、必要なら variant や part）で確認できます。いずれも chat_id と route_id を送り、既読は変わりません。',
+    ];
+    if (allowActions) lines.push(
+      'POST me の allow_actions が true の場合のみ、ユーザーの依頼に応じて POST react（seq、emoji、active、epoch）で絵文字を追加・解除できます。active は追加なら true、解除なら false です。',
+      '作業中の受信箱のバッチには POST finish の reply を使います。バッチ外の投稿は POST send（epoch、安定した client_msg_id、body 等）、明示的に依頼された自分の投稿の削除だけ POST delete（seq、epoch）を使用できます。すべて chat_id、route_id、直前に確認した epoch が必要です。応答が不明なら同じ操作を同じ内容で再送し、別の操作では補いません。',
+    );
+    return lines;
+  }
+
   function connectionSteps() {
     return [
       'MuseでRondclave用の個人カスタムコネクタを1件だけ登録してください。接続先は ' + location.origin + base + ' だけです。',
@@ -436,15 +455,17 @@
       '次はこのコネクタと手順を使えるサイドチャットに限ります。再登録やキーの再入力はせず、Rondclaveで明示的に紐づけた部屋について、ユーザーからそのサイドチャットで手動で依頼された後にだけ実行してください。',
       '今いるMuseサイドチャットのURLまたはMuse自身が示す情報で、そのチャット自身のUUIDを確認できる場合にだけ、それを chat_id として使います。不明なら実行せず、この部屋の手順が必要だと伝えてください。他のチャットのIDを流用・推測しないでください。',
       ...inboxSteps(),
+      ...actionSteps(true),
       '設定できる場合は User-Agent: Rondclave-Muse-Connector/1.0 を使います。接続・全体のタイムアウトは180秒、リダイレクトはしません。通知、定期実行、常時許可は不要です。',
     ].join('\n');
   }
 
-  function roomSteps({chat_id,allow_reply}) {
+  function roomSteps({chat_id,allow_reply,allow_actions}) {
     return [
       'Rondclaveに紐づけたこのサイドチャットだけに適用します。登録済みの個人コネクタを使い、キーをチャットに書かないでください。',
       '接続先は ' + location.origin + base + ' だけです。手動で依頼されたときだけ、オーナーがこの部屋用に指定した ' + JSON.stringify({chat_id}) + ' を使ってください。今いるチャットのUUIDがこれと異なると分かった場合は実行しないでください。',
       ...inboxSteps(!allow_reply),
+      ...actionSteps(allow_actions),
     ].join('\n');
   }
 

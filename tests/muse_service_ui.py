@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Muse service owner UI on disposable loopback workerd; no Muse/browser secrets."""
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -167,6 +168,7 @@ def run():
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.locator("#room").select_option(a)
             expect(page.locator("#allow-reply")).to_be_disabled()
+            expect(page.locator("#allow-actions")).to_be_disabled()
             expect(page.locator("#allow-reply")).not_to_be_checked()
             page.locator("#chat").fill("https://muse.ai.invalid/thread/" + first)
             page.locator("#bind-room").click()
@@ -192,6 +194,7 @@ def run():
             with page.expect_response(OWNER + "bind") as binding:
                 page.locator("#bind-room").click()
             assert binding.value.status == 200 and binding.value.request.post_data_json["allow_reply"]
+            assert binding.value.request.post_data_json["allow_actions"] is False
             expect(page.locator("#room-count")).to_have_text("2部屋")
             expect(page.locator("#room-links")).to_contain_text("閲覧・返信")
             assert not room_auth and not registration_ops
@@ -199,7 +202,19 @@ def run():
             edit = page.get_by_role("button", name="private-scope-writeの権限を確認")
             edit.click()
             expect(page.locator("#allow-reply")).to_be_checked()
+            expect(page.locator("#allow-actions")).to_be_enabled()
+            expect(page.locator("#allow-actions")).not_to_be_checked()
+            page.locator("#allow-actions").check()
+            page.locator("#chat").fill(second)
+            with page.expect_response(OWNER + "bind") as binding:
+                page.locator("#bind-room").click()
+            assert binding.value.status == 200 and binding.value.request.post_data_json["allow_actions"]
+            expect(page.locator("#room-links")).to_contain_text("閲覧・書き込み")
+            edit.click()
+            expect(page.locator("#allow-actions")).to_be_checked()
             page.locator("#allow-reply").uncheck()
+            expect(page.locator("#allow-actions")).to_be_disabled()
+            expect(page.locator("#allow-actions")).not_to_be_checked()
             page.locator("#chat").fill(second)
             with page.expect_response(OWNER + "bind") as binding:
                 page.locator("#bind-room").click()
@@ -258,10 +273,21 @@ def run():
             # A later issuance may have exactly the same UNIX expiry. An
             # observed version mismatch must withhold the key regardless.
             def supersede_status(route):
-                response = route.fetch(max_redirects=0)
-                data = response.json()
+                # A fresh loopback connection avoids the browser's request
+                # pool retaining the TLS socket of a previous fixture Worker.
+                request = route.request
+                path = "/connectors/muse/v2/owner/status"
+                assert request.method == "POST" and request.url == origin + path
+                headers = request.all_headers()
+                with closing(e2e.fixture_connection(8)) as conn:
+                    conn.request("POST", path, request.post_data_buffer,
+                                 {h: headers[h] for h in ("content-type", "cookie", "origin",
+                                                          "x-rondclave-screen")})
+                    response = conn.getresponse()
+                    assert response.status == 200
+                    data = json.loads(response.read())
                 data["version"] = "0" * 64 if data["version"] != "0" * 64 else "1" * 64
-                route.fulfill(response=response, body=json.dumps(data))
+                route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
 
             copied = page.evaluate("window.writes?.length || 0")
             page.route(OWNER + "status", supersede_status)
