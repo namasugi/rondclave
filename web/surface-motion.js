@@ -55,8 +55,8 @@ window.RondclaveSurface = (() => {
     if (valid(box)) return { node, box, color: getComputedStyle(node).color };
   }
 
-  function carry(layer, panel, source, target, duration) {
-    if (!layer?.open || !source || !target || reduced.matches || document.hidden) return;
+  function carry(layer, panel, source, target, opening) {
+    if (!layer?.open || !source || !target || !opening || reduced.matches || document.hidden) return;
     const actor = source.node.cloneNode(true);
     actor.removeAttribute('id');
     actor.setAttribute('class', 'surface-carry');
@@ -71,8 +71,9 @@ window.RondclaveSurface = (() => {
     target.setAttribute('data-carry-hidden', '');
     layer.append(actor);
 
-    let raf, recolored = false;
-    const start = performance.now(), inkTime = 72;
+    let raf, folded, landed;
+    const { duration } = opening.effect.getTiming();
+    const inkTime = 72;
     function settle() {
       cancelAnimationFrame(raf);
       actor.remove();
@@ -83,33 +84,34 @@ window.RondclaveSurface = (() => {
       if (document.hidden || reduced.matches || !layer.open ||
           !source.node.isConnected || !target.isConnected) return settle();
 
-      const bounds = layer.getBoundingClientRect(), moving = panel.getBoundingClientRect();
-      const mark = target.getBoundingClientRect();
-      const sx = moving.width / panel.offsetWidth, sy = moving.height / panel.offsetHeight;
-      if (!(sx > 0 && sy > 0 && mark.width > 0 && mark.height > 0)) return settle();
-
-      // Read the destination in the card's untransformed frame. It can
-      // move while the notification list resizes or its anchor settles.
-      const tx = panel.offsetLeft + (mark.left + mark.width / 2 - moving.left) / sx;
-      const ty = panel.offsetTop + (mark.top + mark.height / 2 - moving.top) / sy;
+      const bounds = layer.getBoundingClientRect(), mark = target.getBoundingClientRect();
+      if (!valid(mark)) return settle();
+      const scale = getComputedStyle(panel).scale || '1';
+      const [sx, sy = sx] = scale.split(' ').map(value => Number(value) || 1);
+      const mx = mark.left + mark.width / 2, my = mark.top + mark.height / 2;
+      folded ??= { mx, my, sx, sy };
+      const finished = opening.playState === 'finished' || opening.currentTime >= duration;
+      const grown = (scale, start) => finished ? 1 : Math.abs(1 - start) > .002
+        ? clamp((scale - start) / (1 - start), 0, 1)
+        : clamp((opening.currentTime || 0) / duration, 0, 1);
+      const px = grown(sx, folded.sx), py = grown(sy, folded.sy);
+      // The paper unfolds more across than down in its first beat. Follow its
+      // actual header position, fading out the initial offset on each axis
+      // with that axis's rendered scale. There is no independent flight easing.
       const { left, top, width, height } = source.box;
-      const x0 = left + width / 2 - bounds.left, y0 = top + height / 2 - bounds.top;
-      const progress = Math.max(0, Math.min(1, (now - start) / duration));
-      // Keep the deceleration, with more visible travel in the middle.
-      const eased = 1 - (1 - progress) ** 2.2;
-      const x = x0 + (tx - x0) * eased - width / 2;
-      const y = y0 + (ty - y0) * eased - height / 2;
-      const scaleX = 1 + (mark.width / sx / width - 1) * eased;
-      const scaleY = 1 + (mark.height / sy / height - 1) * eased;
+      const x = mx + (left + width / 2 - folded.mx) * (1 - px) - bounds.left - width / 2;
+      const y = my + (top + height / 2 - folded.my) * (1 - py) - bounds.top - height / 2;
+      const scaleX = 1 + (mark.width / sx / width - 1) * px;
+      const scaleY = 1 + (mark.height / sy / height - 1) * py;
       actor.style.transform = `translate(${x}px,${y}px) scale(${scaleX},${scaleY})`;
-      if (progress === 1 && !recolored) {
-        recolored = true;
+      if (finished && landed == null) {
+        landed = now;
         actor.style.color = targetColor;
       }
-      if (now - start >= duration + inkTime) return settle();
+      if (landed != null && now - landed >= inkTime) return settle();
       raf = requestAnimationFrame(paint);
     }
-    paint(start);
+    paint(performance.now());
     return settle;
   }
   return Object.freeze({ bounds, vertical, clamp, frame, open, ink, carry, easing });

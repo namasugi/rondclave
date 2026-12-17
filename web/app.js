@@ -7919,19 +7919,19 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
       if (!item.hidden) contents.push(item.animate({ opacity: [0, 1] }, timing));
     }
   }
-  function stageHandoff(landing) {
+  function stageHandoff(duration) {
     const timing = { fill: 'backwards', easing: 'cubic-bezier(.25,.55,.36,1)' };
     // Leave the destination ink, grab handle and close controls visible.
     // The heading is still a real focus/label target while its text fades in.
     contents.push(entryTitle.animate({ opacity: [0, 1] },
-      { ...timing, delay: landing - 82, duration: 94 }));
+      { ...timing, delay: duration - 114, duration: 94 }));
     for (const item of panel.children) {
       if (item === grip || item.hidden) continue;
       // Do not turn a not-yet-painted field into a tappable/focusable target.
       contents.push(item.animate([
         { opacity: 0, visibility: 'hidden' },
         { opacity: 1, visibility: 'visible' }
-      ], { ...timing, delay: landing - 45, duration: 115 }));
+      ], { ...timing, delay: duration - 77, duration: 115 }));
     }
   }
   function fadeContentsOut() {
@@ -8007,10 +8007,9 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
         { ...unfold, opacity: 1, offset: .40 },
         { translate: '0 0', scale: '1', borderRadius: paper, opacity: 1 }
       ], { duration, fill: 'backwards' });
-      const landing = duration - 32;
-      carried = window.RondclaveSurface.carry(panel.closest('dialog'), panel, sourceInk, mark, landing);
+      carried = window.RondclaveSurface.carry(panel.closest('dialog'), panel, sourceInk, mark, motion);
       if (entryTitle) {
-        if (carried && !keyboard) stageHandoff(landing);
+        if (carried && !keyboard) stageHandoff(duration);
       } else fadeContentsIn();
     } else motion = panel.animate([
       { ...fold, easing: fromBelow ? 'cubic-bezier(.23,.72,.27,1)' : 'cubic-bezier(.22,.77,.24,1)' },

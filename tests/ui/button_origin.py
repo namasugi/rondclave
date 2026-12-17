@@ -36,6 +36,7 @@ def exercise(page, session):
       window.surfaceCheck = {};
       const pending = new WeakMap();
       const box = n => n ? [...['x','y','width','height'].map(k => n.getBoundingClientRect()[k])] : null;
+      const ratio = (r, n) => r && [r[2] / n.offsetWidth, r[3] / n.offsetHeight];
       const color = n => n ? getComputedStyle(n).color : null;
       const opacity = n => n ? +getComputedStyle(n).opacity : null;
       const visible = n => n && getComputedStyle(n).visibility === 'visible';
@@ -61,7 +62,9 @@ def exercise(page, session):
           };
           sample.opening = appearance();
           sample.first = box(card);
+          sample.firstScale = ratio(sample.first, card);
           sample.firstInk = box(copy);
+          sample.firstMark = box(target);
           sample.simultaneous = !!copy && (visible(source) || visible(target));
           sample.animated = card?.getAnimations().length || 0;
           const expansion = card?.getAnimations().find(a =>
@@ -72,9 +75,10 @@ def exercise(page, session):
           function read(now) {
             const elapsed = now - at;
             const subject = found === 'sidebar-search-toggle' ? source : copy;
-            sample.frames.push({elapsed, ink:color(subject), box:box(subject),
+            const rect = box(card);
+            sample.frames.push({elapsed, ink:color(subject), box:box(subject), mark:box(target),
               toolbar:box(document.getElementById('sidebar-tools')), visible:visible(subject),
-              card:box(card), sheetTime:expansion?.currentTime, appearance:appearance()});
+              card:rect, scale:ratio(rect, card), sheetTime:expansion?.currentTime, appearance:appearance()});
             if (elapsed < 610) return requestAnimationFrame(read);
             sample.end = box(card);
             sample.endInk = box(target);
@@ -127,32 +131,41 @@ def exercise(page, session):
         if captures:
             print(f"Handoff: title {title:.0f} ms, body {body:.0f} ms, glyph lands {landing:.0f} ms")
 
-    def reveal_timing(sample, button):
-        expected = 384 if button == "bell" else 432
-        assert sample["expansion"] == expected, (button, sample["expansion"])
-        initial = sample["origin"]
-        end = sample["end"]
-        start_ink, end_ink = sample["initialInk"], sample["endInk"]
-        distance = dist(start_ink[:2], end_ink[:2])
-        width = end[2] - initial[2]
-        assert min(width, distance) > 8, sample
-        points = [(f["sheetTime"], (f["card"][2] - initial[2]) / width,
-                   1 - dist(f["box"][:2], end_ink[:2]) / distance)
-                  for f in sample["frames"] if f.get("sheetTime") is not None and f["visible"]]
-        def at(t):
-            return min(points, key=lambda p: abs(p[0] - t))
+    def synchronized(sample, button):
+        def center(box):
+            return tuple(box[i] + box[i + 2] / 2 for i in range(2))
 
-        early, middle, late = at(90), at(215), at(expected - 30)
-        # Do not pass by waiting longer to settle a panel or glyph that
-        # already finished moving. Sample actual painted geometry instead.
-        assert all(.15 < x < .71 for x in early[1:]), (button, early)
-        assert all(.57 < x < .96 for x in middle[1:]), (button, middle)
-        assert all(x > .97 for x in late[1:]), (button, late)
-        assert all(a < b < c for a, b, c in zip(early, middle, late)), (early, middle, late)
-        if captures:
-            print(f"{button}: {expected} ms, "
-                  + ", ".join(f"{t:.0f} ms shell/glyph {paper:.2f}/{glyph:.2f}"
-                              for t, paper, glyph in (early, middle, late)))
+        duration = sample["expansion"]
+        assert duration == (384 if button == "bell" else 432), (button, duration)
+        source, target = center(sample["firstInk"]), center(sample["endInk"])
+        folded_mark = center(sample["firstMark"])
+        delta = [b - a for a, b in zip(source, target)]
+        start_scale = sample["firstScale"]
+        frames = [f for f in sample["frames"] if f.get("sheetTime") is not None and f["visible"]]
+
+        def projection(point):
+            return sum((c - a) * d for c, a, d in zip(point, source, delta)) / sum(d*d for d in delta)
+
+        paper_progress = []
+        for fraction in (.25, .5, .75):
+            f = min(frames, key=lambda f: abs(f["sheetTime"] - duration * fraction))
+            grown = [(s - s0) / (1 - s0) for s, s0 in zip(f["scale"], start_scale)]
+            screen_mark = center(f["mark"])
+            ideal = [v + (a - b) * (1 - p) for v, a, b, p in zip(screen_mark, source, folded_mark, grown)]
+            ink = center(f["box"])
+            assert abs(f["sheetTime"] / duration - fraction) < .08, (button, fraction, f)
+            assert dist(ideal, ink) < 4, (button, fraction, ideal, ink, f["scale"])
+            paper_progress.append(projection(ideal))
+            if captures:
+                print(f"{button} @{f['sheetTime'] / duration:.0%}: "
+                      f"paper={paper_progress[-1]:.1%}, glyph={projection(ink):.1%}, "
+                      f"error={dist(ideal, ink):.1f}px")
+        a, b, c = paper_progress
+        assert .12 < a < b < c < .998, (button, paper_progress)
+        assert all(f["ink"] == sample["ink"] for f in frames if f["sheetTime"] < duration - .5), button
+        recolor = next(f for f in frames if f["ink"] != sample["ink"])
+        assert recolor["sheetTime"] >= duration - .5 and min(recolor["scale"]) > .99, (button, recolor)
+        approximate(recolor["box"], recolor["mark"], 1.5)
 
     def layered(sample, direction):
         _, source_y, _, source_height = sample["origin"]
@@ -171,7 +184,7 @@ def exercise(page, session):
         sample = motion(button)
         assert_carry(sample)
         staged(sample)
-        reveal_timing(sample, button)
+        synchronized(sample, button)
         assert not get(".surface-carry").count()
         return sample
 
@@ -282,7 +295,7 @@ def exercise(page, session):
             sample = motion(button, tab)
             assert_carry(sample)
             staged(sample)
-            reveal_timing(sample, button)
+            synchronized(sample, button)
             if button == "bell":
                 layered(sample, "below")
             elif button == "sidebar-manage":
@@ -365,6 +378,7 @@ def exercise(page, session):
         sample = motion("bell", tab)
         assert_carry(sample)
         staged(sample)
+        synchronized(sample, "bell")
         layered(sample, "above")
         rect = tab.locator("#inbox-card").bounding_box()
         assert rect["y"] >= 8 and rect["y"] + rect["height"] <= 772, rect
