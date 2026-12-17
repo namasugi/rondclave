@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real button origins and ink handoffs in browser and standalone-sized UI."""
 import os
+from math import dist
 from pathlib import Path
 
 from playwright.sync_api import expect
@@ -63,14 +64,18 @@ def exercise(page, session):
           sample.firstInk = box(copy);
           sample.simultaneous = !!copy && (visible(source) || visible(target));
           sample.animated = card?.getAnimations().length || 0;
+          const expansion = card?.getAnimations().find(a =>
+            a.effect.getKeyframes().some(frame => 'scale' in frame));
+          sample.expansion = expansion?.effect.getTiming().duration;
           sample.focus = document.activeElement?.id;
           const at = performance.now();
           function read(now) {
             const elapsed = now - at;
             const subject = found === 'sidebar-search-toggle' ? source : copy;
             sample.frames.push({elapsed, ink:color(subject), box:box(subject),
-              toolbar:box(document.getElementById('sidebar-tools')), visible:visible(subject), appearance:appearance()});
-            if (elapsed < 550) return requestAnimationFrame(read);
+              toolbar:box(document.getElementById('sidebar-tools')), visible:visible(subject),
+              card:box(card), sheetTime:expansion?.currentTime, appearance:appearance()});
+            if (elapsed < 610) return requestAnimationFrame(read);
             sample.end = box(card);
             sample.endInk = box(target);
             sample.finishedInk = color(target || source);
@@ -113,11 +118,41 @@ def exercise(page, session):
         title = min(f["elapsed"] for f in frames if f["appearance"]["title"] > .05)
         body = min(f["elapsed"] for f in frames if f["appearance"]["body"] > .05)
         landing = min(f["elapsed"] for f in frames if f["ink"] != sample["ink"])
-        assert 150 < title <= body - 10 and 200 < body <= landing <= body + 100, (title, body, landing)
+        duration = sample["expansion"]
+        assert duration - 150 < title <= body - 10 and duration - 110 < body <= landing <= body + 115, (
+            duration, title, body, landing)
         assert any(f["appearance"]["body"] == 1 and f["appearance"]["title"] == 1
-                   and f["appearance"]["visible"] and f["elapsed"] < 455 for f in sample["frames"]), sample["opening"]
+                   and f["appearance"]["visible"] and f["elapsed"] < duration + 100
+                   for f in sample["frames"]), sample["opening"]
         if captures:
             print(f"Handoff: title {title:.0f} ms, body {body:.0f} ms, glyph lands {landing:.0f} ms")
+
+    def reveal_timing(sample, button):
+        expected = 384 if button == "bell" else 432
+        assert sample["expansion"] == expected, (button, sample["expansion"])
+        initial = sample["origin"]
+        end = sample["end"]
+        start_ink, end_ink = sample["initialInk"], sample["endInk"]
+        distance = dist(start_ink[:2], end_ink[:2])
+        width = end[2] - initial[2]
+        assert min(width, distance) > 8, sample
+        points = [(f["sheetTime"], (f["card"][2] - initial[2]) / width,
+                   1 - dist(f["box"][:2], end_ink[:2]) / distance)
+                  for f in sample["frames"] if f.get("sheetTime") is not None and f["visible"]]
+        def at(t):
+            return min(points, key=lambda p: abs(p[0] - t))
+
+        early, middle, late = at(90), at(215), at(expected - 30)
+        # Do not pass by waiting longer to settle a panel or glyph that
+        # already finished moving. Sample actual painted geometry instead.
+        assert all(.15 < x < .71 for x in early[1:]), (button, early)
+        assert all(.57 < x < .96 for x in middle[1:]), (button, middle)
+        assert all(x > .97 for x in late[1:]), (button, late)
+        assert all(a < b < c for a, b, c in zip(early, middle, late)), (early, middle, late)
+        if captures:
+            print(f"{button}: {expected} ms, "
+                  + ", ".join(f"{t:.0f} ms shell/glyph {paper:.2f}/{glyph:.2f}"
+                              for t, paper, glyph in (early, middle, late)))
 
     def layered(sample, direction):
         _, source_y, _, source_height = sample["origin"]
@@ -136,6 +171,7 @@ def exercise(page, session):
         sample = motion(button)
         assert_carry(sample)
         staged(sample)
+        reveal_timing(sample, button)
         assert not get(".surface-carry").count()
         return sample
 
@@ -246,13 +282,20 @@ def exercise(page, session):
             sample = motion(button, tab)
             assert_carry(sample)
             staged(sample)
+            reveal_timing(sample, button)
             if button == "bell":
                 layered(sample, "below")
             elif button == "sidebar-manage":
                 leading(tab, "#settings-mark", "#settings-title")
             else:
                 leading(tab, "#create-mark", "#create-title")
-            tab.locator("#" + close).click()
+            panel = {"bell": "inbox-card", "sidebar-manage": "manage-card", "add-room": "create"}[button]
+            closing = tab.locator("#" + close).evaluate("""(button, panel) => {
+              button.click();
+              return document.getElementById(panel).getAnimations()
+                .find(a => a.effect.getKeyframes().some(f => 'scale' in f))?.effect.getTiming().duration;
+            }""", panel)
+            assert closing == (190 if button == "bell" else 246), (button, closing)
             expect(tab.locator("#" + dialog)).to_be_hidden()
             expect(tab.locator("#" + button)).to_be_focused()
 

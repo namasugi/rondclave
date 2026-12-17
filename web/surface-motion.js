@@ -95,7 +95,8 @@ window.RondclaveSurface = (() => {
       const { left, top, width, height } = source.box;
       const x0 = left + width / 2 - bounds.left, y0 = top + height / 2 - bounds.top;
       const progress = Math.max(0, Math.min(1, (now - start) / duration));
-      const eased = 1 - (1 - progress) ** 3;
+      // Keep the deceleration, with more visible travel in the middle.
+      const eased = 1 - (1 - progress) ** 2.2;
       const x = x0 + (tx - x0) * eased - width / 2;
       const y = y0 + (ty - y0) * eased - height / 2;
       const scaleX = 1 + (mark.width / sx / width - 1) * eased;

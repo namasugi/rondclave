@@ -7610,12 +7610,16 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     else fold = { translate: '0 12px', scale: '.94', opacity: 0 };
     if (still()) return;
     if (fromTrigger) {
-      // Width leads height; the glyph has the floor before the writing arrives.
+      // Let the paper and the travelling ink unfold together. Putting less
+      // growth in the first beat makes the motion visible, not just the ending.
       const paper = getComputedStyle(panel).borderRadius;
-      const duration = attached ? 320 : 360;
+      const duration = (attached ? 320 : 360) * (entryTitle ? 1.2 : 1);
+      const unfold = entryTitle
+        ? { ...toolbarFrame(rect, source, .65, .43), easing: 'cubic-bezier(.26,.57,.32,1)' }
+        : { ...toolbarFrame(rect, source, .78, .52), easing: window.RondclaveSurface.easing };
       motion = panel.animate([
         { ...fold, opacity: .56, easing: 'cubic-bezier(.3,.27,.46,.75)' },
-        { ...toolbarFrame(rect, source, .78, .52), opacity: 1, offset: .40, easing: window.RondclaveSurface.easing },
+        { ...unfold, opacity: 1, offset: .40 },
         { translate: '0 0', scale: '1', borderRadius: paper, opacity: 1 }
       ], { duration, fill: 'backwards' });
       const landing = duration - 32;
