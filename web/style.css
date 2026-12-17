@@ -1161,8 +1161,10 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
   }
 }
 
-/* Icon controls retain their focus for keyboard and assistive navigation.
-   Touch must not paint an outline when an overlay hands that focus back. */
+/* Keep DOM focus for assistive navigation. Opening the room menu focuses
+   its heading; dismissing it returns focus to a row, with or without an icon. */
+:is(#room-actions-title, #rooms .room-link):focus-visible,
+:root[data-focus-input="keyboard"] :is(#room-actions-title, #rooms .room-link):focus,
 :where(#app, #gate, dialog) button:has(> svg.icon):focus-visible,
 :root[data-focus-input="keyboard"] :where(#app, #gate, dialog) button:has(> svg.icon):focus {
   outline: var(--toolbar-outline, 2px solid var(--accent));

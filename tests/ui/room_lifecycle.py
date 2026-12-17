@@ -6,6 +6,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, run  # noqa: E402
+from toolbar_focus import key_frame, no_frame  # noqa: E402
 from ui.passkey_fixture import open_sidebar, sidebar_tap  # noqa: E402
 
 
@@ -78,8 +79,11 @@ def exercise(page, session):
     drag = touches(name)
     drag("down")
     expect(actions).to_be_visible()
+    heading = actions.locator("#room-actions-title")
+    no_frame(heading, "long-press room heading")
     drag("up")
     expect(actions).to_be_visible()
+    expect(heading).to_have_css("outline-style", "none")
     assert not deletes
     expect(actions.locator(".room-op")).to_have_text(["名前を変更", "ピン留め", "アーカイブ", "削除"])
     expect(actions.locator(".room-op svg")).to_have_count(4)
@@ -89,6 +93,19 @@ def exercise(page, session):
     expect(get("#title")).to_have_text("紙の棚")
     expect(get("#body")).to_have_value("作業中の下書き")
 
+    # WebKit can keep :focus-visible when closing back onto the room row.
+    actions.locator(".room-cancel").tap()
+    expect(actions).to_be_hidden()
+    link = tile(first).locator(".room-link")
+    no_frame(link, "touch return to an open room without a lock icon")
+    link.press("Shift+F10")
+    expect(actions).to_be_visible()
+    key_frame(heading)
+    page.keyboard.press("Escape")
+    expect(actions).to_be_hidden()
+    key_frame(link)
+
+    menu(first)
     with page.expect_response("**/api/chat_pin_room") as pinned:
         choose("pin")
     assert pinned.value.status == 200
