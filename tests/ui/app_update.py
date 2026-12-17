@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""No automatic reload; switch real Workerd builds with the same origin/session."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+from playwright.sync_api import expect
+
+from chat_features import e2e, run
+from ui.passkey_fixture import close_sidebar, sidebar_tap
+
+CLOUD = "--cloud" in sys.argv
+
+
+def raw(method, path, cookie=None, token=None):
+    headers = {"Content-Type": "application/json", "Origin": e2e.origin}
+    if cookie:
+        headers["Cookie"] = cookie
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    conn = e2e.fixture_connection(10)
+    try:
+        conn.request(method, path, "{}" if method == "POST" else None, headers)
+        res = conn.getresponse()
+        return res.status, dict(res.getheaders()), res.read()
+    finally:
+        conn.close()
+
+
+def release_header(status=200, cookie=None, token=None):
+    actual, headers, _ = raw("POST", "/api/chat_whoami", cookie, token)
+    assert actual == status, actual
+    assert headers["Cache-Control"] == "no-store"
+    return json.loads(headers.get("X-Rondclave-Release", "null"))
+
+
+def bundle_release():
+    status, headers, body = raw("GET", "/app.js")
+    assert status == 200
+    assert headers["Cache-Control"] == "no-store"
+    match = re.search(rb"^const runningAppRelease = (.+);$", body, re.M)
+    assert match
+    return json.loads(match[1])
+
+
+def next_build(first):
+    subprocess.run(["node", "scripts/stamp-web-release.mjs"], check=True)
+    stamp = Path("cloud/build/web-release.json")
+    assert json.loads(stamp.read_bytes()) == first  # identical inputs, identical identity
+    # We only mutate a temporary fixture copy, never the running checkout.
+    style = Path("web/style.css")
+    style.write_bytes(style.read_bytes() + b"\n/* isolated UI release test */\n")
+    subprocess.run(["node", "scripts/stamp-web-release.mjs"], check=True)
+    target = json.loads(stamp.read_bytes())
+    assert first["version"] == target["version"] and first["build"] != target["build"]
+    # Wrangler already watches bundled dependencies. Trigger its custom build
+    # watcher too, without changing the fingerprint again.
+    Path("src/lib.rs").touch()
+    end = time.monotonic() + 30
+    while time.monotonic() < end:
+        try:
+            if bundle_release() == target and release_header(cookie=e2e.cookie) == target:
+                return target
+        except (AssertionError, OSError):
+            pass
+        time.sleep(.25)
+    raise AssertionError("Workerd did not serve the rebuilt assets and metadata")
+
+
+@contextmanager
+def disposable_tree():
+    if not CLOUD:
+        yield
+        return
+    root = Path.cwd()
+    with tempfile.TemporaryDirectory(prefix="rclv-update-ui-") as scratch:
+        copy = Path(scratch)
+        for name in ("scripts", "src", "cloud", "web"):
+            shutil.copytree(root / name, copy / name, ignore=shutil.ignore_patterns("build"))
+        for name in ("Cargo.toml", "Cargo.lock", "package.json", "package-lock.json", "wrangler.jsonc"):
+            shutil.copy(root / name, copy / name)
+        (copy / "node_modules").symlink_to(root / "node_modules", target_is_directory=True)
+        (copy / "target").symlink_to(e2e.BIN.parents[1], target_is_directory=True)
+        os.chdir(copy)
+        try:
+            yield
+        finally:
+            os.chdir(root)
+
+
+def exercise(page, session):
+    def short(release):
+        return "v" + release["version"] + " · " + release["build"][:8]
+
+    def open_management():
+        sidebar_tap(page, "#sidebar-manage")
+
+    def open_room(name):
+        sidebar_tap(page, page.locator(".room-link").filter(has_text=name))
+        expect(page.locator("#title")).to_have_text(name)
+        expect(page.locator("#body")).to_be_visible()
+
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.set_default_timeout(9000)
+    page.emulate_media(reduced_motion="reduce")
+    page.add_init_script("""() => Object.defineProperty(navigator, 'standalone', {
+      value: true, configurable: true
+    })""")
+    first = bundle_release()
+    assert release_header(401) is None
+    owner_session = session["name"] + "=" + session["value"]
+    assert release_header(cookie=owner_session) == first
+    agent = e2e.post("admin_add", {"id": "qa-version", "display_name": "テスト用"})["token"]
+    assert release_header(token=agent) is None
+    for i, name in enumerate(("ひとつめ", "ふたつめ")):
+        e2e.post("chat_create_room", {"name": name, "client_room_id": "version-test-" + str(i)})
+    page.context.add_cookies([session])
+    page.goto(e2e.origin + "/ui")
+    get = page.locator
+    expect(get("#app")).to_be_visible()
+    expect(get("#update-dot")).to_be_hidden()
+    open_management()
+    expect(get("#current-release")).to_have_text(short(first))
+    assert page.evaluate("!navigator.serviceWorker?.controller")
+    get("#apply-release").tap()
+    expect(get("#release-status")).to_have_text("現在のバージョンが最新です。")
+    if not CLOUD:
+        assert not errors, errors
+        return
+    open_room("ひとつめ")
+    get("#body").fill("送っていない文")
+    get("#body").blur()
+    open_room("ふたつめ")
+
+    navigations = []
+    page.on("request", lambda req: navigations.append(req.url)
+            if req.is_navigation_request() and req.frame == page.main_frame else None)
+    target = next_build(first)
+    with page.expect_response("**/api/chat_whoami") as response:
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    assert json.loads(response.value.header_value("x-rondclave-release")) == target
+    sidebar_tap(page, "#bell")
+    expect(get("#update-dot")).to_be_visible()
+    expect(get("#noticed-release")).to_have_text(short(target))
+    get("#apply-noticed-release").tap()
+    expect(get("#noticed-release-status")).to_contain_text("下書き")
+    assert not navigations
+    get("#close-inbox").tap()
+    expect(get("#notifications")).to_be_hidden()
+    open_room("ひとつめ")
+    expect(get("#body")).to_have_value("送っていない文")
+    get("#body").fill("")
+    get("#body").blur()
+
+    get("#pick").set_input_files({"name": "synthetic.txt", "mimeType": "text/plain", "buffer": b"not sent"})
+    expect(get("#draft-files")).to_contain_text("synthetic.txt")
+    open_management()
+    expect(get("#current-release")).to_have_text(short(first))
+    expect(get("#apply-release")).to_have_text("更新")
+    get("#apply-release").tap()
+    expect(get("#release-status")).to_contain_text("下書き")
+    assert not navigations
+    get("#close-manage").tap()
+    expect(get("#management")).to_be_hidden()
+    close_sidebar(page)
+    expect(get("#draft-files")).to_contain_text("synthetic.txt")
+    get("#draft-files button").tap()
+    expect(get("#draft-files")).to_be_hidden()
+    open_management()
+    with page.expect_navigation():
+        get("#apply-release").tap()
+    expect(get("#title")).to_have_text("ひとつめ")
+    expect(get("#update-dot")).to_be_hidden()
+    assert len(navigations) == 1 and navigations[0] == e2e.origin + "/ui", navigations
+    open_management()
+    expect(get("#current-release")).to_have_text(short(target))
+    expect(get("#apply-release")).to_have_text("更新を確認")
+    if screenshot := os.environ.get("RONDCLAVE_RELEASE_SCREENSHOT"):
+        get("#app-release").screenshot(path=screenshot, animations="disabled")
+    assert not errors, errors
+
+
+if __name__ == "__main__":
+    with disposable_tree():
+        run(exercise, "app update")

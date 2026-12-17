@@ -18,6 +18,7 @@ import schema from "../src/schema.sql";
 import inboxSchema from "../src/inbox.sql";
 import html from "../web/index.html";
 import js from "./build/app.js.txt";
+import webRelease from "./build/web-release.json";
 import emoji from "./build/emoji.js.txt";
 import emojiSearch from "./build/emoji-search.js.txt";
 import markdown from "./build/markdown.js.txt";
@@ -222,10 +223,15 @@ export default {
     try { args = callback ? { query: url.search } : await boundedJSON(req, op); }
     catch (e) { return e instanceof RangeError ? fail(413, "TOO_LONG") : fail(400, "INVALID_INPUT"); }
     try {
-      return await hub(env).fetch("https://hub.internal/", {
+      const reply = await hub(env).fetch("https://hub.internal/", {
         signal: op === "inbox_wait" ? req.signal : undefined,
         method: "POST", redirect: "manual", body: JSON.stringify({ op, args, auth, token, browser, session: isCeremony || isSSO ? session : undefined }),
       });
+      if (op !== "chat_whoami" || auth === "agent" || !reply.ok) return reply;
+      // Identify the web build actually served at this edge, not the Hub ABI.
+      const h = new Headers(reply.headers);
+      h.set("X-Rondclave-Release", JSON.stringify(webRelease));
+      return new Response(reply.body, { status: reply.status, headers: h });
     } catch { return callback ? callbackResult(headers) : fail(503, "UNAVAILABLE"); }
   },
 };

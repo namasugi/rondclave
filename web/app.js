@@ -40,6 +40,14 @@ let controlVersion = 0, controlBusy = false, controlKnown = false, requestedPaus
 let creating = false, pageVersion = 0;
 let rooms = [], page = 'welcome', syncVersion = 0, rosterVersion = 0;
 
+function releaseFrom(value) {
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value); } catch { return null; }
+  }
+  return typeof value?.version === 'string' && /^\d+\.\d+\.\d+[A-Za-z0-9.+-]{0,38}$/.test(value.version) &&
+    typeof value.build === 'string' && /^[0-9a-f]{64}$/.test(value.build) ? value : null;
+}
+
 function isOwner() { return me?.role === 'owner'; }
 function canWrite(room) { return room?.can_write === true && !room.archived; }
 function scope(room) { return room.visibility === 'private' ? 'プライベート' : 'オープン'; }
@@ -253,6 +261,9 @@ async function request(path, data) {
       acceptScreenKey(out, lockEnabled);
       dropCache();
     }
+    if (path === '/api/chat_whoami' && out && typeof out === 'object') {
+      out.web_release = releaseFrom(res.headers.get('X-Rondclave-Release'));
+    }
     return out;
   } finally { clearTimeout(timeout); requests.delete(abort); }
 }
@@ -355,6 +366,7 @@ async function checkControl() {
       return endSession('ログイン状態が変わりました。再度ログインしてください。');
     }
     if (profileRead === accountVersion) displayAccount(state);
+    appUpdate.observe(state.web_release);
     showControl(state);
     if (isOwner() && badgeVersion === inboxVersion && !inbox.open && managePanel !== 'agents')
       showBadge(state.pending_count);
@@ -718,6 +730,7 @@ function endSession(message = '') {
   controlNote('');
   clearToken();
   clearAccess();
+  appUpdate.reset();
   showBadge(0);
   setSidebarSearch(false);
   ++keyVersion;
@@ -4556,12 +4569,12 @@ function issuedLink(invite) {
   return row;
 }
 
-let inboxVersion = 0;
+let inboxVersion = 0, pendingInvites = 0;
 const pendingRows = new Map();
 let inboxTrigger;
 
 function openInbox(event) {
-  if (!isOwner() || inbox.open) return;
+  if (!me || (!isOwner() && !appUpdate.available()) || inbox.open) return;
   inboxTrigger = event.currentTarget;
   closeActions();
   closeMentions();
@@ -4591,18 +4604,115 @@ function closeInbox() {
 }
 
 $('close-inbox').onclick = closeInbox;
-$('refresh-inbox').onclick = () => run(loadInbox, $('refresh-inbox'));
+$('refresh-inbox').onclick = () => run(async () => {
+  await Promise.all([loadInbox(), checkControl()]);
+}, $('refresh-inbox'));
 function showBadge(count) {
   if (!Number.isSafeInteger(count) || count < 0) return;
+  pendingInvites = isOwner() ? count : 0;
+  drawBadge();
+}
+function drawBadge() {
+  const update = appUpdate.available();
   const badge = $('pending-count');
-  badge.hidden = $('review-invites').hidden = !count;
-  badge.textContent = count ? String(count) : '';
-  const title = count ? 'お知らせ・参加申請' + count + '件' : 'お知らせ';
-  $('bell').setAttribute('aria-label', title);
-  $('bell').title = title;
+  badge.hidden = $('review-invites').hidden = !pendingInvites;
+  badge.textContent = pendingInvites ? String(pendingInvites) : '';
+  if ($('update-dot')) $('update-dot').hidden = !update || !!pendingInvites;
+  const extra = (pendingInvites ? '・参加申請' + pendingInvites + '件' : '') + (update ? '・アプリの更新あり' : '');
+  const bell = $('bell');
+  bell.hidden = !isOwner() && !update;
+  bell.setAttribute('aria-label', 'お知らせ' + extra);
+  bell.title = 'お知らせ' + extra;
   const opener = $('open-drawer');
-  opener.toggleAttribute('data-pending', count > 0);
-  opener.setAttribute('aria-label', count ? 'サイドバーを開く・参加申請' + count + '件' : 'サイドバーを開く');
+  opener.toggleAttribute('data-pending', pendingInvites > 0 || update);
+  opener.setAttribute('aria-label', 'サイドバーを開く' + extra);
+}
+
+const appUpdate = installAppUpdater();
+function installAppUpdater() {
+  const running = releaseFrom(typeof runningAppRelease === 'undefined' ? null : runningAppRelease);
+  const card = $('app-release'), noticeCard = $('release-notice');
+  const apply = $('apply-release'), applyNotice = $('apply-noticed-release');
+  const statusNodes = [$('release-status'), $('noticed-release-status')];
+  const label = release => 'v' + release.version + ' · ' + release.build.slice(0, 8);
+  let latest, busy = false;
+  function available() { return !!(me && running && latest && latest.build !== running.build); }
+  function status(message) {
+    for (const node of statusNodes) if (node) {
+      node.textContent = message;
+      node.hidden = !message;
+    }
+  }
+  function render() {
+    if (!card || !noticeCard || !running) return;
+    const update = available();
+    card.hidden = !me;
+    $('current-release').textContent = label(running);
+    $('noticed-release').textContent = update ? label(latest) : '';
+    noticeCard.hidden = !update;
+    apply.querySelector('span').textContent = update ? '更新' : '更新を確認';
+    apply.disabled = applyNotice.disabled = busy;
+  }
+  function observe(release) {
+    const changed = latest?.build !== release?.build;
+    const height = inbox.open && changed ? $('inbox-card').offsetHeight : 0;
+    latest = release;
+    if (changed) status(available() ? '配信中：' + label(latest) : '');
+    render();
+    drawBadge();
+    if (height) inboxMotion.resize(height);
+  }
+  function reset() {
+    latest = null;
+    busy = false;
+    status('');
+    render();
+  }
+  function unsaved() {
+    for (const draft of drafts.values()) {
+      if (draft.body || draft.files.length || draft.reply || draft.quote || draft.sending || draft.attempt) return true;
+    }
+    return !!(composing || $('body').value || createAttempt || creating ||
+      (createDialog.open && ($('room-name').value || $('topic').value)) ||
+      imageCandidate || editingProfile ||
+      (accountDraft && ($('profile-name').value !== accountDraft.expected_display_name ||
+        $('profile-handle').value !== accountDraft.expected_handle)) ||
+      [...$('pending-invites').querySelectorAll('.approval-number')].some(input => input.value));
+  }
+  async function choose() {
+    if (!running || busy || !me) return;
+    busy = true;
+    const session = sessionVersion, requestedUpdate = available();
+    status('確認中…');
+    render();
+    // A re-check is intentional here; an existing notice may come from an
+    // edge no longer serving that build, or connectivity may have gone away.
+    try {
+      const person = await api('chat_whoami');
+      if (session !== sessionVersion || person.id !== me?.id || person.role !== me?.role) return;
+      observe(person.web_release);
+      if (!person.web_release) return status('配信中のバージョンを確認できません。');
+      if (!available()) return status('現在のバージョンが最新です。');
+      if (!requestedUpdate) return;
+      if (unsaved()) return status('下書きや未完了の操作を片付けてから更新してください。');
+      // Only room navigation is remembered, never message text, files or
+      // credentials. A fresh session and accessible room list still gate it.
+      if (active) {
+        try { history.replaceState({ rclvUpdateRoom: active.id, until: Date.now() + 30000 }, ''); }
+        catch {} // updating remains possible when history state is unavailable
+      }
+      location.reload();
+    } catch {
+      if (session === sessionVersion) status('更新を確認できません。再試行してください。');
+    } finally {
+      if (session === sessionVersion) {
+        busy = false;
+        render();
+      }
+    }
+  }
+  if (apply && applyNotice) apply.onclick = applyNotice.onclick = choose;
+  return { available, observe, reset };
 }
 
 function clearInbox() {
@@ -5695,7 +5805,8 @@ async function start() {
     if (!['owner', 'member'].includes(person?.role) || !person.id) throw new Error('session');
     me = person;
     showControl(person);
-    if (isOwner()) showBadge(person.pending_count);
+    showBadge(isOwner() ? person.pending_count : 0);
+    appUpdate.observe(person.web_release);
     $('app').dataset.role = person.role;
     for (const b of all('[data-owner]')) b.hidden = !isOwner();
     $('identity').querySelector('.avatar').replaceWith(portrait(me.id));
@@ -5712,6 +5823,14 @@ async function start() {
     const target = reopen;
     reopen = undefined;
     if (target) await run(target.open);
+    else {
+      const restore = history.state;
+      if (restore?.rclvUpdateRoom) {
+        try { history.replaceState(null, ''); } catch {}
+        const room = restore.until > Date.now() && rooms.find(r => r.id === restore.rclvUpdateRoom);
+        if (room) await run(() => openRoom(room));
+      }
+    }
     connectLive();
   } catch (e) {
     if (session !== sessionVersion) return;

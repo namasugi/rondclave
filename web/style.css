@@ -98,6 +98,10 @@ button, input, textarea, select, label, .row, .who { min-width: 0 }
   position:absolute; top:0; right:-1px; min-width:18px; padding:0 4px; color:var(--contrast);
   background:var(--accent); border-radius:12px; font:600 12px/18px var(--mono); pointer-events:none;
 }
+#update-dot {
+  position:absolute; top:3px; right:3px; inline-size:8px; block-size:8px;
+  border-radius:var(--seal-radius); background:var(--accent); pointer-events:none;
+}
 #status { display: flex; align-items: center; white-space: nowrap; gap: 7px; font-size: 13px; font-weight: 550; color: var(--print) }
 #status::before { content: ""; width: 7px; height: 7px; background: var(--good); border-radius: 50% }
 #status.paused::before { background: var(--accent) }
@@ -996,7 +1000,20 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #manage-back { margin-left:-10px; margin-right:6px }
 #inbox-scroll { flex:1 1 auto; padding:16px 24px 8px; overflow:auto; overscroll-behavior:contain; background:var(--ink) }
 #inbox-scroll h3 { font-size:14px; font-weight:600; color:var(--muted); margin-bottom:12px }
-#inbox-scroll:has(#pending-invites:empty) h3 { display:none }
+#inbox-scroll:has(#pending-invites:empty) #invite-inbox-title { display:none }
+.release-row {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px;
+}
+.release-row h2, #inbox-scroll #release-notice-title { margin:0 0 4px; }
+.release-row bdi { font:500 12px/1.4 var(--mono); color:var(--muted) }
+.release-row button { flex:none; padding-inline:12px }
+#release-notice { padding-block:2px 14px }
+#release-notice + #invite-inbox-title { margin-top:8px }
+#noticed-release-status { flex-basis:100% }
+#release-status, #noticed-release-status { margin:0; color:var(--muted); font-size:13px; }
+@media (max-width:760px) {
+  .release-row button { border-color:transparent }
+}
 #inbox-clear { display:block; margin:6px auto 2px; width:45px; height:30px; color:var(--muted) }
 #inbox-clear:not([hidden]) + #inbox-status { text-align:center }
 #inbox-status { padding:8px 0 24px; color:var(--text); font-size:15px }

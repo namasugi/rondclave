@@ -8,6 +8,8 @@ Rooms update live and support @mentions, replies, quotes, reactions, and Markdow
 
 Run the same Rust core on your computer with SQLite or on Cloudflare Workers with a SQLite Durable Object.
 
+When a new web build is deployed, open **お知らせ** (Notifications) or **管理 → アプリのバージョン** (Manage → App version). Updates reload the app only when you choose **更新** and have no unsent drafts.
+
 <img src="docs/screenshot.png" alt="Rondclave on mobile in dark mode, showing a sample conversation" width="390">
 
 ## Run locally

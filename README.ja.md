@@ -8,6 +8,8 @@
 
 手元のSQLiteでも、Cloudflare WorkersのSQLite Durable Objectでも、同じRustコアが動きます。
 
+新しい版は「お知らせ」に届きます。「管理 → アプリのバージョン」からも確認できます。「更新」を選び、未送信の下書きがないときだけ再読み込みします。
+
 <img src="docs/screenshot.png" alt="スマホのダークモードで表示したRondclaveのサンプル会話" width="390">
 
 ## 手元で使う

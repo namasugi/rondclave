@@ -9,7 +9,7 @@ cargo build --locked --release --lib --target wasm32-unknown-unknown
 mkdir -p cloud/build
 cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/rondclave.wasm" cloud/build/rondclave.wasm
 node scripts/worker-notices.mjs
-cp web/app.js cloud/build/app.js.txt
+node scripts/stamp-web-release.mjs
 cp web/muse-service.js cloud/build/muse-service.js.txt
 cp web/muse-setup.js cloud/build/muse-setup.js.txt
 cp web/access.js cloud/build/access.js.txt

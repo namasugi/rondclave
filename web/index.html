@@ -144,9 +144,10 @@
         <header class="sidebar-head" tabindex="-1">
           <div class="sidebar-top">
             <button class="brand" id="home" aria-label="Rondclave ホーム"><img src="/logo.svg" width="36" height="36" alt=""><svg class="wordmark" aria-hidden="true"><use href="#wordmark"/></svg></button>
-            <button id="bell" class="plain" data-owner aria-haspopup="dialog" aria-controls="notifications" aria-label="お知らせ" title="お知らせ">
+            <button id="bell" class="plain" hidden aria-haspopup="dialog" aria-controls="notifications" aria-label="お知らせ" title="お知らせ">
               <svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg>
               <span id="pending-count" hidden aria-hidden="true"></span>
+              <span id="update-dot" hidden aria-hidden="true"></span>
             </button>
             <button id="refresh" class="plain" aria-label="更新" title="更新"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg></button>
             <button id="drawer-fold" class="plain" type="button" aria-label="サイドバーを閉じる" title="サイドバーを閉じる"><svg class="icon" aria-hidden="true"><use href="#fold-icon"/></svg></button>
@@ -493,6 +494,13 @@
               <button id="markdown" aria-describedby="export-note" disabled><svg class="icon" aria-hidden="true"><use href="#download-icon"/></svg>この部屋を保存（Markdown）</button>
               <span id="md-progress" role="status"></span>
             </div>
+            <section class="card" id="app-release" aria-labelledby="app-release-title" hidden>
+              <div class="release-row">
+                <div><h2 id="app-release-title">アプリのバージョン</h2><bdi id="current-release" dir="ltr"></bdi></div>
+                <button id="apply-release" type="button"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg><span>更新を確認</span></button>
+              </div>
+              <p id="release-status" role="status" hidden></p>
+            </section>
             <div class="card"><button id="logout"><svg class="icon" aria-hidden="true"><use href="#logout-icon"/></svg>ログアウト</button></div>
           </div>
         </section>
@@ -507,7 +515,12 @@
           <button id="close-inbox" class="plain" aria-label="閉じる" autofocus><svg class="icon"><use href="#close-icon"/></svg></button>
         </div>
         <div id="inbox-scroll">
-          <h3>参加申請</h3>
+          <section id="release-notice" class="release-row" aria-labelledby="release-notice-title" hidden>
+            <div><h3 id="release-notice-title">アプリの更新</h3><bdi id="noticed-release" dir="ltr"></bdi></div>
+            <button id="apply-noticed-release" type="button"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg>更新</button>
+            <p id="noticed-release-status" role="status" hidden></p>
+          </section>
+          <h3 id="invite-inbox-title" data-owner>参加申請</h3>
           <svg id="inbox-clear" aria-hidden="true" hidden viewBox="0 0 60 40" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M5 24 13 9 20 8M40 8l7 1 7 14M5 24l15-1c2 8 16 8 19 0h15l-1 11-46 1Z"/>
             <path stroke="var(--accent)" d="m23 11 5 5L37 4"/>

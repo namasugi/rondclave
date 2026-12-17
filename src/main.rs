@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
     },
     thread,
     time::{Duration, Instant},
@@ -245,6 +245,36 @@ fn header(req: &Request, key: &'static str) -> String {
         val.to_string()
     }
 }
+const WEB_APP: &str = include_str!("../web/app.js");
+
+fn web_release() -> &'static str {
+    use sha2::{Digest, Sha256};
+    static RELEASE: OnceLock<String> = OnceLock::new();
+    RELEASE.get_or_init(|| {
+        let mut hash = Sha256::new();
+        for asset in [
+            WEB_APP.as_bytes(),
+            include_bytes!("../web/index.html"),
+            include_bytes!("../web/access.js"),
+            include_bytes!("../web/style.css"),
+            include_bytes!("../web/theme.js"),
+            include_bytes!("../web/markdown.js"),
+            include_bytes!("../web/vendor/marked-18.4.1.umd.js"),
+            include_bytes!("../web/media.js"),
+            include_bytes!("../web/media.css"),
+            include_bytes!("../web/emoji.js"),
+            include_bytes!("../web/vendor/emoji-18.json"),
+            include_bytes!("../web/vendor/emoji-search-18.json"),
+            include_bytes!("../web/manifest.webmanifest"),
+        ] {
+            hash.update((asset.len() as u64).to_be_bytes());
+            hash.update(asset);
+        }
+        json!({"version":env!("CARGO_PKG_VERSION"),"build":format!("{:x}",hash.finalize())})
+            .to_string()
+    })
+}
+
 fn respond(req: Request, status: u16, mime: &str, body: impl Into<Vec<u8>>, cookie: Option<&str>) {
     send_response(req, status, mime, body, cookie, None)
 }
@@ -272,6 +302,14 @@ fn send_response(
         ("Cache-Control", "no-store"),
     ] {
         response.add_header(Header::from_bytes(k, v).expect("fixed header"));
+    }
+    if status == 200
+        && req.url() == "/api/chat_whoami"
+        && !req.headers().iter().any(|h| h.field.equiv("Authorization"))
+    {
+        response.add_header(
+            Header::from_bytes("X-Rondclave-Release", web_release()).expect("fixed release header"),
+        );
     }
     if status == 200 && req.url() == "/api/chat_attachment" {
         response.add_header(
@@ -365,10 +403,13 @@ fn handle(mut req: Request, state: &Shared) {
                 "text/javascript; charset=utf-8",
                 include_bytes!("../web/access.js"),
             ),
-            "/app.js" => (
-                "text/javascript; charset=utf-8",
-                include_bytes!("../web/app.js"),
-            ),
+            "/app.js" => {
+                let script = format!(
+                    "'use strict';\nconst runningAppRelease = {};\n{WEB_APP}",
+                    web_release(),
+                );
+                return respond(req, 200, "text/javascript; charset=utf-8", script, None);
+            }
             "/emoji.js" => (
                 "text/javascript; charset=utf-8",
                 concat!(
