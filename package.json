@@ -11,8 +11,8 @@
     "oauth4webapi": "3.8.9"
   },
   "scripts": {
-    "web:build": "node scripts/build-web-ui.mjs",
-    "web:check": "node scripts/build-web-ui.mjs --check",
+    "web:build": "node scripts/build-web-ui.mjs && node scripts/build-muse-ui.mjs",
+    "web:check": "node scripts/build-web-ui.mjs --check && node scripts/build-muse-ui.mjs --check",
     "web:types": "tsc -p frontend/tsconfig.json"
   },
   "devDependencies": {

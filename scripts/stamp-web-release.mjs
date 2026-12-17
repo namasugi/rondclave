@@ -16,7 +16,7 @@ const version = /^version = "([\w.+-]+)"$/m.exec(readFileSync('Cargo.toml', 'utf
 if (!version) throw new Error('Missing Rondclave version in Cargo.toml');
 const inputs = [
   'Cargo.toml', 'Cargo.lock', 'package.json', 'package-lock.json',
-  'scripts/build-worker.sh', 'scripts/build-web-ui.mjs', 'scripts/stamp-web-release.mjs',
+  'scripts/build-worker.sh', 'scripts/build-web-ui.mjs', 'scripts/build-muse-ui.mjs', 'scripts/stamp-web-release.mjs',
   ...files('frontend', /\.(?:ts|tsx|json)$/),
   ...files('cloud', /\.js$/),
   ...files('src', /\.(?:rs|sql)$/),

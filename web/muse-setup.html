@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="ja">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Muse接続 · Rondclave</title>
+  <title>Connect Muse · Rondclave</title>
   <link rel="icon" href="/favicon.svg">
   <link rel="stylesheet" href="/connectors/muse/setup.css">
   <link rel="stylesheet" href="/select.css">
@@ -12,37 +12,10 @@
 </head>
 <body>
 <main>
-  <header><a class="back" href="/">Rondclave</a><h1>Muse接続</h1></header>
-  <form id="bind" autocomplete="off">
-    <label for="room">AIと部屋</label>
-    <select id="room" required disabled></select>
-    <label for="chat">MuseのサイドチャットURL</label>
-    <input id="chat" required disabled type="text" spellcheck="false" autocapitalize="none"
-           maxlength="160" placeholder="https://muse.ai/thread/…">
-    <label for="expiry">キーの有効期間</label>
-    <select id="expiry" disabled>
-      <option value="3600">1時間</option>
-      <option value="86400" selected>24時間</option>
-      <option value="604800">7日間</option>
-    </select>
-    <label class="check"><input type="checkbox" id="reply" disabled> この部屋への返信を許可</label>
-    <div class="buttons">
-      <button type="button" id="instructions" disabled>接続手順をコピー</button>
-      <button id="issue" disabled>キーを発行</button>
-      <button type="button" id="revoke" hidden>キーを無効化</button>
-      <button type="button" id="reauth" hidden>パスキーで確認</button>
-      <button type="button" id="retry" hidden>設定を読み直す</button>
-    </div>
-  </form>
-  <p id="notice" role="status" aria-live="polite"></p>
-  <p id="asset-fallback">設定画面が開かない場合は、Rondclaveでログインしてから
-    <a href="/connectors/muse/setup">この画面を読み直してください</a>。</p>
-  <section id="handoff" hidden aria-label="Museへの転記">
-    <p>キーはチャット本文ではなく、Museの連携フォームへ貼り付けてください。</p>
-    <div class="buttons">
-      <button type="button" id="key">キーをコピー</button>
-    </div>
-  </section>
+  <header><a class="back" href="/">Rondclave</a><h1>Connect Muse</h1></header>
+  <p id="asset-fallback">If settings don’t load, sign in to <a href="/">Rondclave</a> and
+    <a href="/connectors/muse/setup">reload this page</a>.</p>
+  <button id="issue" type="button" disabled>Issue key</button>
 </main>
 </body>
 </html>
