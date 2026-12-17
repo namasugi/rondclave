@@ -1,6 +1,6 @@
 import { createSignal, flush, For, Show } from "solid-js";
 import { render } from "@solidjs/web";
-import { locale, quantity, t, type MessageKey } from "./i18n";
+import { dateTime, locale, quantity, t, type MessageKey } from "./i18n";
 
 type RoomRole = "owner" | "member" | "agent";
 
@@ -19,7 +19,7 @@ interface RoomMeta {
   name: string;
   topic: string;
   isPrivate: boolean;
-  createdOn: string;
+  createdAt: number;
   inviteEnabled: boolean;
 }
 
@@ -85,6 +85,11 @@ function RoomInfo(props: RoomInfoActions & {
   viewerId(): string | undefined;
   rosterState(): RosterState;
 }) {
+  const createdOn = () => {
+    const createdAt = props.room()?.createdAt;
+    return createdAt == null ? "" : dateTime({ year: "numeric", month: "numeric", day: "numeric" })
+      .format(new Date(createdAt * 1000));
+  };
   const dateLabel = () => t("room.createdOn", { date: "{date}" }).split("{date}");
   const messageLabel = () => t("room.messagesCount", { count: "{count}" }).split("{count}");
   return (
@@ -109,7 +114,7 @@ function RoomInfo(props: RoomInfoActions & {
           </svg>
           <p id="context-topic">{props.room()?.topic}</p>
           <div class="room-byline">
-            <bdi id="context-author">{props.author()}</bdi><span hidden={!props.room()}>{dateLabel()[0]}<span id="context-date">{props.room()?.createdOn}</span>{dateLabel()[1]}</span>
+            <bdi id="context-author">{props.author()}</bdi><span hidden={!props.room()}>{dateLabel()[0]}<span id="context-date">{createdOn()}</span>{dateLabel()[1]}</span>
           </div>
         </div>
         <section id="room-people" aria-labelledby="participant-heading">

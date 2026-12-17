@@ -62,7 +62,7 @@ function releaseFrom(value) {
 RondclaveUi.applyLocaleToDocument();
 const authView = RondclaveUi.mountAuth($('gate'));
 const chatShell = RondclaveUi.mountChatShell($('split').querySelector('main'));
-const feedView = RondclaveUi.mountFeed($('messages'), { populate: populatePost });
+const feedView = RondclaveUi.mountFeed($('messages'), { populate: populatePost, relabel: localizePost });
 
 // Render stable settings DOM before binding the existing device and form controllers.
 const settingsPages = RondclaveUi.settingsPages;
@@ -1004,10 +1004,7 @@ function drawRooms() {
   const ordered = roomOrder.display(rooms);
   sidebarView.update(ordered.map((room, index) => {
     const sameGroup = peer => peer && (peer.pinned === true) === (room.pinned === true);
-    const separator = locale() === "ja" ? "・" : " · ";
-    const title = t(canWrite(room) ? "sidebar.roomLabel" : "sidebar.roomReadOnlyLabel", { scope: scope(room), name: room.name });
-    return { room, title,
-      label: [title, room.pinned && t('sidebar.pinned'), room.unread && quantity('sidebar.unread', room.unread)].filter(Boolean).join(separator),
+    return { room, readOnly: !canWrite(room),
       ink: room.id === active?.id ? roomDrawer.currentInk() : undefined,
       hasNeighbor: !!(sameGroup(ordered[index - 1]) || sameGroup(ordered[index + 1])),
       hasMenu: roomManagement.available(room) };
@@ -4212,6 +4209,35 @@ function preview(msg) {
   return (active?.names?.get(msg.author.id) || msg.author.display_name) + '：' + (msg.body.replace(/\s+/g, ' ').slice(0, 90) ||
     msg.attachments?.[0]?.name || t("message.numbered", { number: msg.seq }));
 }
+function receiptLabel(count) {
+  return Number.isSafeInteger(count) && count > 0 ? t("message.readCount", { count: number(count) }) : '';
+}
+
+function localizePost(article, msg, view) {
+  const date = article.querySelector('time[datetime]');
+  if (date) {
+    const when = new Date(msg.created_at);
+    date.textContent = clock.format(when);
+    date.title = when.toLocaleString(locale()) + ' · #' + msg.seq;
+  }
+  const deleted = article.querySelector('.deleted-label');
+  if (deleted) {
+    deleted.textContent = t("message.deleted");
+    return;
+  }
+  const author = article.querySelector('.author-mention');
+  if (author) author.setAttribute('aria-label', t("message.mentionAuthor", { name: author.textContent }));
+  const menu = article.querySelector('.more');
+  if (menu) {
+    menu.title = t(deletable(view, msg) ? "message.actionsWithDeleteLabel" : "message.actionsLabel", { number: msg.seq });
+    menu.setAttribute('aria-label', menu.title);
+  }
+  const quote = article.querySelector('.quote');
+  if (quote) quote.textContent = referenceLabel(view, msg);
+  const receipt = article.querySelector('.read-count');
+  if (receipt) receipt.textContent = receiptLabel(view.receipts.get(msg.seq));
+}
+
 function populatePost(article, msg, view) {
   const own = msg.author.id === me.id;
   article.replaceChildren();
@@ -4248,7 +4274,7 @@ function populatePost(article, msg, view) {
   }
   if (own && msg.kind === 'text') {
     const stamp = el('div', 'delivery');
-    if (!view.archive) stamp.append(el('span', 'read-count', view.receipts.get(msg.seq)));
+    if (!view.archive) stamp.append(el('span', 'read-count', receiptLabel(view.receipts.get(msg.seq))));
     stamp.append(date);
     contents.append(stamp);
   }
@@ -4389,8 +4415,8 @@ async function syncReads(view) {
       if (msg.author.id !== me.id) { view.receipts.set(seq, null); continue; }
       const label = $('msg-' + seq)?.querySelector('.read-count');
       const n = counts[seq];
-      const text = Number.isSafeInteger(n) && n > 0 ? t("message.readCount", { count: number(n) }) : '';
-      view.receipts.set(seq, text);
+      const text = receiptLabel(n);
+      view.receipts.set(seq, Number.isSafeInteger(n) && n > 0 ? n : 0);
       if (label && label.textContent !== text) label.textContent = text;
     }
   } catch {
@@ -4565,7 +4591,7 @@ function updateRoomMeta(room) {
     name: room.name,
     topic: room.topic,
     isPrivate: room.visibility === 'private',
-    createdOn: new Date(room.created_at * 1000).toLocaleDateString(locale()),
+    createdAt: room.created_at,
     inviteEnabled: isOwner() && !room.archived
   }, '@' + (active?.handles?.get(room.created_by) || room.created_by));
 }

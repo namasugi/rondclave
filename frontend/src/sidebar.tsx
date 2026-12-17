@@ -1,6 +1,6 @@
 import { createRenderEffect, createSignal, flush, For, Show } from "solid-js";
 import { render } from "@solidjs/web";
-import { number, t, type MessageKey } from "./i18n";
+import { locale, number, quantity, t, type MessageKey } from "./i18n";
 
 import { noticeSummary, type NoticeBadge } from "./chat-shell";
 
@@ -23,8 +23,7 @@ interface Room {
 
 interface RoomRow {
   room: Room;
-  title: string;
-  label: string;
+  readOnly: boolean;
   ink?: string;
   hasNeighbor: boolean;
   hasMenu: boolean;
@@ -38,11 +37,18 @@ interface SidebarActions {
 
 function RoomTile(props: SidebarActions & { row: () => RoomRow; index: () => number }) {
   const room = () => props.row().room;
+  const title = () => t(props.row().readOnly ? "sidebar.roomReadOnlyLabel" : "sidebar.roomLabel", {
+    scope: t(room().visibility === "private" ? "room.private" : "room.open"), name: room().name,
+  });
+  const labelText = () => [title(), room().pinned && t("sidebar.pinned"),
+    room().unread && quantity("sidebar.unread", room().unread!)].filter(Boolean)
+    .join(locale() === "ja" ? "・" : " · ");
+
   let tile!: HTMLDivElement;
   let label!: HTMLSpanElement;
   return (
     <div class="room-tile" data-room-id={room().id} ref={tile}>
-      <button class="room-link" type="button" title={props.row().title} aria-label={props.row().label}
+      <button class="room-link" type="button" title={title()} aria-label={labelText()}
         data-visibility={room().visibility} data-pinned={room().pinned === true ? "" : undefined}
         aria-current={props.row().ink ? "page" : undefined}
         ref={button => { button.onclick = () => props.openRoom(label, room().id); }}>

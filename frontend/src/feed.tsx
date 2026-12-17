@@ -1,6 +1,6 @@
 import { createRenderEffect, createSignal, flush, For, Show, untrack } from "solid-js";
 import { render } from "@solidjs/web";
-import { dateTime, t } from "./i18n";
+import { dateTime, locale, t } from "./i18n";
 
 type Divider = { key: string; kind: "date"; date: Date };
 type Message<M, V> = {
@@ -15,6 +15,7 @@ type Feed<M, V> =
 
 interface RowActions<M, V> {
   populate(article: HTMLElement, post: M, view: V): void;
+  relabel(article: HTMLElement, post: M, view: V): void;
 }
 
 function MessageRow<M, V>(props: { row(): Message<M, V>; actions: RowActions<M, V> }) {
@@ -30,6 +31,12 @@ function MessageRow<M, V>(props: { row(): Message<M, V>; actions: RowActions<M, 
   createRenderEffect(row, record => {
     article.classList.toggle("mine", record.own);
     untrack(() => props.actions.populate(article, record.post, record.view));
+  });
+  // Do not reconstruct the message on language changes: focused input,
+  // generated links, previews, receipt state and reaction controls survive.
+  createRenderEffect(locale, () => {
+    const record = untrack(row);
+    untrack(() => props.actions.relabel(article, record.post, record.view));
   });
   return article;
 }
