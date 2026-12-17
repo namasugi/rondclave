@@ -27,10 +27,16 @@ def exercise(page, session):
         ['sidebar-search-toggle', [null]],
         ['room-visibility-select', ['.rclv-select-popup']],
       ]);
+      const handoffs = {
+        bell: ['#inbox-title-label', '#inbox-scroll', '#close-inbox'],
+        'sidebar-manage': ['#settings-title-label', '#settings-pages', '#close-manage'],
+        'add-room': ['#create-title', '#create label', null],
+      };
       window.surfaceCheck = {};
       const pending = new WeakMap();
       const box = n => n ? [...['x','y','width','height'].map(k => n.getBoundingClientRect()[k])] : null;
       const color = n => n ? getComputedStyle(n).color : null;
+      const opacity = n => n ? +getComputedStyle(n).opacity : null;
       const visible = n => n && getComputedStyle(n).visibility === 'visible';
       document.addEventListener('click', e => {
         const control = e.target.closest('button, [role=combobox]');
@@ -47,6 +53,12 @@ def exercise(page, session):
           const card = surface && document.querySelector(surface);
           const target = endMark && document.querySelector(endMark);
           const copy = card?.closest('dialog')?.querySelector('.surface-carry');
+          const [label, body, close] = (handoffs[found] || []).map(s => s && document.querySelector(s));
+          const appearance = () => !label ? null : {
+            shell:opacity(card), title:opacity(label), body:opacity(body),
+            visible:visible(body), close:opacity(close)
+          };
+          sample.opening = appearance();
           sample.first = box(card);
           sample.firstInk = box(copy);
           sample.simultaneous = !!copy && (visible(source) || visible(target));
@@ -57,7 +69,7 @@ def exercise(page, session):
             const elapsed = now - at;
             const subject = found === 'sidebar-search-toggle' ? source : copy;
             sample.frames.push({elapsed, ink:color(subject), box:box(subject),
-              toolbar:box(document.getElementById('sidebar-tools')), visible:visible(subject)});
+              toolbar:box(document.getElementById('sidebar-tools')), visible:visible(subject), appearance:appearance()});
             if (elapsed < 550) return requestAnimationFrame(read);
             sample.end = box(card);
             sample.endInk = box(target);
@@ -90,6 +102,23 @@ def exercise(page, session):
         assert any(f["ink"] == sample["ink"] and f["elapsed"] > 45 for f in frames), frames
         assert any(f["ink"] != sample["ink"] and f["elapsed"] > 220 for f in frames), frames
         approximate(frames[-1]["box"], sample["endInk"], 2)
+    def staged(sample):
+        opening = sample["opening"]
+        assert .5 <= opening["shell"] < .9 and opening["title"] == opening["body"] == 0, opening
+        assert not opening["visible"] and opening["close"] in (None, 1), opening
+        frames = [f for f in sample["frames"] if f["ink"]]
+        early = [f for f in frames if 60 < f["elapsed"] < 180]
+        assert any(f["box"] != sample["initialInk"] and f["appearance"]["body"] == 0
+                   and not f["appearance"]["visible"] and f["ink"] == sample["ink"] for f in early), early
+        title = min(f["elapsed"] for f in frames if f["appearance"]["title"] > .05)
+        body = min(f["elapsed"] for f in frames if f["appearance"]["body"] > .05)
+        landing = min(f["elapsed"] for f in frames if f["ink"] != sample["ink"])
+        assert 150 < title <= body - 10 and 200 < body <= landing <= body + 100, (title, body, landing)
+        assert any(f["appearance"]["body"] == 1 and f["appearance"]["title"] == 1
+                   and f["appearance"]["visible"] and f["elapsed"] < 455 for f in sample["frames"]), sample["opening"]
+        if captures:
+            print(f"Handoff: title {title:.0f} ms, body {body:.0f} ms, glyph lands {landing:.0f} ms")
+
     def layered(sample, direction):
         _, source_y, _, source_height = sample["origin"]
         _, y, _, height = sample["end"]
@@ -106,6 +135,7 @@ def exercise(page, session):
         sidebar_tap(page, "#" + button)
         sample = motion(button)
         assert_carry(sample)
+        staged(sample)
         assert not get(".surface-carry").count()
         return sample
 
@@ -190,6 +220,7 @@ def exercise(page, session):
     sidebar_tap(page, "#bell")
     direct = motion("bell")
     assert direct["animated"] == 0 and direct["firstInk"] is None, direct
+    assert direct["opening"]["title"] == direct["opening"]["body"] == 1 and direct["opening"]["visible"]
     # The request can still fill in and resize the card without animating it.
     approximate(direct["first"][:3], direct["end"][:3])
     expect(get("#close-inbox")).to_be_focused()
@@ -214,6 +245,7 @@ def exercise(page, session):
             tab.locator("#" + button).click()
             sample = motion(button, tab)
             assert_carry(sample)
+            staged(sample)
             if button == "bell":
                 layered(sample, "below")
             elif button == "sidebar-manage":
@@ -223,6 +255,61 @@ def exercise(page, session):
             tab.locator("#" + close).click()
             expect(tab.locator("#" + dialog)).to_be_hidden()
             expect(tab.locator("#" + button)).to_be_focused()
+
+        # Keyboard activation and navigation never wait for painted text.
+        opener = tab.locator("#add-room")
+        opener.focus()
+        tab.keyboard.press("Enter")
+        sample = motion("add-room", tab)
+        assert sample["opening"]["title"] == sample["opening"]["body"] == 1 and sample["opening"]["visible"]
+        expect(tab.locator("#create-title")).to_be_focused()
+        tab.keyboard.press("Tab")
+        expect(tab.locator("#room-name")).to_be_focused()
+        tab.keyboard.press("Escape")
+        expect(tab.locator("#create-dialog")).to_be_hidden()
+
+        # On a pointer opening the first Tab also reveals the controls,
+        # before the browser computes its next focus target.
+        opener.click()
+        assert tab.evaluate("() => !surfaceCheck['add-room'].opening.visible")
+        tab.keyboard.press("Tab")
+        expect(tab.locator("#room-name")).to_be_focused()
+        expect(tab.locator("#room-name")).to_be_visible()
+        tab.keyboard.press("Escape")
+        expect(tab.locator("#create-dialog")).to_be_hidden()
+
+        # Opening and dismissing within one paint must not flash body
+        # controls or leave the opener's glyph missing on the next open.
+        reverse = tab.evaluate("""() => {
+          document.documentElement.dataset.focusInput = 'mouse';
+          const label = document.querySelector('#settings-title-label');
+          const body = document.querySelector('#settings-pages');
+          document.querySelector('#sidebar-manage').click();
+          const before = getComputedStyle(body).opacity;
+          document.querySelector('#close-manage').click();
+          return [before, getComputedStyle(body).opacity, getComputedStyle(label).opacity];
+        }""")
+        assert reverse == ["0", "0", "0"], reverse
+        expect(tab.locator("#management")).to_be_hidden()
+        expect(tab.locator("#sidebar-manage")).to_be_focused()
+        assert not tab.locator("[data-carry-hidden], .surface-carry").count()
+        tab.locator("#sidebar-manage").click()
+        staged(motion("sidebar-manage", tab))
+        tab.locator("#close-manage").click()
+        expect(tab.locator("#management")).to_be_hidden()
+
+        # A route change during the handoff uses only child navigation timing.
+        child = tab.evaluate("""() => {
+          document.querySelector('#sidebar-manage').click();
+          document.querySelector('#open-settings-security').click();
+          return [document.querySelector('#settings-title-label').textContent,
+            getComputedStyle(document.querySelector('#settings-pages')).opacity,
+            !!document.querySelector('.surface-carry')];
+        }""")
+        assert child == ["パスキーとロック", "1", False], child
+        expect(tab.locator("#settings-title")).to_be_focused()
+        tab.locator("#close-manage").click()
+        expect(tab.locator("#management")).to_be_hidden()
 
         # Force a real DOM press near the lower edge to exercise the reverse
         # expansion and ensure it stays inside the safe area, also on desktop.
@@ -234,6 +321,7 @@ def exercise(page, session):
         low.click(timeout=5000)
         sample = motion("bell", tab)
         assert_carry(sample)
+        staged(sample)
         layered(sample, "above")
         rect = tab.locator("#inbox-card").bounding_box()
         assert rect["y"] >= 8 and rect["y"] + rect["height"] <= 772, rect

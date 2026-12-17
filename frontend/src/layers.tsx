@@ -163,7 +163,7 @@ function Notices(props: Actions & {
     <div id="inbox-shade" aria-hidden="true"></div>
     <div id="inbox-card">
       <div id="inbox-grip" class="grip">
-        <h2 id="inbox-title"><Glyph name="bell-icon" />{t("notice.title")}</h2>
+        <h2 id="inbox-title"><Glyph name="bell-icon" /><span id="inbox-title-label">{t("notice.title")}</span></h2>
         <button id="refresh-inbox" class="plain" aria-label={t("notice.refresh")}><Glyph name="refresh-icon" /></button>
         <button id="close-inbox" class="plain" aria-label={t("common.close")} autofocus><Glyph name="close-icon" /></button>
       </div>

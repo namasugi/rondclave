@@ -495,16 +495,16 @@ const management = $('management'), createDialog = $('create-dialog');
 const inbox = $('notifications');
 const createMotion = sheetMotion($('create'), $('create-grip'), dismissCreate, {
   scroll: $('create'), shade: createDialog.querySelector('.layer-shade'), blocked: () => creating,
-  origin: () => $('add-room'), mark: $('create-mark')
+  origin: () => $('add-room'), mark: $('create-mark'), entryTitle: $('create-title')
 });
 const inboxMotion = sheetMotion($('inbox-card'), $('inbox-grip'), closeInbox, {
   scroll: $('inbox-scroll'), shade: $('inbox-shade'), anchor: inbox, origin: () => inboxTrigger,
-  mark: $('inbox-title').querySelector('.icon')
+  mark: $('inbox-title').querySelector('.icon'), entryTitle: $('inbox-title-label')
 });
 
 const manageMotion = sheetMotion($('manage-card'), $('manage-grip'), closeManagement, {
   scroll: $('manage-card'), shade: management.querySelector('.layer-shade'),
-  origin: () => $('sidebar-manage'), mark: $('settings-mark'),
+  origin: () => $('sidebar-manage'), mark: $('settings-mark'), entryTitle: $('settings-title-label'),
   canBack: () => !!settingsView.route() && settingsView.route() !== 'settings' && !settingsBack.settling,
   back: {
     preview: distance => settingsBack.reveal(distance),
@@ -678,6 +678,7 @@ function showManagement(next, toolbarSource, animateEntry = true) {
   const previous = settingsView.route(), returning = next === 'settings' && !!previous;
   leaveManagementPage();
   const title = $('settings-title');
+  if (management.open) manageMotion.finishHandoff();
   settingsHeading.set(next, !!previous && management.open && animateEntry);
   const content = $(next).querySelector('.content');
   clearNotice();
@@ -685,7 +686,7 @@ function showManagement(next, toolbarSource, animateEntry = true) {
   if (!management.open) {
     management.showModal();
     placeAlert();
-    manageMotion.open(toolbarSource?.box, toolbarSource?.ink);
+    manageMotion.open(toolbarSource?.box, toolbarSource?.ink, toolbarSource?.keyboard);
   } else {
     if (returning) {
       const trigger = $(settingsPages[previous].trigger);
@@ -895,7 +896,8 @@ function toolbarPress(button) {
   return source;
 }
 function surfacePress(button) {
-  return { box: button.getBoundingClientRect(), ink: window.RondclaveSurface?.ink(button.querySelector('.icon')) };
+  return { box: button.getBoundingClientRect(), ink: window.RondclaveSurface?.ink(button.querySelector('.icon')),
+    keyboard: focusRoot.dataset.focusInput === 'keyboard' };
 }
 all('#sidebar [data-open]').forEach(b => {
   b.onclick = () => showManagement(b.dataset.open, toolbarPress(b));
@@ -2074,7 +2076,7 @@ function editRoom(open, toolbarSource) {
     placeAlert();
     $('create').scrollTop = 0;
     $('create-title').focus({ preventScroll: true });
-    createMotion.open(toolbarSource?.box, toolbarSource?.ink);
+    createMotion.open(toolbarSource?.box, toolbarSource?.ink, toolbarSource?.keyboard);
   } else if (createDialog.open) {
     createDialog.close();
     clearNotice();
@@ -5295,7 +5297,7 @@ function openInbox(event) {
   $('inbox-scroll').scrollTop = 0;
   inbox.showModal();
   void loadInbox();
-  inboxMotion.open(source.box, source.ink);
+  inboxMotion.open(source.box, source.ink, source.keyboard);
 }
 
 function closeInbox() {
@@ -7509,7 +7511,7 @@ function toolbarFrame(rect, source, x = 0, y = x) {
   return frame && { ...frame, borderRadius: x ? '8%' : '30%' };
 }
 
-function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark, mobile = phone, blocked, back, canBack } = {}) {
+function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark, entryTitle, mobile = phone, blocked, back, canBack } = {}) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const attached = anchor && anchorSheet(panel, anchor, origin);
   let motion, dim, size, start, carried, closing = false, fold, fromTrigger = false, pressed;
@@ -7518,13 +7520,61 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     for (const a of contents) a.cancel();
     contents.length = 0;
   }
-  function fadeContents(open) {
-    const alpha = open ? 0 : getComputedStyle(grip).opacity;
+  function finishHandoff() {
     clearContents();
-    const timing = open ? { delay: 115, duration: 200, fill: 'backwards' } : { duration: 135, fill: 'forwards' };
+    carried?.();
+    carried = null;
+  }
+  function fadeContentsIn() {
+    const timing = { delay: 115, duration: 200, fill: 'backwards' };
     for (const item of panel.children) {
-      if (!item.hidden) contents.push(item.animate({ opacity: [alpha, open ? 1 : 0] }, timing));
+      if (!item.hidden) contents.push(item.animate({ opacity: [0, 1] }, timing));
     }
+  }
+  function stageHandoff(landing) {
+    const timing = { fill: 'backwards', easing: 'cubic-bezier(.25,.55,.36,1)' };
+    // Leave the destination ink, grab handle and close controls visible.
+    // The heading is still a real focus/label target while its text fades in.
+    contents.push(entryTitle.animate({ opacity: [0, 1] },
+      { ...timing, delay: landing - 82, duration: 94 }));
+    for (const item of panel.children) {
+      if (item === grip || item.hidden) continue;
+      // Do not turn a not-yet-painted field into a tappable/focusable target.
+      contents.push(item.animate([
+        { opacity: 0, visibility: 'hidden' },
+        { opacity: 1, visibility: 'visible' }
+      ], { ...timing, delay: landing - 45, duration: 115 }));
+    }
+  }
+  function fadeContentsOut() {
+    // An immediate reversal must not flash text that had yet to appear.
+    const nodes = entryTitle ? [entryTitle, ...panel.children] : [...panel.children];
+    const legacyOpacity = entryTitle ? null : getComputedStyle(grip).opacity;
+    const snapshot = nodes.filter(item => !item.hidden).map(item => {
+      const { opacity, visibility } = getComputedStyle(item);
+      return { item, opacity: legacyOpacity ?? opacity, visibility };
+    });
+    clearContents();
+    const timing = { duration: 135, fill: 'forwards' };
+    for (const { item, opacity, visibility } of snapshot) {
+      contents.push(item.animate([
+        { opacity, visibility },
+        // Its parent grip already fades out; keep the heading's current ink.
+        { opacity: item === entryTitle ? opacity : 0, visibility }
+      ], timing));
+    }
+  }
+  if (entryTitle) {
+    panel.addEventListener('keydown', event => {
+      // A hardware keyboard (or an assistive technology sending Tab) must
+      // see the complete tab order before the default navigation happens.
+      if (event.key === 'Tab' && !closing) clearContents();
+    }, true);
+    reduced.addEventListener('change', () => {
+      if (!reduced.matches || closing) return;
+      finishHandoff();
+      if (!start?.drag) { motion?.cancel(); dim?.cancel(); }
+    });
   }
   const still = () => reduced.matches || !panel.animate;
   function reset() {
@@ -7543,7 +7593,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     panel.style.removeProperty('scale');
     shade?.style.removeProperty('opacity');
   }
-  function open(source, sourceInk) {
+  function open(source, sourceInk, keyboard) {
     reset();
     attached?.start();
     pressed = source;
@@ -7557,8 +7607,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     else fold = { translate: '0 12px', scale: '.94', opacity: 0 };
     if (still()) return;
     if (fromTrigger) {
-      // Width leads height; reveal the ink after it has enough room to read.
-      fadeContents(true);
+      // Width leads height; the glyph has the floor before the writing arrives.
       const paper = getComputedStyle(panel).borderRadius;
       const duration = attached ? 320 : 360;
       motion = panel.animate([
@@ -7566,7 +7615,11 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
         { ...toolbarFrame(rect, source, .78, .52), opacity: 1, offset: .40, easing: window.RondclaveSurface.easing },
         { translate: '0 0', scale: '1', borderRadius: paper, opacity: 1 }
       ], { duration, fill: 'backwards' });
-      carried = window.RondclaveSurface.carry(panel.closest('dialog'), panel, sourceInk, mark, duration - 32);
+      const landing = duration - 32;
+      carried = window.RondclaveSurface.carry(panel.closest('dialog'), panel, sourceInk, mark, landing);
+      if (entryTitle) {
+        if (carried && !keyboard) stageHandoff(landing);
+      } else fadeContentsIn();
     } else motion = panel.animate([
       { ...fold, easing: fromBelow ? 'cubic-bezier(.23,.72,.27,1)' : 'cubic-bezier(.22,.77,.24,1)' },
       { translate: '0 0', scale: '1', opacity: 1 }
@@ -7606,7 +7659,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
       panel.style.removeProperty('translate');
       panel.style.removeProperty('scale');
       end = { ...toolbarFrame(panel.getBoundingClientRect(), target), opacity: .35 };
-      fadeContents(false);
+      fadeContentsOut();
     } else if (attached) {
       // Continue the grip's swipe away from the card, not back sideways
       // towards the bell. The pressed edge may be above or below the card.
@@ -7751,7 +7804,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
   grip.addEventListener('pointermove', e => { if (e.pointerType !== 'touch') move(e, e); });
   grip.addEventListener('pointerup', e => { if (e.pointerType !== 'touch') release(e); });
   grip.addEventListener('lostpointercapture', e => { if (e.pointerType !== 'touch') cancel(); });
-  return { open, close, resize, reset, get closing() { return closing; } };
+  return { open, close, resize, reset, finishHandoff, get closing() { return closing; } };
 }
 
 const roomHeader = $('room').querySelector('.pane-header');
