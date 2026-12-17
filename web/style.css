@@ -1005,10 +1005,11 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px;
 }
 .release-row h2, #inbox-scroll #release-notice-title { margin:0 0 4px; }
+#release-notice-title { display:block; font-size:14px; font-weight:600; }
 .release-row bdi { font:500 12px/1.4 var(--mono); color:var(--muted) }
 .release-row button { flex:none; padding-inline:12px }
 #release-notice { padding-block:2px 14px }
-#release-notice + #invite-inbox-title { margin-top:8px }
+#release-notice:not([hidden]) + #invite-inbox-title { margin-top:8px }
 #noticed-release-status { flex-basis:100% }
 #release-status, #noticed-release-status { margin:0; color:var(--muted); font-size:13px; }
 @media (max-width:760px) {
