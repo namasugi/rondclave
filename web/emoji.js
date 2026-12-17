@@ -67,6 +67,7 @@ window.RondclaveEmoji = (() => {
   }
 
   function open({ trigger, pressed, choose, dismiss, sheetMotion }) {
+    const source = trigger.getBoundingClientRect();
     const dialog = el('dialog');
     dialog.id = 'emoji-dialog';
     dialog.setAttribute('aria-label', t('emoji.title', 'リアクションを選ぶ'));
@@ -102,7 +103,7 @@ window.RondclaveEmoji = (() => {
     let settle;
     const closed = new Promise(resolve => { settle = resolve; });
     const motion = sheetMotion(dialog, row, dismissPicker, {
-      mobile, scroll: grid, origin: () => mobile.matches ? null : trigger,
+      mobile, scroll: grid, origin: () => trigger,
     });
     function dismissPicker() { motion.close(close); }
     dialog.oncancel = e => { e.preventDefault(); dismissPicker(); };
@@ -112,7 +113,7 @@ window.RondclaveEmoji = (() => {
       if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dismissPicker();
     };
     dialog.showModal();
-    motion.open();
+    motion.open(source);
     let data, matches = [], loadState = 'loading';
     const localeObserver = new MutationObserver(refreshLocale);
     localeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });

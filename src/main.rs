@@ -262,6 +262,7 @@ fn web_release() -> &'static str {
             include_bytes!("../web/style.css"),
             include_bytes!("../web/select.css"),
             include_bytes!("../web/select.js"),
+            include_bytes!("../web/surface-motion.js"),
             include_bytes!("../web/theme.js"),
             include_bytes!("../web/markdown.js"),
             include_bytes!("../web/vendor/marked-18.4.1.umd.js"),
@@ -464,6 +465,10 @@ fn handle(mut req: Request, state: &Shared) {
             "/select.css" => (
                 "text/css; charset=utf-8",
                 include_bytes!("../web/select.css"),
+            ),
+            "/surface-motion.js" => (
+                "text/javascript; charset=utf-8",
+                include_bytes!("../web/surface-motion.js"),
             ),
             "/select.js" => (
                 "text/javascript; charset=utf-8",

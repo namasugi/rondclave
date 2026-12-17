@@ -67,8 +67,5 @@ select.rclv-select-native {
 .rclv-select-error[hidden] { display: none }
 .emoji-bar .rclv-select-trigger { min-height: 44px; background: transparent }
 @media (prefers-reduced-motion: no-preference) {
-  .rclv-select-popup { animation: .13s rclv-select-in cubic-bezier(.2,.8,.3,1) both; transform-origin: 50% 0 }
-  .rclv-select-popup[data-side="above"] { transform-origin: 50% 100% }
   .rclv-select-trigger svg { transition: transform .13s ease-out }
 }
-@keyframes rclv-select-in { from { opacity: .1; transform: scale(.98,.91) } }

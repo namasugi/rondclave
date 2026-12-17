@@ -22,6 +22,7 @@ cp web/solid-muse-setup.js cloud/build/muse-setup.js.txt
 cp web/media.js cloud/build/media.js.txt
 cp web/theme.js cloud/build/theme.js.txt
 cp web/select.js cloud/build/select.js.txt
+cp web/surface-motion.js cloud/build/surface-motion.js.txt
 {
     printf '/*\n'
     cat web/vendor/unicode-LICENSE.txt

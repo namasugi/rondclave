@@ -118,7 +118,7 @@ window.RondclaveMedia = (() => {
   }
   window.addEventListener('pagehide', close);
 
-  function open({ file, trigger }) {
+  function open({ file, trigger, source = trigger?.getBoundingClientRect() }) {
     if (showing || !(file instanceof Blob) || !imageTypes.has(file.type) ||
         !file.size || file.size > 20 * 1024 * 1024) return;
     const name = (file.name || 'image').replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069/\\]/gu, '_');
@@ -175,7 +175,7 @@ window.RondclaveMedia = (() => {
     tools.append(minus, reset, plus, save, share);
     dialog.append(heading, stage, status, tools);
 
-    let scale = 1, x = 0, y = 0, width = 0, height = 0;
+    let scale = 1, x = 0, y = 0, width = 0, height = 0, entry;
     const pointers = new Map();
     const clamp = (v, bound) => Math.min(bound, Math.max(-bound, v));
     let zoomLocale, zoomFormat;
@@ -236,6 +236,9 @@ window.RondclaveMedia = (() => {
     }
     stage.onpointerdown = e => {
       if (!width || e.button !== 0 || pointers.size >= 2) return;
+      // A pinch/pan that starts during entry uses the settled image frame.
+      entry?.finish();
+      entry = null;
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       try { stage.setPointerCapture(e.pointerId); } catch { /* Pointer already released. */ }
     };
@@ -289,7 +292,7 @@ window.RondclaveMedia = (() => {
     observer.observe(stage);
     adjust(1, 0, 0);
     image.src = url;
-
+    entry = window.RondclaveSurface?.open(dialog, source, 270);
   }
 
   return Object.freeze({ thumbnail, open, close });

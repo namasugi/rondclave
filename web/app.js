@@ -496,14 +496,16 @@ const management = $('management'), createDialog = $('create-dialog');
 const inbox = $('notifications');
 const createMotion = sheetMotion($('create'), $('create-grip'), dismissCreate, {
   scroll: $('create'), shade: createDialog.querySelector('.layer-shade'), blocked: () => creating,
-  origin: () => $('add-room')
+  origin: () => $('add-room'), mark: $('create-mark')
 });
 const inboxMotion = sheetMotion($('inbox-card'), $('inbox-grip'), closeInbox, {
-  scroll: $('inbox-scroll'), shade: $('inbox-shade'), anchor: inbox, origin: () => inboxTrigger
+  scroll: $('inbox-scroll'), shade: $('inbox-shade'), anchor: inbox, origin: () => inboxTrigger,
+  mark: $('inbox-title').querySelector('.icon')
 });
 
 const manageMotion = sheetMotion($('manage-card'), $('manage-grip'), closeManagement, {
-  scroll: $('manage-card'), shade: management.querySelector('.layer-shade'), origin: () => $('sidebar-manage'),
+  scroll: $('manage-card'), shade: management.querySelector('.layer-shade'),
+  origin: () => $('sidebar-manage'), mark: $('settings-mark'),
   canBack: () => !!settingsView.route() && settingsView.route() !== 'settings' && !settingsBack.settling,
   back: {
     preview: distance => settingsBack.reveal(distance),
@@ -684,7 +686,7 @@ function showManagement(next, toolbarSource, animateEntry = true) {
   if (!management.open) {
     management.showModal();
     placeAlert();
-    manageMotion.open(toolbarSource);
+    manageMotion.open(toolbarSource?.box, toolbarSource?.ink);
   } else {
     if (returning) {
       const trigger = $(settingsPages[previous].trigger);
@@ -855,10 +857,13 @@ $('home').onclick = () => {
 $('bell').onclick = $('review-invites').onclick = openInbox;
 function toolbarPress(button) {
   // Capture the point of contact before an expanded search field retracts.
-  const source = button.getBoundingClientRect();
+  const source = surfacePress(button);
   setSidebarSearch(false);
   button.focus({ preventScroll: true });
   return source;
+}
+function surfacePress(button) {
+  return { box: button.getBoundingClientRect(), ink: window.RondclaveSurface?.ink(button.querySelector('.icon')) };
 }
 all('#sidebar [data-open]').forEach(b => {
   b.onclick = () => showManagement(b.dataset.open, toolbarPress(b));
@@ -1136,6 +1141,7 @@ function installRoomOrder() {
       if (suppressed === room.id && e.detail) { suppressed = undefined; return; }
       if (options?.button === b) return dismissOptions(true);
       dismissOptions();
+      const source = b.getBoundingClientRect();
       const menu = el('div', 'room-order-options');
       menu.setAttribute('role', 'group');
       menu.setAttribute('aria-label', t("sidebar.moveMenu", { name: room.name }));
@@ -1157,6 +1163,7 @@ function installRoomOrder() {
       options = { menu, button: b };
       b.setAttribute('aria-expanded', 'true');
       if (!e.detail) menu.querySelector('button:not(:disabled)')?.focus();
+      window.RondclaveSurface?.open(menu, source, 185);
     };
     b.onkeydown = e => {
       const room = readRoom();
@@ -2035,7 +2042,7 @@ function editRoom(open, toolbarSource) {
     placeAlert();
     $('create').scrollTop = 0;
     $('create-title').focus({ preventScroll: true });
-    createMotion.open(toolbarSource);
+    createMotion.open(toolbarSource?.box, toolbarSource?.ink);
   } else if (createDialog.open) {
     createDialog.close();
     clearNotice();
@@ -2404,13 +2411,15 @@ const avatarMenu = $('avatar-menu'), avatarMenuSurface = $('avatar-menu-surface'
 const avatarSources = $('avatar-sources'), avatarReset = $('avatar-reset');
 const avatarInputs = [$('avatar-photo'), $('avatar-camera'), $('avatar-file')];
 const avatarChoices = [...avatarSources.querySelectorAll('button')];
-let avatarMenuTrigger, avatarMenuFrame, avatarOutside, avatarTouch;
+let avatarMenuTrigger, avatarMenuFrame, avatarOutside, avatarTouch, avatarEntry;
 function closeAvatarMenu(restore = true) {
   if (!avatarMenu.open) return;
   const trigger = avatarMenuTrigger;
   avatarMenuTrigger = avatarOutside = avatarTouch = null;
   if (avatarMenuFrame) cancelAnimationFrame(avatarMenuFrame);
   avatarMenuFrame = 0;
+  avatarEntry?.cancel();
+  avatarEntry = null;
   trigger?.setAttribute('aria-expanded', 'false');
   avatarMenu.close();
   if (restore && management.open && !trigger?.disabled && trigger?.getClientRects().length) {
@@ -2436,9 +2445,6 @@ function placeAvatarMenu() {
   avatarMenuSurface.style.top = above ? 'auto' : lower - frame.top + 'px';
   avatarMenuSurface.style.bottom = above ? frame.bottom - upper + 'px' : 'auto';
   avatarMenuSurface.style.maxHeight = Math.max(0, above ? upper - top : bottom - lower) + 'px';
-  avatarMenuSurface.style.transformOrigin = Math.max(12, Math.min(width - 12, trigger.left + trigger.width / 2 - x)) +
-    'px ' + (above ? 'bottom' : 'top');
-  avatarMenuSurface.toggleAttribute('data-below', !above);
 }
 function followAvatarMenu() {
   if (!avatarMenu.open || avatarMenuFrame) return;
@@ -2456,6 +2462,7 @@ function focusAvatarChoice(index) {
 function openAvatarMenu(trigger, reset, index = 0) {
   if (!me || editingProfile || !management.open || manageMotion.closing || settingsView.route() !== 'settings' ||
       avatarMenu.open || trigger.hidden || (reset && !profiles.has(me.id))) return;
+  const source = trigger.getBoundingClientRect();
   avatarMenuTrigger = trigger;
   avatarMenu.toggleAttribute('data-reset', reset);
   layersView.setAvatarReset(reset);
@@ -2465,6 +2472,7 @@ function openAvatarMenu(trigger, reset, index = 0) {
   followAvatarMenu();
   if (reset) $('avatar-reset-cancel').focus({ preventScroll: true });
   else focusAvatarChoice(index);
+  avatarEntry = window.RondclaveSurface?.open(avatarMenuSurface, source);
 }
 $('avatar-pick').onclick = e => openAvatarMenu(e.currentTarget, false);
 $('avatar-pick').onkeydown = e => {
@@ -2926,39 +2934,48 @@ const attachmentMenu = $('attach-menu');
 const attachmentTrigger = $('attach');
 const attachmentAnchor = attachmentTrigger.parentElement;
 const attachmentActions = [...attachmentMenu.querySelectorAll('button')];
-let attachmentLayout;
+let attachmentLayout, attachmentEntry;
 
 function closeAttachmentMenu(restore = false) {
   if (attachmentMenu.hidden) return;
   const restoreTrigger = restore && attachmentMenu.contains(document.activeElement);
+  attachmentEntry?.cancel();
+  attachmentEntry = null;
   attachmentMenu.hidden = true;
   attachmentTrigger.setAttribute('aria-expanded', 'false');
   if (restoreTrigger && !attachmentTrigger.disabled) attachmentTrigger.focus({ preventScroll: true });
+}
+
+function placeAttachmentMenu() {
+  if (attachmentMenu.hidden) return;
+  const room = $('room');
+  if (!canWrite(active?.room) || !room.getClientRects().length || room.inert ||
+      $('room-drawer').open || roomInfo.visible) return closeAttachmentMenu();
+  const top = Math.max(room.getBoundingClientRect().top, window.visualViewport?.offsetTop || 0);
+  const safe = parseFloat(getComputedStyle($('app')).paddingTop) || 0;
+  const space = attachmentAnchor.getBoundingClientRect().top - top - safe - 14;
+  attachmentMenu.style.setProperty('--attach-space', Math.max(0, space) + 'px');
 }
 
 function fitAttachmentMenu() {
   if (attachmentMenu.hidden || attachmentLayout !== undefined) return;
   attachmentLayout = requestAnimationFrame(() => {
     attachmentLayout = undefined;
-    if (attachmentMenu.hidden) return;
-    const room = $('room');
-    if (!canWrite(active?.room) || !room.getClientRects().length || room.inert ||
-        $('room-drawer').open || roomInfo.visible) return closeAttachmentMenu();
-    const top = Math.max(room.getBoundingClientRect().top, window.visualViewport?.offsetTop || 0);
-    const safe = parseFloat(getComputedStyle($('app')).paddingTop) || 0;
-    const space = attachmentAnchor.getBoundingClientRect().top - top - safe - 14;
-    attachmentMenu.style.setProperty('--attach-space', Math.max(0, space) + 'px');
+    placeAttachmentMenu();
   });
 }
 
 function openAttachmentMenu(focus) {
   if (!canWrite(active?.room) || attachmentTrigger.disabled) return;
+  const source = attachmentTrigger.getBoundingClientRect();
   closeMentions();
   closeActions();
   attachmentMenu.hidden = false;
   attachmentTrigger.setAttribute('aria-expanded', 'true');
-  fitAttachmentMenu();
+  placeAttachmentMenu();
+  if (attachmentMenu.hidden) return;
   focus?.focus({ preventScroll: true });
+  attachmentEntry = window.RondclaveSurface?.open(attachmentMenu, source);
 }
 attachmentTrigger.onclick = e => {
   if (!attachmentMenu.hidden) return closeAttachmentMenu();
@@ -3261,6 +3278,7 @@ function attachments(view, files, seq) {
 
     async function fetchFile(preview) {
       if (view !== active) return;
+      const source = preview ? open.getBoundingClientRect() : null;
       if (downloading) return notice(t("attachment.downloadingAnother"));
       const request = preview && ++view.previewVersion;
       downloading = open.disabled = save.disabled = true;
@@ -3276,7 +3294,7 @@ function attachments(view, files, seq) {
       if (!preview) return download([bytes], 'application/octet-stream', '', name);
       if (!file.previewable || !imageTypes.has(file.mime)) return notice(t("attachment.unsupportedPreview"));
       view.previewSeq = seq;
-      window.RondclaveMedia.open({ file: new File([bytes], name, { type: file.mime }), trigger: open });
+      window.RondclaveMedia.open({ file: new File([bytes], name, { type: file.mime }), trigger: open, source });
     }
   }
   return list;
@@ -3353,6 +3371,7 @@ function actionMenu(view, msg, trigger) {
   const wasOpen = trigger.getAttribute('aria-expanded') === 'true';
   closeActions();
   if (wasOpen || view !== active) return;
+  const source = trigger.getBoundingClientRect();
   trigger.setAttribute('aria-expanded', 'true');
   view.following = false;
   const menu = el('div', 'action-menu');
@@ -3389,9 +3408,7 @@ function actionMenu(view, msg, trigger) {
   trigger.closest('article').append(menu);
   updateReactions(view, msg);
   menu.scrollIntoView({ block: 'nearest' });
-  // Reveal in place so fast taps on a shortcut are not aimed at a
-  // moving hit box while the menu paints.
-  inkMotion(menu, [{ opacity: .32 }, { opacity: 1 }], 160);
+  window.RondclaveSurface?.open(menu, source, 185);
 }
 
 const reactionPops = new WeakMap();
@@ -5223,6 +5240,7 @@ let inboxTrigger;
 function openInbox(event) {
   if (!me || (!isOwner() && !appUpdate.available()) || inbox.open) return;
   inboxTrigger = event.currentTarget;
+  const source = surfacePress(inboxTrigger);
   closeActions();
   closeMentions();
   dismissSwipe();
@@ -5233,7 +5251,7 @@ function openInbox(event) {
   $('inbox-scroll').scrollTop = 0;
   inbox.showModal();
   void loadInbox();
-  inboxMotion.open();
+  inboxMotion.open(source.box, source.ink);
 }
 
 function closeInbox() {
@@ -6650,7 +6668,6 @@ function anchorSheet(panel, frame, origin) {
     const upper = trigger?.height ? max(trigger.top - gap, top, bottom) : top;
     const above = bottom - y < 150 && upper - top > bottom - y;
     const x = max((trigger?.right || right) - width, left, right - width);
-    const attachX = max((trigger?.left ?? right) + (trigger?.width || 0) / 2 - x, 12, Math.max(12, width - 12));
     const vars = {
       '--panel-left': x - container.left + 'px',
       '--panel-top': above ? 'auto' : y - container.top + 'px',
@@ -6661,8 +6678,6 @@ function anchorSheet(panel, frame, origin) {
     for (const [key, value] of Object.entries(vars)) {
       if (panel.style.getPropertyValue(key) !== value) panel.style.setProperty(key, value);
     }
-    panel.style.transformOrigin = attachX + 'px ' + (above ? 'bottom' : 'top');
-    return above;
   }
   function follow(now) {
     frameId = 0;
@@ -6690,7 +6705,7 @@ function anchorSheet(panel, frame, origin) {
       }
       // The bell can still be travelling on the sidebar's folding surface.
       update(360);
-      return place();
+      place();
     },
     stop() {
       running = false;
@@ -6701,24 +6716,17 @@ function anchorSheet(panel, frame, origin) {
   };
 }
 
-// Grow the toolbar surface from the exact pressed button, even when the
-// toolbar sits outside the final card (desktop) or search is still moving.
-function toolbarFrame(rect, source, x = 0, y = 0) {
-  const dx = source.left + source.width / 2 - (rect.left + rect.width / 2);
-  const dy = source.top + source.height / 2 - (rect.top + rect.height / 2);
-  const w = source.width / rect.width, h = source.height / rect.height;
-  return {
-    translate: dx * (1 - x) + 'px ' + dy * (1 - y) + 'px',
-    scale: (w + (1 - w) * x) + ' ' + (h + (1 - h) * y),
-    borderRadius: x ? '8%' : '30%'
-  };
+// Fold the same geometry into a small rounded paper shape.
+function toolbarFrame(rect, source, x = 0, y = x) {
+  const frame = window.RondclaveSurface?.frame(rect, source, x, y);
+  return frame && { ...frame, borderRadius: x ? '8%' : '30%' };
 }
 
-function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobile = phone, blocked, back, canBack } = {}) {
+function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark, mobile = phone, blocked, back, canBack } = {}) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const attached = anchor && anchorSheet(panel, anchor, origin);
   const direction = attached ? -1 : 1;
-  let motion, dim, size, start, closing = false, fold, toolbar = false;
+  let motion, dim, size, start, carried, closing = false, fold, fromTrigger = false, pressed;
   const contents = [];
   function clearContents() {
     for (const a of contents) a.cancel();
@@ -6738,48 +6746,41 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
     motion?.cancel();
     dim?.cancel();
     size?.cancel();
-    motion = dim = size = start = null;
+    carried?.();
+    motion = dim = size = start = carried = null;
     clearContents();
-    toolbar = false;
+    fromTrigger = false;
+    pressed = null;
     closing = false;
     attached?.stop();
     panel.style.removeProperty('translate');
     panel.style.removeProperty('scale');
     shade?.style.removeProperty('opacity');
   }
-  function open(toolbarSource) {
+  function open(source, sourceInk) {
     reset();
-    const above = attached?.start();
+    attached?.start();
+    pressed = source;
     const fromBelow = !attached && mobile.matches;
-    const source = toolbarSource || origin?.()?.getBoundingClientRect();
     const rect = panel.getBoundingClientRect();
-    toolbar = !!(toolbarSource?.width && rect.width && rect.height);
-    if (toolbar) {
-      panel.style.removeProperty('transform-origin');
-      fold = toolbarFrame(rect, source);
-    } else if (attached) {
-      fold = { translate: '0 ' + (above ? 22 : -22) + 'px', scale: '.87 .68', opacity: 0 };
-    } else if (fromBelow) {
-      panel.style.removeProperty('transform-origin');
-      fold = { translate: '0 ' + Math.ceil(panel.offsetHeight + 2) + 'px', scale: '1', opacity: 1 };
-    } else if (source?.width) {
-      const x = Math.min(rect.width, Math.max(0, source.left + source.width / 2 - rect.left));
-      const below = source.top + source.height / 2 > rect.top + rect.height / 2;
-      panel.style.transformOrigin = x + 'px ' + (below ? 'bottom' : 'top');
-      fold = { translate: '0 ' + (below ? 30 : -30) + 'px', scale: '.87 .68', opacity: 0 };
-    } else {
-      panel.style.removeProperty('transform-origin');
-      fold = { translate: '0 12px', scale: '.94', opacity: 0 };
-    }
+    const compact = toolbarFrame(rect, source);
+    fromTrigger = !!compact;
+    if (fromTrigger) fold = compact;
+    else if (attached) fold = { translate: '0 -18px', scale: '.92', opacity: 0 };
+    else if (fromBelow) fold = { translate: '0 ' + Math.ceil(panel.offsetHeight + 2) + 'px', scale: '1', opacity: 1 };
+    else fold = { translate: '0 12px', scale: '.94', opacity: 0 };
     if (still()) return;
-    if (toolbar) {
-      // Width leads height. Keep the text out of the compressed surface.
+    if (fromTrigger) {
+      // Width leads height; reveal the ink after it has enough room to read.
       fadeContents(true);
+      const paper = getComputedStyle(panel).borderRadius;
+      const duration = attached ? 320 : 360;
       motion = panel.animate([
-        { ...fold, opacity: .35, easing: 'cubic-bezier(.3,.27,.46,.75)' },
-        { ...toolbarFrame(rect, source, .72, .47), opacity: 1, offset: .36, easing: 'cubic-bezier(.2,.61,.24,1)' },
-        { translate: '0 0', scale: '1', borderRadius: getComputedStyle(panel).borderRadius }
-      ], 405);
+        { ...fold, opacity: .56, easing: 'cubic-bezier(.3,.27,.46,.75)' },
+        { ...toolbarFrame(rect, source, .78, .52), opacity: 1, offset: .40, easing: window.RondclaveSurface.easing },
+        { translate: '0 0', scale: '1', borderRadius: paper, opacity: 1 }
+      ], { duration, fill: 'backwards' });
+      carried = window.RondclaveSurface.carry(panel.closest('dialog'), panel, sourceInk, mark, duration - 32);
     } else motion = panel.animate([
       { ...fold, easing: fromBelow ? 'cubic-bezier(.23,.72,.27,1)' : 'cubic-bezier(.22,.77,.24,1)' },
       { translate: '0 0', scale: '1', opacity: 1 }
@@ -6797,28 +6798,33 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
   function presented() {
     const css = getComputedStyle(panel);
     const frame = { translate: css.translate, scale: css.scale, opacity: css.opacity };
-    if (toolbar) frame.borderRadius = css.borderRadius;
+    if (fromTrigger) frame.borderRadius = css.borderRadius;
     return frame;
   }
   function close(done) {
     if (closing) return;
     if (still()) { reset(); return done(); }
     closing = true;
+    carried?.();
+    carried = null;
     const y = start?.dy || 0;
     const current = presented();
     const alpha = shade ? getComputedStyle(shade).opacity : 1;
     motion?.cancel();
     dim?.cancel();
-    const target = toolbar && origin?.()?.getBoundingClientRect();
+    const trigger = origin?.()?.getBoundingClientRect();
+    const target = fromTrigger && (trigger?.width ? trigger : pressed);
     let end;
-    if (target?.width) {
-      // Re-measure after a resize, keyboard change, search collapse or drag.
+    if (target?.width && (!attached || !y)) {
+      // Re-measure after a resize, keyboard change or search collapse.
       panel.style.removeProperty('translate');
       panel.style.removeProperty('scale');
       end = { ...toolbarFrame(panel.getBoundingClientRect(), target), opacity: .35 };
       fadeContents(false);
     } else if (attached) {
-      end = { ...fold, translate: y ? '0 ' + -Math.max(32, y + 18) + 'px' : fold.translate };
+      // An upward swipe should continue with the finger, not reverse course
+      // horizontally towards a bell.
+      end = { translate: '0 ' + -Math.max(32, y + 18) + 'px', scale: '1', opacity: 0 };
     } else if (mobile.matches) {
       end = { translate: '0 ' + Math.ceil(panel.offsetHeight + 4) + 'px', scale: '1', opacity: 1 };
     } else end = fold || { translate: '0 32px', scale: '.95', opacity: 0 };
@@ -6891,9 +6897,13 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
       }
       if (dy < 6 || dy < dx * (start.handle ? .9 : 1.3)) return;
       const visual = presented();
-      const shift = visual.translate.split(' ')[1] || '0';
-      start.offset = (parseFloat(shift) || 0) * (shift.endsWith('%') ? panel.offsetHeight / 100 : 1);
+      const [x, y] = visual.translate.split(' ');
+      const pixels = (value, size) => (parseFloat(value) || 0) * (value?.endsWith('%') ? size / 100 : 1);
+      start.offsetX = pixels(x, panel.offsetWidth);
+      start.offset = pixels(y, panel.offsetHeight);
       panel.style.scale = visual.scale;
+      carried?.();
+      carried = null;
       clearContents();
       motion?.cancel();
       dim?.cancel();
@@ -6905,7 +6915,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
     start.dy = Math.max(0, dy);
     start.samples.push({t:e.timeStamp, y:dy});
     while (start.samples.length > 2 && e.timeStamp - start.samples[1].t > 100) start.samples.shift();
-    panel.style.translate = '0 ' + (start.offset + direction * start.dy) + 'px';
+    panel.style.translate = start.offsetX + 'px ' + (start.offset + direction * start.dy) + 'px';
     if (shade) shade.style.opacity = Math.max(.12, 1 - start.dy / start.height);
   }
   function release(e) {

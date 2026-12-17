@@ -15,6 +15,10 @@ from ui.passkey_fixture import sidebar_tap  # noqa: E402
 def gestures(page):
     stage = page.locator("#media-stage")
     image = page.locator("#media-image")
+    # Compare zoom against the resting image, not a frame of the opening.
+    page.locator("#media-viewer").evaluate(
+        "d => Promise.allSettled(d.getAnimations().map(a => a.finished))"
+    )
     width = image.bounding_box()["width"]
 
     def wider():

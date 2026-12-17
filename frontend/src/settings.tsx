@@ -125,6 +125,7 @@ function Settings(props: SettingsActions & {
         <div class="grip" id="manage-grip">
           <button class="plain" id="manage-back" aria-label={t("settings.back")} hidden={props.route() == null || props.route() === "settings"} ref={button => { button.onclick = () => props.open("settings"); }}><svg class="icon"><use href="#back-icon"/></svg></button>
           <h1 id="settings-title" tabindex={-1}><span id="settings-title-label">{t(settingsPages[props.route() ?? "settings"].title)}</span></h1>
+          <svg id="settings-mark" class="icon surface-header-mark" aria-hidden="true"><use href="#options"/></svg>
           <button class="plain" id="close-manage" aria-label={t("settings.close")} autofocus ref={button => { button.onclick = props.close; }}><svg class="icon"><use href="#close-icon"/></svg></button>
         </div>
         <div id="settings-pages">

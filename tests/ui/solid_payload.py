@@ -23,19 +23,26 @@ def served_assets(cloud):
             response = conn.getresponse()
             assert response.status == 200, response.status
             access = response.read()
+            conn.request("GET", "/surface-motion.js")
+            response = conn.getresponse()
+            assert response.status == 200, response.status
+            assert response.getheader("Content-Type").startswith("text/javascript")
+            motion = response.read()
         finally:
             conn.close()
         match = re.match(br"'use strict';\nconst runningAppRelease = (.+);\n", body)
         assert match, "the update controller's release stamp must be present"
         assert re.fullmatch("[0-9a-f]{64}", json.loads(match[1])["build"])
-        return body[match.end():], access
+        return body[match.end():], access, motion
 
 
 if __name__ == "__main__":
     expected = Path("web/solid-ui.js").read_bytes() + b"\n" + Path("web/app.js").read_bytes()
     access = (b"'use strict';\n" + Path("web/locale-boot.js").read_bytes() + b"\n" +
               Path("web/access.js").read_bytes())
-    assert served_assets(False) == (expected, access)
-    assert served_assets(True) == (expected, access)
-    print("native + Workerd: identical /app.js and /access.js payloads ·",
-          hashlib.sha256(expected).hexdigest(), hashlib.sha256(access).hexdigest())
+    motion = Path("web/surface-motion.js").read_bytes()
+    assert served_assets(False) == (expected, access, motion)
+    assert served_assets(True) == (expected, access, motion)
+    print("native + Workerd: identical /app.js, /access.js and /surface-motion.js payloads ·",
+          hashlib.sha256(expected).hexdigest(), hashlib.sha256(access).hexdigest(),
+          hashlib.sha256(motion).hexdigest())

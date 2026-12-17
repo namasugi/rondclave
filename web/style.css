@@ -166,7 +166,8 @@ button, input, textarea, select, label, .row, .who { min-width: 0 }
 .room-label h2 { font-size: 15px; color: var(--muted) }
 #room-count, #speaker-count { font: italic 15px var(--display); color: var(--subtle); margin-left: 5px }
 #create { display:grid; grid-template-columns:minmax(0,1fr); padding:20px; gap:12px; overflow:auto; overscroll-behavior:contain }
-#create-grip { position:sticky; top:-20px; padding:10px 0; background:var(--tile); z-index:1 }
+#create-grip { position:sticky; top:-20px; padding:10px 0; background:var(--tile); z-index:1;
+  display:flex; align-items:center; justify-content:space-between; gap:12px }
 #create button { padding: 6px 9px; font-size: 13px }
 #identity {
   display:flex; align-items:center; gap:10px; min-width:0; padding:5px 1px;
@@ -318,7 +319,7 @@ main { position:relative; grid-area:main; background:var(--ink) }
 .attach-anchor { position: relative; display: flex; flex: none }
 #attach-menu {
   position: absolute; z-index: 3; inset: auto auto calc(100% + 8px) -4px;
-  width: 178px; max-height: var(--attach-space, 148px); transform-origin: 26px bottom;
+  width: 178px; max-height: var(--attach-space, 148px);
 }
 .attachment-menu-surface {
   display: grid; gap: 1px;
@@ -335,13 +336,6 @@ main { position:relative; grid-area:main; background:var(--ink) }
 .attachment-menu-surface button:active { background: var(--hover) }
 .attachment-menu-surface button .icon { width: 22px; height: 22px; color: var(--good) }
 .attachment-menu-surface button:focus-visible { outline-offset: -3px }
-@media (prefers-reduced-motion: no-preference) {
-  #attach-menu:not([hidden]), #avatar-menu[open] #avatar-menu-surface { animation: spread-attachment .19s cubic-bezier(.18,.8,.26,1) }
-  @keyframes spread-attachment {
-    from { opacity: 0; transform: translateY(var(--attachment-entry-y,5px)) scale(.86,.72) rotate(-2deg) }
-    to { opacity: 1; transform: none }
-  }
-}
 .mentions, .reactions, #draft-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 }
 #mention-options {
   position: absolute; bottom: 0; grid-area: -3 / 1 / -2 / -1; margin: 0 var(--gutter);
@@ -366,8 +360,10 @@ main { position:relative; grid-area:main; background:var(--ink) }
 .emoji, .emoji-more { border-radius: 7px; overflow: hidden; white-space: nowrap }
 #emoji-dialog {
   --visible: var(--screen-height, 100dvh);
-  position: fixed; inset: var(--screen-top, 0px) 0 auto; margin: 0 auto; top: calc(var(--screen-top, 0px) + var(--visible) / 2);
-  transform: translateY(-50%); width: min(454px, 100%); height: min(468px, var(--visible) - 16px);
+  --emoji-height: min(468px, var(--visible) - 16px);
+  position: fixed; inset: auto 0; margin: 0 auto;
+  top: calc(var(--screen-top, 0px) + (var(--visible) - var(--emoji-height)) / 2);
+  width: min(454px, 100%); height: var(--emoji-height);
   max-height: none; max-width: none; padding: 16px; overflow: hidden;
   border: 1px solid var(--line); border-radius: 12px; color: var(--text); background: var(--tile);
 }
@@ -387,9 +383,9 @@ main { position:relative; grid-area:main; background:var(--ink) }
 }
 @media (max-width: 470px) {
   #emoji-dialog {
-    top: calc(var(--screen-top, 0px) + var(--visible)); transform: translateY(-100%);
+    --emoji-height: min(480px, var(--visible) - var(--safe-top));
+    top: calc(var(--screen-top, 0px) + var(--visible) - var(--emoji-height));
     padding: 12px 12px max(12px, var(--bottom)); border-radius: 14px 14px 0 0; border-bottom: 0;
-    height: min(480px, var(--visible) - var(--safe-top));
   }
 }
 @media (max-height: 320px) {
@@ -649,7 +645,9 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #sidebar[data-searching] #sidebar-tools { width:100% }
 #sidebar-tools button { width:46px; min-height:44px }
 #sidebar-manage, #add-room { margin-inline-start:5px }
-#sidebar-tools button[aria-expanded="true"], #sidebar-tools button[aria-current] { color:var(--accent) }
+#sidebar-tools button[aria-current] { color:var(--accent) }
+#sidebar-search-toggle .icon { color:var(--subtle) }
+#sidebar[data-searching] #sidebar-search-toggle .icon { color:var(--accent) }
 #sidebar-tools #add-room { color:var(--accent) }
 #add-room .icon { width:23px; height:23px }
 #sidebar-search { flex:1; min-width:0; overflow:clip; opacity:0; visibility:hidden; translate:-8px 0 }
@@ -662,6 +660,10 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #drawer-fold { display:none }
 @media (prefers-reduced-motion:no-preference) {
   #sidebar-tools { transition:width .28s cubic-bezier(.28,.76,.24,1) }
+  /* The same loupe travels with the toolbar to the leading edge of the
+     newly expanded input. Change its ink only after the width settles. */
+  #sidebar-tools #sidebar-search-toggle .icon { transition:scale .16s ease-out, color .07s ease-out }
+  #sidebar[data-searching] #sidebar-tools #sidebar-search-toggle .icon { transition-delay:0s,.39s }
   #sidebar[data-searching] #sidebar-tools { transition:width .39s cubic-bezier(.2,.82,.16,1) }
   #sidebar-search { transition:opacity .12s, translate .2s, visibility 0s linear .2s }
   #sidebar[data-searching] #sidebar-search { transition:opacity .2s ease .05s, translate .32s ease-out, visibility 0s }
@@ -961,7 +963,6 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 }
 #avatar-menu::backdrop { background:transparent }
 #avatar-menu-surface { position:absolute; width:min(194px,calc(100% - 16px)) }
-#avatar-menu-surface[data-below] { --attachment-entry-y:-5px }
 #avatar-sources { display:grid; gap:1px }
 #avatar-menu[data-reset] #avatar-menu-surface { width:min(250px,calc(100% - 16px)); padding:10px }
 #avatar-reset h2 { margin:2px 5px 6px; color:var(--print); font-weight:600 }
@@ -1079,7 +1080,15 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 }
 #inbox-grip, #manage-grip { position:relative; display:flex; align-items:center; flex:none; padding:10px 10px 10px 22px }
 #inbox-title { display:flex; align-items:center; gap:10px; margin-right:auto; font-size:20px; font-weight:600 }
-#inbox-title .icon { color:var(--accent); width:22px; height:22px }
+#bell .icon, #review-invites .icon { color:var(--print) }
+#sidebar-manage .icon { color:var(--muted) }
+#inbox-title .icon, .surface-header-mark { color:var(--accent); width:22px; height:22px }
+#create-mark { color:var(--good) }
+svg[data-carry-hidden] { visibility:hidden }
+.surface-carry {
+  position:absolute; inset:0 auto auto 0; z-index:2; overflow:visible;
+  pointer-events:none; transition:color .07s ease-out;
+}
 #inbox-card #alert, .layer-card #alert { flex:none; max-height:min(6em,24%); overflow:auto; overscroll-behavior:contain }
 /* Anchored sheets clip inside the visible viewport, not its bottom edge. */
 #notifications { padding:0 }
@@ -1105,10 +1114,11 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #settings-pages[data-settings-settling] { pointer-events:none }
 /* Reserve the real back button's column on every page, without a false
    target or a second heading when the back button is hidden. */
-#manage-grip { display:grid; grid-template-columns:34px minmax(0,1fr) 44px; column-gap:6px }
+#manage-grip { display:grid; grid-template-columns:34px minmax(0,1fr) 22px 44px; column-gap:6px }
+#settings-mark { grid-column:3 }
 #manage-back { grid-column:1; margin-inline-start:-10px }
 #settings-title { grid-column:2; position:relative; margin:0; font-size:20px; font-weight:600; overflow-wrap:anywhere }
-#close-manage { grid-column:3 }
+#close-manage { grid-column:4 }
 #settings-title[data-animating] > #settings-title-label { opacity:0 }
 .settings-title-ink {
   position:absolute; inset-block-start:0; inset-inline-start:0; max-inline-size:100%;

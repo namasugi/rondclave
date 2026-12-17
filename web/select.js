@@ -107,7 +107,7 @@
     if (space < 34) return close();
     popup.style.left = `${clamp(r.left, vLeft + 8, vRight - 8 - width)}px`;
     popup.style.maxHeight = `${Math.min(320, space)}px`;
-    const height = popup.getBoundingClientRect().height;
+    const height = popup.offsetHeight;
     popup.style.top = `${above ? r.top - height - 6 : r.bottom + 6}px`;
     popup.dataset.side = above ? 'above' : 'below';
   }
@@ -129,9 +129,10 @@
     trigger.setAttribute('aria-activedescendant', active.row.id);
     active.row.setAttribute('data-active', '');
     if (scroll) {
-      const row = active.row.getBoundingClientRect(), view = popup.getBoundingClientRect();
-      if (row.top < view.top + 4) popup.scrollTop += row.top - view.top - 4;
-      else if (row.bottom > view.bottom - 4) popup.scrollTop += row.bottom - view.bottom + 4;
+      // Keep keyboard scrolling in layout coordinates while the paper grows.
+      const top = active.row.offsetTop, bottom = top + active.row.offsetHeight;
+      if (top < popup.scrollTop + 4) popup.scrollTop = top - 4;
+      else if (bottom > popup.scrollTop + popup.clientHeight - 4) popup.scrollTop = bottom - popup.clientHeight + 4;
     }
   }
 
@@ -184,6 +185,7 @@
     if (record.field.hidden || record.field.matches(':disabled')) return;
     close();
     const { trigger, listId } = record;
+    const source = trigger.getBoundingClientRect();
     const popup = document.createElement('div');
     popup.className = 'rclv-select-popup';
     popup.id = listId;
@@ -212,6 +214,7 @@
       choose(entry.option);
     });
     draw();
+    if (current?.popup === popup) window.RondclaveSurface?.open(popup, source, 205);
   }
 
   function choose(option) {
