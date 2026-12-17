@@ -73,7 +73,11 @@ const layersView = RondclaveUi.mountLayers({
 const settingsPages = RondclaveUi.settingsPages;
 const settingsView = RondclaveUi.mountSettings($('management'), {
   open: next => showManagement(next),
-  close: () => closeManagement()
+  close: () => closeManagement(),
+  openArchive: id => roomManagement.openArchive(id),
+  archiveMenu: (id, trigger) => roomManagement.open(id, trigger, true),
+  restoreArchive: (id, trigger) => void roomManagement.restoreArchive(id, trigger),
+  reloadArchive: () => void roomManagement.loadArchived()
 });
 const roomInfoView = RondclaveUi.mountRoomInfo($('room-info'), {
   avatar: id => portrait(id),
@@ -1403,7 +1407,7 @@ function installRoomManagement() {
   const archiveList = $('archived-rooms').querySelector('.archive-list');
 
   let context, busy = false, hold, press, ignoreClick;
-  let archiveVersion = 0, archived = [], archiveFocus, archiveLoaded = false;
+  let archiveVersion = 0, archiveFocus, restoring;
   const holdTime = 1050;
 
   function clearPress() {
@@ -1460,7 +1464,7 @@ function installRoomManagement() {
     return !!room && ((room.can_manage === true && isOwner()) || room.can_pin === true);
   }
   function find(id, archivedOnly = false) {
-    return (archivedOnly ? archived : rooms).find(room => room.id === id);
+    return (archivedOnly ? settingsView.archiveState().rows : rooms).find(room => room.id === id);
   }
   function action(label, kind, fn, mark = kind + '-icon') {
     const b = button(label, 'room-op', () => fn(b));
@@ -1523,6 +1527,7 @@ function installRoomManagement() {
   window.visualViewport?.addEventListener('resize', () => placeMenu());
 
   function open(id, origin, fromArchive = false, x) {
+    if (fromArchive && (!archivePage() || restoring)) return;
     const room = find(id, fromArchive);
     if (!available(room) || busy || confirm.dialog.open || actions.dialog.open) return;
     context = { room, id, origin, row: origin.closest('.room-tile'), x };
@@ -1531,9 +1536,8 @@ function installRoomManagement() {
     if (room.can_pin === true) rows.push(action(room.pinned ? t("room.unpin") : t("room.pin"), 'pin',
       () => mutate(actions, 'chat_pin_room', { pinned: !room.pinned })));
     if (manage) {
-      rows.push(action(room.archived ? t("room.restore") : t("room.archive"), 'archive',
-        () => mutate(actions, 'admin_archive_room', { archived: !room.archived }),
-        room.archived ? 'restore-icon' : 'archive-icon'));
+      if (!room.archived) rows.push(action(t("room.archive"), 'archive',
+        () => mutate(actions, 'admin_archive_room', { archived: true })));
       rows.push(action(t("common.delete"), 'delete', trigger => askDelete(room, trigger)));
     }
     const cancel = cancelButton();
@@ -1604,7 +1608,7 @@ function installRoomManagement() {
             pulseInk(tile?.querySelector('.folio'));
           }
           if (op === 'admin_archive_room') {
-            notice(args.archived ? t("room.archivedNotice") : t("room.restored"));
+            notice(t("room.archivedNotice"));
             inkMotion($('alert'), [{ opacity: .15, translate: '0 -4px' }, { opacity: 1, translate: '0 0' }], 180);
           }
         }
@@ -1727,22 +1731,9 @@ function installRoomManagement() {
   actions.dialog.addEventListener('cancel', e => { e.preventDefault(); close(); });
   actions.dialog.addEventListener('click', e => { if (e.target === actions.dialog) close(); });
 
-  function menuButton(room, archivedOnly = false) {
-    const b = button('', 'plain room-more', () => open(room.id, b, archivedOnly));
-    b.dataset.roomAction = room.id;
-    b.setAttribute('aria-label', t("room.namedActions", { name: room.name }));
-    b.setAttribute('aria-haspopup', 'dialog');
-    b.setAttribute('aria-controls', 'room-actions');
-    if (archivedOnly) b.append(icon('more-icon'));
-    else {
-      b.classList.add('room-action-access');
-      b.textContent = t("room.actions");
-    }
-    return b;
-  }
   function pressTarget(target) {
     const tile = target?.closest?.('.room-tile');
-    const label = target?.closest?.('.room-link,.archived-room-name');
+    const label = target?.closest?.('.room-link,.archive-view');
     if (!tile || !label) return;
     const action = tile.querySelector('[data-room-action]');
     const opener = label.matches('.room-link') ? label : action;
@@ -1801,10 +1792,13 @@ function installRoomManagement() {
     open(start.id, start.opener, start.archived);
   });
 
+  function archivePage() {
+    return isOwner() && management.open && settingsView.route() === 'settings-archive' && !manageMotion.closing;
+  }
+
   function openArchive(id) {
     const room = find(id, true);
-    if (!room?.archived || !isOwner() || settingsView.route() !== 'settings-archive' || manageMotion.closing ||
-        !Number.isSafeInteger(room.room_version) || busy || context) return;
+    if (!archivePage() || !room?.archived || busy || context || restoring) return;
     const live = active && !active.archive ? active : null;
     const top = $('feed').getBoundingClientRect().top;
     const anchor = live && !live.following
@@ -1825,7 +1819,7 @@ function installRoomManagement() {
   }
   function focusArchiveOnReturn(target) {
     archiveFocus = target;
-    if (settingsView.route() === 'settings-archive' && archiveLoaded) restoreArchiveFocus();
+    if (archivePage() && settingsView.archiveState().load === 'loaded') restoreArchiveFocus();
   }
   function restoreArchiveFocus() {
     if (!archiveFocus) return;
@@ -1836,36 +1830,94 @@ function installRoomManagement() {
   }
 
   async function loadArchived() {
-    if (settingsView.route() !== 'settings-archive' || !isOwner()) return;
-    if (!archiveList.childElementCount) archiveList.append(el('p', 'subtle', t("common.loading")));
+    if (!archivePage()) return;
+    const initial = settingsView.archiveState().load;
+    if (initial === 'failed' && $('archived-rooms').contains(document.activeElement)) {
+      archiveTitle.focus({ preventScroll: true });
+    }
+    if (initial === 'failed') settingsView.updateArchive({ load: 'loading' });
     const version = ++archiveVersion, session = sessionVersion;
+    const current = () => session === sessionVersion && version === archiveVersion && archivePage();
     try {
       const list = await api('admin_archived_rooms');
-      if (!Array.isArray(list) || list.some(room => room.archived !== true)) throw new Error('archive');
-      if (session !== sessionVersion || version !== archiveVersion || settingsView.route() !== 'settings-archive') return;
-      if (archiveLoaded && JSON.stringify(list) === JSON.stringify(archived)) return restoreArchiveFocus();
-      archiveLoaded = true;
-      archived = list;
-      archiveList.replaceChildren(...list.map(room => {
-        const tile = el('div', 'room-tile archived-room');
-        tile.dataset.archived = '1';
-        tile.dataset.roomId = room.id;
-        const label = el('span', 'archived-room-name', room.name);
-        const view = button('', 'archive-view', () => openArchive(room.id));
-        view.append(label, el('span', '', t("archive.open")));
-        view.setAttribute('aria-label', t("archive.openNamed", { name: room.name }));
-        view.setAttribute('aria-controls', 'room');
-        tile.append(view, menuButton(room, true));
-        return tile;
-      }));
-      if (!list.length) archiveList.append(el('p', 'subtle', t("archive.empty")));
+      if (!Array.isArray(list) || list.some(room => !room || room.archived !== true || room.can_manage !== true ||
+          typeof room.id !== 'string' || typeof room.name !== 'string' ||
+          !Number.isSafeInteger(room.room_version) || room.room_version < 0) ||
+          new Set(list.map(room => room.id)).size !== list.length) throw new Error('archive');
+      if (!current()) return;
+      const previous = settingsView.archiveState();
+      if (previous.load !== 'loaded' || JSON.stringify(list) !== JSON.stringify(previous.rows)) {
+        const focused = document.activeElement?.closest('.archived-room');
+        settingsView.updateArchive({ rows: list, load: 'loaded' });
+        if (focused && !focused.isConnected) archiveTitle.focus({ preventScroll: true });
+      }
       restoreArchiveFocus();
-    } catch (e) {
-      if (session !== sessionVersion || version !== archiveVersion || settingsView.route() !== 'settings-archive') return;
-      archived = [];
-      archiveLoaded = false;
-      archiveList.replaceChildren(el('p', 'danger', explain(e)));
+    } catch {
+      if (!current()) return;
+      if (archiveList.contains(document.activeElement)) archiveTitle.focus({ preventScroll: true });
+      settingsView.updateArchive({ rows: [], load: 'failed' });
       restoreArchiveFocus();
+    }
+  }
+
+  async function restoreArchive(id, trigger) {
+    const room = find(id, true);
+    if (!archivePage() || !room?.archived || !room.can_manage || busy || context || restoring ||
+        !trigger.isConnected || trigger.closest('.archived-room')?.dataset.roomId !== id) return;
+    const attempt = restoring = { session: sessionVersion, page: pageVersion };
+    const valid = () => restoring === attempt && attempt.session === sessionVersion && isOwner();
+    const here = () => valid() && attempt.page === pageVersion && archivePage();
+    const rowIndex = settingsView.archiveState().rows.indexOf(room);
+    const status = $('archive-status');
+    const resumeFocus = document.activeElement === trigger;
+    if (resumeFocus) status.focus({ preventScroll: true });
+    settingsView.updateArchive({ pending: id, feedback: undefined });
+    let confirmed = false, feedback;
+    try {
+      const result = await api('admin_archive_room', { room_id: id, archived: false, expected_version: room.room_version });
+      if (result?.ok !== true) throw new Error('unconfirmed restore');
+      confirmed = true;
+      feedback = "room.restored";
+      if (here()) {
+        // Drop only the acknowledged version. A newer archive of the same
+        // room (another tab) must not be hidden by this delayed response.
+        ++archiveVersion;
+        settingsView.updateArchive({ rows: settingsView.archiveState().rows.filter(
+          entry => entry.id !== id || entry.room_version !== room.room_version) });
+      }
+    } catch (error) {
+      feedback = ['CONFLICT', 'NOT_FOUND'].includes(error.code) ? "archive.restoreChanged" :
+        !error.status || error.status >= 500 ? "archive.restoreUnconfirmed" :
+          Object.hasOwn(errors, error.code) ? errors[error.code] : "archive.restoreFailed";
+    }
+    // Always reconcile from the server, including a lost acknowledgement.
+    // Do not resend a write when the server may already have applied it.
+    if (!valid()) return;
+    try {
+      await refresh();
+      if (here() && confirmed) {
+        const current = settingsView.archiveState();
+        if (current.load === 'failed') feedback = "room.savedNoRefresh";
+        else if (!rooms.some(entry => entry.id === id) || current.rows.some(entry => entry.id === id)) {
+          feedback = "archive.restoreChanged";
+        }
+      }
+    } catch {
+      if (here()) await loadArchived();
+      if (confirmed) feedback = "room.savedNoRefresh";
+    } finally {
+      if (valid()) {
+        const samePage = here();
+        restoring = undefined;
+        settingsView.updateArchive({ pending: undefined, ...(samePage ? { feedback } : {}) });
+        if (samePage && resumeFocus && document.activeElement === status) {
+          const rows = [...archiveList.querySelectorAll('.archived-room')];
+          const same = rows.find(row => row.dataset.roomId === id);
+          (same?.querySelector('.archive-restore') ||
+            rows[Math.min(rowIndex, rows.length - 1)]?.querySelector('.archive-view') || archiveTitle)
+            .focus({ preventScroll: true });
+        }
+      }
     }
   }
 
@@ -1939,13 +1991,11 @@ function installRoomManagement() {
   function leaveArchive() {
     ++archiveVersion;
     archiveFocus = undefined;
-    archived = [];
-    archiveLoaded = false;
-    archiveList.replaceChildren();
+    settingsView.updateArchive({ rows: [], load: 'loading', feedback: undefined });
   }
 
   return {
-    close, open, menuButton, available, loadArchived, leaveArchive, focusArchiveOnReturn,
+    close, open, available, openArchive, restoreArchive, loadArchived, leaveArchive, focusArchiveOnReturn,
     reconcile() {
       placeMenu();
       if (searchKey) {
@@ -1957,6 +2007,8 @@ function installRoomManagement() {
     reset() {
       close(false, true);
       busy = false;
+      restoring = undefined;
+      settingsView.updateArchive({ pending: undefined });
       leaveArchive();
       ++searchVersion;
       clearTimeout(searchTimer);
@@ -6800,7 +6852,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
     const interactive = target.closest('input,textarea,button,select,summary,a,label,[contenteditable],[data-rclv-select],.rclv-select-popup,[data-avatar-picker]');
     // Archive rows cover most of the sheet. Let a deliberate side swipe
     // start on a row while leaving taps and the action menu independent.
-    const archiveRow = interactive?.matches('.archive-view');
+    const archiveRow = interactive?.matches('.archive-view,.archive-restore');
     if (interactive && !archiveRow) return;
     if (start) cancel();
     const handle = grip.contains(target);

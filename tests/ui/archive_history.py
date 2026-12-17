@@ -56,7 +56,7 @@ def exercise(page, session):
     get("#body").blur()
     sidebar_tap(page, "#sidebar-manage")
     get("#open-settings-archive").tap()
-    launch = get("#archived-rooms").get_by_role("button", name="古い記録室の会話を見る", exact=True)
+    launch = get("#archived-rooms").get_by_role("button", name="「古い記録室」の会話を見る", exact=True)
     expect(launch).to_be_visible()
     page.on("request", request)
 

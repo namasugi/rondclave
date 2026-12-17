@@ -52,7 +52,7 @@ To delete your own post, swipe it left on mobile or open **…** on desktop, the
 
 ## Rooms
 
-Search the sidebar by room name or visible message text. Hold a room name or use its **…** button to open room actions. Pins are personal. Only the owner can rename, archive or delete a room. Archived rooms stay out of search and the regular sidebar. The owner can open an archived room in the regular conversation view, read-only, from **設定 → アーカイブ** (Settings → Archive) without restoring it. Archiving removes the room's AI inbox subscriptions; restoring it does not re-enable them.
+Search the sidebar by room name or visible message text. Hold a room name or use its **…** button to open room actions. Pins are personal. Only the owner can rename, archive, restore or delete a room. In **Settings → Archive**, **View chat** opens the read-only history and **Restore from archive** returns the room to the sidebar without changing who can access it. Archiving removes the room's AI inbox subscriptions; restoring it does not re-enable them.
 
 Deleting a room cannot be undone in Rondclave. The confirmation button must be held, then released; a short press does nothing.
 

@@ -1226,7 +1226,7 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
 .reply-gesture-cue .icon, .reply-action .icon { width:17px; height:17px }
 
 /* Room operations are distinct from opening a room. */
-.room-tile :is(.room-link,.archived-room-name) { -webkit-touch-callout:none; user-select:none }
+.room-tile :is(.room-link,.archive-view) { -webkit-touch-callout:none; user-select:none }
 .room-modal {
   padding:0; width:min(460px,calc(100% - 32px)); max-height:min(650px,calc(100% - var(--safe-top) - var(--bottom) - 24px));
   border:1px solid var(--edge); border-radius:15px 15px 15px 9px;
@@ -1314,10 +1314,19 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
 .room-hold[data-held] .room-hold-ready { visibility:visible }
 .archive-list { display:grid; gap:5px }
 .archived-room {
-  display:grid; grid-template-columns:minmax(0,1fr) 44px; align-items:center; gap:4px;
-  min-height:44px; padding-inline:8px 0; background:var(--tile); border-radius:8px;
+  display:grid; grid-template-columns:minmax(0,1fr); align-items:center;
+  min-height:44px; padding-inline:10px; background:var(--tile); border-radius:8px;
 }
 .archived-room-name { min-width:0; overflow-wrap:anywhere; padding-block:8px }
+.archive-ops { display:flex; align-items:center; justify-content:flex-end }
+.archive-restore { width:auto; min-height:44px; padding-inline:6px; text-align:start }
+.archive-restore .icon { flex:none }
+.archived-room [aria-disabled="true"], .archive-load-error [aria-disabled="true"] {
+  opacity:.64; cursor:wait;
+}
+#archive-status { margin:0; font-size:.9rem }
+#archive-status:not(:empty) { margin-bottom:8px }
+.archive-load-error { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
 .room-more { min-width:44px; min-height:44px }
 @media(prefers-reduced-motion:no-preference) {
   .room-hold[data-holding]::before { transition:transform 1.05s linear }
@@ -1336,6 +1345,7 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
   border:0; text-align:left; background:transparent;
 }
 .archive-view > :last-child { flex:none; font-size:.82rem; color:var(--subtle) }
+.archive-view, .archive-restore { touch-action:pan-y }
 
 
 /* Home-screen layouts reserve the home gesture inset once, not on top of

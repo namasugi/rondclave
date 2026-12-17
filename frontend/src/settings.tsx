@@ -1,4 +1,4 @@
-import { createSignal, flush } from "solid-js";
+import { createSignal, flush, For, Show } from "solid-js";
 import { render } from "@solidjs/web";
 import { languageNames, localePreference, setLocalePreference, t, type MessageKey } from "./i18n";
 
@@ -16,6 +16,81 @@ const links: readonly SettingsChild[] = ["settings-security", "agents", "setting
 interface SettingsActions {
   open(page: SettingsPage): void;
   close(): void;
+  openArchive(id: string): void;
+  archiveMenu(id: string, trigger: HTMLButtonElement): void;
+  restoreArchive(id: string, trigger: HTMLButtonElement): void;
+  reloadArchive(): void;
+}
+
+interface ArchivedRoom {
+  id: string;
+  name: string;
+  archived: true;
+  can_manage: boolean;
+  room_version: number;
+}
+
+interface ArchiveState {
+  rows: readonly ArchivedRoom[];
+  load: "loading" | "loaded" | "failed";
+  pending?: string;
+  feedback?: MessageKey;
+}
+
+type ArchiveActions = Pick<SettingsActions, "openArchive" | "archiveMenu" | "restoreArchive" | "reloadArchive">;
+
+function ArchiveRooms(props: ArchiveActions & { state(): ArchiveState }) {
+  const unavailable = () => props.state().pending ? "true" : undefined;
+  return (
+    <section id="archived-rooms" class="card" aria-label={t("archive.label")}>
+      <p id="archive-status" role="status" tabindex={-1}>
+        {props.state().pending ? t("archive.restoring") : props.state().feedback ? t(props.state().feedback!) : ""}
+      </p>
+      <div class="archive-list">
+        <Show when={props.state().load === "loading"}>
+          <p class="subtle" role="status">{t("common.loading")}</p>
+        </Show>
+        <Show when={props.state().load === "failed"}>
+          <div class="archive-load-error">
+            <p class="danger" role="status">{t("archive.loadFailed")}</p>
+            <button type="button" class="quiet" aria-disabled={unavailable()}
+              ref={button => { button.onclick = () => { if (!unavailable()) props.reloadArchive(); }; }}>
+              {t("common.refresh")}
+            </button>
+          </div>
+        </Show>
+        <Show when={props.state().load === "loaded" && !props.state().rows.length}>
+          <p class="subtle">{t("archive.empty")}</p>
+        </Show>
+        <For each={props.state().rows} keyed={room => room.id}>
+          {room => (
+            <div class="room-tile archived-room" data-archived="1" data-room-id={room().id}>
+              <button class="archive-view" type="button" aria-label={t("archive.openNamed", { name: room().name })}
+                aria-controls="room" aria-disabled={unavailable()}
+                ref={button => { button.onclick = () => { if (!unavailable()) props.openArchive(room().id); }; }}>
+                <span class="archived-room-name">{room().name}</span><span>{t("archive.open")}</span>
+              </button>
+              <Show when={room().can_manage}>
+                <div class="archive-ops">
+                  <button class="plain archive-restore" type="button" aria-label={t("archive.restoreNamed", { name: room().name })}
+                    aria-disabled={unavailable()}
+                    ref={button => { button.onclick = () => { if (!unavailable()) props.restoreArchive(room().id, button); }; }}>
+                    <svg class="icon" aria-hidden="true"><use href="#restore-icon"/></svg>{t("room.restore")}
+                  </button>
+                  <button class="plain room-more" type="button" data-room-action={room().id}
+                    aria-label={t("room.namedActions", { name: room().name })} aria-haspopup="dialog"
+                    aria-controls="room-actions" aria-disabled={unavailable()}
+                    ref={button => { button.onclick = () => { if (!unavailable()) props.archiveMenu(room().id, button); }; }}>
+                    <svg class="icon" aria-hidden="true"><use href="#more-icon"/></svg>
+                  </button>
+                </div>
+              </Show>
+            </div>
+          )}
+        </For>
+      </div>
+    </section>
+  );
 }
 
 function SettingsNavigation(props: Pick<SettingsActions, "open">) {
@@ -41,6 +116,7 @@ function Settings(props: SettingsActions & {
   passkeyAddLabel(): MessageKey;
   keyStatus(): (() => string) | undefined;
   releaseLabel(): MessageKey;
+  archiveState(): ArchiveState;
 }) {
   return (
     <>
@@ -232,9 +308,8 @@ function Settings(props: SettingsActions & {
         </section>
         <section id="settings-archive" class="pane settings-subpage" hidden={props.route() !== "settings-archive"}>
           <div class="content">
-            <section id="archived-rooms" class="card" aria-label={t("archive.label")}>
-              <div class="archive-list"></div>
-            </section>
+            <ArchiveRooms state={props.archiveState} openArchive={props.openArchive} archiveMenu={props.archiveMenu}
+              restoreArchive={props.restoreArchive} reloadArchive={props.reloadArchive} />
           </div>
         </section>
         <section id="settings-data" class="pane settings-subpage" hidden={props.route() !== "settings-data"}>
@@ -263,10 +338,14 @@ export function mountSettings(host: HTMLDialogElement, actions: SettingsActions)
   const [passkeyAddLabel, setPasskeyAddLabel] = createSignal<MessageKey>("security.addPasskey");
   const [keyStatus, setKeyStatus] = createSignal<() => string>();
   const [releaseLabel, setReleaseLabel] = createSignal<MessageKey>("release.check");
+  const [archiveState, setArchiveState] = createSignal<ArchiveState>({ rows: [], load: "loading" });
   const dispose = render(() =>
-    <Settings {...actions} route={route} passkeyAddLabel={passkeyAddLabel} keyStatus={keyStatus} releaseLabel={releaseLabel} />, host);
+    <Settings {...actions} route={route} passkeyAddLabel={passkeyAddLabel} keyStatus={keyStatus} releaseLabel={releaseLabel}
+      archiveState={archiveState} />, host);
   return {
     route,
+    archiveState,
+    updateArchive(next: Partial<ArchiveState>) { flush(() => setArchiveState(current => ({ ...current, ...next }))); },
     keyStatus(next?: () => string) { flush(() => setKeyStatus(() => next)); },
     passkeyLabel(key: MessageKey) { flush(() => setPasskeyAddLabel(key)); },
     releaseLabel(key: MessageKey) { flush(() => setReleaseLabel(key)); },

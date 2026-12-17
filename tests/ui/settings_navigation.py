@@ -92,15 +92,28 @@ def exercise(page, session):
     swipe("#manage-grip", [[-18, 1], [-48, 3], [-82, 2]])
     expect(archive).to_be_visible()
 
-    # The large buttons in the archive cover most of the screen: a right
-    # swipe from one of them goes back, not into its archived history.
-    visible_row = get("#archived-rooms .archive-view").nth(7)
-    visible_row.scroll_into_view_if_needed()
-    swipe(visible_row, [[18, 1], [48, 3], [85, 2]])
-    expect(get("#archive-return")).to_be_hidden()
-    expect(dialog).to_have_accessible_name("設定")
-    expect(archive_button).to_be_focused()
-    expect(get("#archived-rooms .archived-room")).to_have_count(0)
+    # A right swipe that starts on either button must not open archived
+    # history or perform a restore. Commit scroll position to the compositor
+    # before sending Chrome's touch events.
+    for control in (".archive-view", ".archive-restore"):
+        row = archive.locator(control).nth(7)
+        row.evaluate("""async n => {
+            n.scrollIntoView({block:'center'});
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        }""")
+        assert row.evaluate("""n => {
+            const r = n.getBoundingClientRect();
+            return n.contains(document.elementFromPoint(r.x + r.width * .34, r.y + 17));
+        }""")
+        swipe(row, [[18, 1], [48, 3], [85, 2]])
+        expect(get("#archive-return")).to_be_hidden()
+        expect(dialog).to_have_accessible_name("設定")
+        expect(archive_button).to_be_focused()
+        expect(get("#archived-rooms .archived-room")).to_have_count(0)
+        assert "admin_archive_room" not in requests
+        if control == ".archive-view":
+            archive_button.tap()
+            expect(get("#archived-rooms .archived-room")).to_have_count(20)
 
     get("#open-settings-security").tap()
     expect(dialog).to_have_accessible_name("パスキーとロック")
