@@ -25,6 +25,8 @@ def exercise(page, session):
         e2e.post("chat_send", {"room_id": room, "body": f"投稿 {n}", "client_msg_id": f"post-{n}"})
     page.context.add_cookies([session])
     page.set_viewport_size({"width": 390, "height": 797})
+    # This replay asserts geometry without app-added interpolation.
+    page.emulate_media(reduced_motion="reduce")
     page.clock.install()
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
     sidebar_tap(page, ".room-link")

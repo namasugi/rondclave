@@ -117,6 +117,8 @@ def exercise(page, session):
         line = get("#composer .write-line").bounding_box()
         assert abs(h - line["y"] - line["height"] - 34) <= 1, line
     field = get("#body")
+    # This replay asserts geometry without app-added interpolation.
+    page.emulate_media(reduced_motion="reduce")
     page.clock.install()
     page.clock.pause_at(page.evaluate("Date.now() / 1000 + 1"))
 
@@ -268,47 +270,6 @@ def exercise(page, session):
         viewport(900)
         assert abs(drawer.evaluate("e => e.getBoundingClientRect().bottom") - 900) <= 1
         expect(get("html[data-typing]")).to_have_count(0)
-
-        if installed:
-            tools = get("#sidebar-tools")
-            # WAAPI runs on the engine's real clock even when Playwright is
-            # replaying viewport events from a paused clock. Count the calls,
-            # not whether such a short animation has already finished.
-            tools.evaluate("""e => {
-                const animate = e.animate;
-                e.dataset.dockMotionCount = '0';
-                e.animate = function (frames, options) {
-                    if (frames.some(frame => frame.translate != null)) {
-                        e.dataset.dockMotionCount = String(Number(e.dataset.dockMotionCount) + 1);
-                    }
-                    return animate.call(this, frames, options);
-                };
-            }""")
-            motions = 0
-
-            def animating_dock():
-                return tools.evaluate("""e => e.getAnimations().some(a =>
-                    a.effect?.getKeyframes().some(frame => frame.translate != null))""")
-
-            for reduced in ("reduce", "no-preference"):
-                page.emulate_media(reduced_motion=reduced)
-                page.wait_for_function(
-                    "reduced => matchMedia('(prefers-reduced-motion: reduce)').matches === reduced",
-                    arg=reduced == "reduce",
-                )
-                loupe.evaluate("node => node.click()")
-                expect(search).to_be_focused()
-                viewport(470)
-                search.blur()
-                viewport(900)
-                motions += int(reduced == "no-preference")
-                expect(tools).to_have_attribute("data-dock-motion-count", str(motions))
-                # Refocusing the actual search input cancels the easing.
-                loupe.evaluate("node => node.click()")
-                expect(search).to_be_focused()
-                assert not animating_dock()
-                page.keyboard.press("Escape")
-            page.emulate_media(reduced_motion="no-preference")
 
         page.keyboard.press("Escape")
         page.clock.run_for(420)

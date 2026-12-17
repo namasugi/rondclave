@@ -7106,77 +7106,137 @@ const root = document.documentElement;
 const viewport = window.visualViewport;
 const installed = matchMedia('(display-mode: standalone)');
 let frame, normalHeight = innerHeight, normalWidth = innerWidth;
-let lastObscured = 0, keyboardVisible = false, resizedKeyboard = false, composerAtZero = false, pendingZero, probeUntil = 0, layoutRequested = false;
+let lastObscured = 0, keyboardVisible = false, resizedKeyboard = false, viewportAtZero = false, pendingZero, probeUntil = 0, layoutRequested = false;
 let keyboardSettle;
-const editingField = 'input:not([readonly]),textarea:not([readonly])';
+// Ignore native pickers, switches and readonly copy targets: focusing one
+// is not a request to animate the software keyboard.
+const editingField = 'textarea:not([readonly]):enabled,input:not([readonly]):enabled' +
+  ':is(:not([type]),[type=text],[type=search],[type=email],[type=url],[type=tel],[type=password],[type=number])';
 const keyboardSettleMs = 360;
 const keyboardNativeCloseGraceMs = 540;
-const reduceDockMotion = matchMedia('(prefers-reduced-motion: reduce)');
-let keyboardCloseProbe, dockBlur, dockDrop;
-function cancelDockDrop() {
-  dockDrop?.cancel();
-  dockDrop = undefined;
+const reduceKeyboardMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let keyboardProbe, dockBlur, keyboardPresentation, screenMotion, paddingMotionTimer;
+
+function screenHeight(size) {
+  if (size) root.style.setProperty('--screen-height', size);
+  else root.style.removeProperty('--screen-height');
 }
-reduceDockMotion.addEventListener('change', () => { if (reduceDockMotion.matches) cancelDockDrop(); });
-function searchDockBeforeClose(standalone, editing, keyboard, top, resized) {
-  if (!standalone || editing || keyboard || top || resized || !keyboardVisible ||
-      !dockBlur?.search || innerWidth !== dockBlur.width || dockBlur.inset < 90 ||
-      lastObscured < dockBlur.inset - 24 || performance.now() - dockBlur.started > 145 ||
-      reduceDockMotion.matches || document.hidden || !$('room-drawer').open ||
-      document.querySelector('dialog[open]:not(#room-drawer)')) return;
-  // An unpanned standalone drawer doesn't get Safari's native scroll
-  // animation. A single final viewport report would drop its toolbar an
-  // entire keyboard height. Keep the new layout truthful and ease just the
-  // toolbar down; a reported series of moving frames needs no extra motion.
-  const tools = $('sidebar-tools');
-  if (tools.animate && !sidebar.getAnimations().some(motion => motion.playState === 'running')) {
-    return { tools, bottom: tools.getBoundingClientRect().bottom };
+
+function finishScreenMotion() {
+  if (!screenMotion) return;
+  cancelAnimationFrame(screenMotion.frame);
+  screenMotion = undefined;
+  screenHeight(keyboardPresentation?.size);
+}
+
+function revealKeyboardField(edit) {
+  // The browser already positions the caret. If the fitted shell clips
+  // an editor, reveal it locally instead of scrolling the document and
+  // asking WebKit to pan the whole viewport a second time.
+  if (!edit?.matches(editingField) || edit === $('body') || edit === sidebarFilter) return;
+  for (let pane = edit.parentElement; pane && pane !== document.body; pane = pane.parentElement) {
+    if (pane.scrollHeight <= pane.clientHeight + 1 || !/^(auto|scroll)$/.test(getComputedStyle(pane).overflowY)) continue;
+    const input = edit.getBoundingClientRect(), clip = pane.getBoundingClientRect();
+    const top = input.top - clip.top - 8, bottom = input.bottom - clip.bottom + 8;
+    if (top < 0) pane.scrollTop += top;
+    else if (bottom > 0) pane.scrollTop += bottom;
+    break;
   }
 }
-function settleSearchDock(previous) {
-  if (!previous) return;
-  const from = previous.bottom - previous.tools.getBoundingClientRect().bottom;
-  if (from >= -55) return;
-  cancelDockDrop();
-  const motion = previous.tools.animate([{ translate: '0 ' + from + 'px' }, { translate: '0 0' }],
-    { delay: 34, duration: 180, fill: 'backwards', easing: 'cubic-bezier(.30,.12,.34,1)' });
-  dockDrop = motion;
-  motion.onfinish = () => { if (dockDrop === motion) dockDrop = undefined; };
+
+function showKeyboardGeometry(size, nativeHeight, targetHeight, typing, top, now, animate) {
+  const previous = keyboardPresentation;
+  const correction = typing ? targetHeight - nativeHeight : 0;
+  keyboardPresentation = { size, correction, typing, nativeHeight, top };
+  const changed = !previous || Math.abs(correction - previous.correction) > 2 || typing !== previous.typing ||
+    Math.abs(nativeHeight - previous.nativeHeight) > 2 || Math.abs(top - previous.top) > 2;
+  if (screenMotion && !changed && animate) return;
+  const startAt = screenMotion?.current ?? previous?.correction;
+  finishScreenMotion();
+  // WebKit occasionally sends a whole keyboard's height in one report.
+  // Ease only our extra height correction, not the window resizing or pan
+  // the OS is already performing. Intermediate reports stay authoritative.
+  if (!animate || !previous || typing === previous.typing || Math.abs(correction - startAt) < 90) {
+    screenHeight(size);
+    return;
+  }
+  const elapsed = !typing && dockBlur ? now - dockBlur.started : 0;
+  // A very late Safari resize can arrive after most of the native motion.
+  // Start immediately then as well, with a shorter settle instead of a hold.
+  const duration = typing ? 300 : (elapsed > 300 ? 180 : 300);
+  const motion = screenMotion = { current: startAt, frame: undefined };
+  const draw = timestamp => {
+    if (screenMotion !== motion) return;
+    const progress = Math.max(0, (timestamp - now) / duration);
+    if (progress >= 1) {
+      finishScreenMotion();
+      if (keyboardVisible) revealKeyboardField(document.activeElement);
+      return;
+    }
+    // Match the fast start and soft finish of the software keyboard.
+    const eased = typing ? 1 - (1 - progress) ** 3.5 : progress * progress * (3 - 2 * progress);
+    motion.current = startAt + (correction - startAt) * eased;
+    screenHeight(Math.max(40, nativeHeight + motion.current) + 'px');
+    motion.frame = requestAnimationFrame(draw);
+  };
+  draw(now);
 }
+
+reduceKeyboardMotion.addEventListener('change', () => {
+  if (reduceKeyboardMotion.matches) finishScreenMotion();
+});
+
 function reportedKeyboardInset() {
   return Math.max(0, Math.round(innerHeight - (viewport?.height || innerHeight)), normalHeight - innerHeight);
 }
-function stopKeyboardCloseProbe() {
-  if (keyboardCloseProbe !== undefined) cancelAnimationFrame(keyboardCloseProbe);
-  keyboardCloseProbe = undefined;
+function stopKeyboardProbe() {
+  if (keyboardProbe !== undefined) cancelAnimationFrame(keyboardProbe);
+  keyboardProbe = undefined;
 }
-function followKeyboardClose(event) {
-  fitScreen();
-  if ((event.target !== $('body') && event.target !== sidebarFilter) ||
-      !keyboardVisible || !viewport || document.hidden) return;
-  // WebKit does not always deliver resize/scroll for every new value during
-  // dismissal. Read during the existing close-settle window so an unreported
-  // change moves the dock promptly rather than jumping at the fallback.
-  // Leave the native timing and frames sent by WebKit untouched.
-  stopKeyboardCloseProbe();
+
+function followKeyboardViewport(edit, opening) {
+  if (!viewport || !phone.matches || document.hidden) return;
+  // iOS sometimes updates the metrics without issuing another resize/scroll
+  // event. Read only around the focus transition; delivered frames stay
+  // authoritative and scrolling during ordinary editing doesn't start a poll.
+  stopKeyboardProbe();
   const width = innerWidth, started = performance.now();
-  dockBlur = { width, started, inset: reportedKeyboardInset(), search: event.target === sidebarFilter };
+  if (!opening) dockBlur = { width, started, inset: reportedKeyboardInset() };
   const until = started + keyboardNativeCloseGraceMs;
   const geometry = () => [innerHeight, Math.round(viewport.height), Math.round(viewport.offsetTop)];
   let previous = geometry();
   const sample = now => {
-    keyboardCloseProbe = undefined;
-    if (now >= until || !keyboardVisible || document.hidden || innerWidth !== width ||
-        document.activeElement?.matches(editingField) || Math.abs(viewport.scale - 1) >= .02) return;
+    keyboardProbe = undefined;
+    if (now >= until || document.hidden || innerWidth !== width || Math.abs(viewport.scale - 1) >= .02) return;
+    const active = document.activeElement;
+    if (opening ? active !== edit : (!keyboardVisible || active?.matches(editingField))) return;
     const next = geometry();
     if (next.some((value, i) => value !== previous[i])) {
       previous = next;
       requestScreenFit();
     }
-    keyboardCloseProbe = requestAnimationFrame(sample);
+    keyboardProbe = requestAnimationFrame(sample);
   };
-  keyboardCloseProbe = requestAnimationFrame(sample);
+  keyboardProbe = requestAnimationFrame(sample);
 }
+
+function animateKeyboardPadding(animate, typing, top, correction = 0) {
+  const attr = 'data-keyboard-inset-motion';
+  if (!animate) {
+    clearTimeout(paddingMotionTimer);
+    root.removeAttribute(attr);
+  } else if (typing) {
+    clearTimeout(paddingMotionTimer);
+    root.toggleAttribute(attr, top > 2 || correction < -55);
+  } else if (keyboardPresentation?.typing && root.hasAttribute(attr)) {
+    // The box settles with native pan. Retain the padding transition just
+    // long enough to finish; a later toolbar resize isn't keyboard motion.
+    clearTimeout(paddingMotionTimer);
+    root.setAttribute(attr, '');
+    paddingMotionTimer = setTimeout(() => root.removeAttribute(attr), 270);
+  }
+}
+
 function fitScreen() {
   clearTimeout(keyboardSettle);
   if (keyboardVisible || document.activeElement?.matches(editingField)) {
@@ -7213,7 +7273,7 @@ function scheduleScreenFit() {
   if (frame !== undefined) return;
   frame = requestAnimationFrame(now => {
     frame = undefined;
-    const probing = !layoutRequested && composerAtZero && Math.round(viewport.offsetTop) <= 0;
+    const probing = !layoutRequested && viewportAtZero && Math.round(viewport.offsetTop) <= 0;
     layoutRequested = false;
     if (probing) {
       if (now < probeUntil) scheduleScreenFit();
@@ -7228,8 +7288,8 @@ function scheduleScreenFit() {
       stopReplyGesture();
       clearReplyAlignment();
     }
-    if (innerWidth !== normalWidth || !unzoomed) cancelDockDrop();
-    if (innerWidth !== normalWidth) keyboardVisible = resizedKeyboard = false;
+    const rotated = innerWidth !== normalWidth;
+    if (rotated) keyboardVisible = resizedKeyboard = false;
     if ((!editing && !keyboardVisible) || innerWidth !== normalWidth) {
       normalHeight = innerHeight;
       normalWidth = innerWidth;
@@ -7248,12 +7308,14 @@ function scheduleScreenFit() {
     const shrinking = unzoomed && !overlay && (resizedKeyboard ? resized > 2 : editing && resized > 90);
     const keyboard = overlay || shrinking;
     const top = overlay ? topOffset : 0;
-    const zero = overlay && edit === $('body') && top === 0 && obscured > 55 && (!keyboardVisible || obscured > lastObscured);
+    const couldPan = edit === $('body') || (editing && edit !== sidebarFilter &&
+      edit.getBoundingClientRect().bottom > height - 12);
+    const zero = overlay && couldPan && top === 0 && obscured > 55 && (!keyboardVisible || obscured > lastObscured);
     // WebKit #237851: the keyboard can shrink the viewport ~50ms before
     // offsetTop catches up, without a second event. Hold the last geometry
     // briefly on a new zero, with margin for slower paints (96ms replay);
     // accept a real pan immediately rather than waiting out that window.
-    if (zero && !composerAtZero) {
+    if (zero && !viewportAtZero) {
       pendingZero ??= { since: now, frames: 0 };
       if (++pendingZero.frames <= 3 || now - pendingZero.since < 96) {
         scheduleScreenFit();
@@ -7264,10 +7326,8 @@ function scheduleScreenFit() {
       probeUntil = now + 100;
     }
     pendingZero = undefined;
-    composerAtZero = zero;
-    const previousDock = unzoomed ? searchDockBeforeClose(standalone, editing, keyboard, topOffset, resized) : null;
+    viewportAtZero = zero;
     keyboardVisible = keyboard;
-    if (!keyboard) dockBlur = undefined;
     resizedKeyboard = shrinking;
     lastObscured = obscured;
     root.toggleAttribute('data-typing', keyboard);
@@ -7278,18 +7338,21 @@ function scheduleScreenFit() {
     // containing block. WebKit can leave both 100dvh and innerHeight short
     // after resume, without another resize when the layout catches up.
     root.toggleAttribute('data-installed', standalone);
-    if (overlay || (standalone && unzoomed)) {
-      const size = keyboard ? (overlay ? height : innerHeight) + 'px' : '100%';
-      root.style.setProperty('--screen-height', size);
-      root.style.setProperty('--screen-top', top + 'px');
-    } else {
-      root.style.removeProperty('--screen-height');
-      root.style.removeProperty('--screen-top');
-    }
+    const animate = !!viewport && phone.matches && unzoomed && !rotated && !document.hidden &&
+      !reduceKeyboardMotion.matches;
+    // Native resize/pan can already move the composer. Transition only
+    // the safe-area padding change beside it, so the dock doesn't bounce
+    // by a home-indicator inset halfway through an otherwise native move.
+    const laidOutHeight = keyboard ? (overlay ? height : innerHeight) : innerHeight;
+    animateKeyboardPadding(animate, keyboard, top, laidOutHeight - innerHeight);
+    const size = overlay || standalone && unzoomed ? (keyboard ? laidOutHeight + 'px' : '100%') : '';
+    if (size) root.style.setProperty('--screen-top', top + 'px');
+    else root.style.removeProperty('--screen-top');
+    showKeyboardGeometry(size, innerHeight, laidOutHeight, keyboard, top, now, animate);
+    if (!keyboard) dockBlur = undefined;
     if (!unzoomed) return;
-    settleSearchDock(previousDock);
     growComposer();
-    if (editing && edit !== $('body')) edit.scrollIntoView({ block: 'nearest' });
+    if (keyboard && !screenMotion) revealKeyboardField(edit);
   });
 }
 viewport?.addEventListener('resize', fitScreen);
@@ -7356,15 +7419,25 @@ management.addEventListener('close', () => {
 
 installed.addEventListener('change', fitScreen);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { stopKeyboardCloseProbe(); cancelDockDrop(); dockBlur = undefined; }
+  if (document.hidden) { stopKeyboardProbe(); finishScreenMotion(); dockBlur = undefined; animateKeyboardPadding(false); }
   else fitScreen();
 });
 fitScreen();
 document.addEventListener('focusin', event => {
-  if (event.target.matches(editingField)) { stopKeyboardCloseProbe(); cancelDockDrop(); dockBlur = undefined; }
+  if (event.target.matches(editingField)) {
+    finishScreenMotion();
+    dockBlur = undefined;
+    followKeyboardViewport(event.target, true);
+  }
   fitScreen();
 });
-document.addEventListener('focusout', followKeyboardClose);
+document.addEventListener('focusout', event => {
+  if (event.target.matches(editingField)) {
+    stopKeyboardProbe();
+    if (keyboardVisible) followKeyboardViewport(event.target, false);
+  }
+  fitScreen();
+});
 $('hide-keys').onclick = () => $('body').blur();
 
 // Open from a compact header, expand quickly, then settle. Translate and
