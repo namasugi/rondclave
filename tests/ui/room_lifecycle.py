@@ -129,6 +129,7 @@ def exercise(page, session):
     expect(actions).to_be_hidden()
     expect(tile(discard)).to_have_count(0)
     sidebar_tap(page, "#sidebar-manage")
+    get("#open-settings-archive").tap()
     archived = get('#archived-rooms .archived-room').filter(has_text="旅のメモ")
     expect(archived).to_be_visible()
     archived.locator(".room-more").tap()
@@ -182,6 +183,9 @@ def exercise(page, session):
     expect(get("#room-drawer")).to_be_hidden()
     tile(first).locator(".room-name").click(button="right")
     expect(actions).to_be_visible()
+    # Keyboard press does not wait for stability as a pointer click does.
+    # Let the menu finish so the two precision samples see the same bounds.
+    actions.evaluate("e=>Promise.allSettled(e.getAnimations().map(a=>a.finished))")
     delete = actions.locator('[data-room-op="delete"]')
     open_confirmation(delete, confirm, lambda: delete.press("Enter"))
     key_frame(confirm.locator(".room-cancel"))

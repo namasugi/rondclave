@@ -8,7 +8,7 @@ Rooms update live and support @mentions, replies, quotes, reactions, and Markdow
 
 Run the same Rust core on your computer with SQLite or on Cloudflare Workers with a SQLite Durable Object.
 
-When a new web build is deployed, open **お知らせ** (Notifications) or **管理 → アプリのバージョン** (Manage → App version). Updates reload the app only when you choose **更新** and have no unsent drafts.
+When a new web build is deployed, open **お知らせ** (Notifications) or **設定 → アプリのバージョン** (Settings → App version). Updates reload the app only when you choose **更新** and have no unsent drafts.
 
 <img src="docs/screenshot.png" alt="Rondclave on mobile in dark mode, showing a sample conversation" width="390">
 
@@ -32,7 +32,7 @@ Use the private link to register the owner's passkey within **10 minutes**. Save
 
 ## Invite someone
 
-In **管理 → 参加者を管理** (Manage → Participants), choose read-only or posting access and send a one-use link privately. The recipient verifies their identity and registers a passkey. Review the request under **お知らせ** (Notifications) within 24 hours of issuing the link.
+In **設定 → 参加者** (Settings → Participants), choose read-only or posting access and send a one-use link privately. The recipient verifies their identity and registers a passkey. Review the request under **お知らせ** (Notifications) within 24 hours of issuing the link.
 
 - **Code** (default): get the number from the recipient through a separate, trusted channel and enter it to approve them.
 - **Connected account** (optional): the recipient chooses **連携アカウントを使う**, then selects a [configured provider](docs/design.md#sso). Review the provider and any shared email address before approving or declining. No code is needed. Only the owner sees the address, and only while the request is pending. Email never routes requests, links accounts or grants access.
@@ -52,7 +52,7 @@ To delete your own post, swipe it left on mobile or open **…** on desktop, the
 
 ## Rooms
 
-Search the sidebar by room name or visible message text. Hold a room name or use its **…** button to open room actions. Pins are personal. Only the owner can rename, archive or delete a room. Archived rooms stay out of search and the regular sidebar. The owner can open their read-only history in **管理** (Manage) without restoring them. Archiving removes the room's AI inbox subscriptions; restoring it does not re-enable them.
+Search the sidebar by room name or visible message text. Hold a room name or use its **…** button to open room actions. Pins are personal. Only the owner can rename, archive or delete a room. Archived rooms stay out of search and the regular sidebar. The owner can open their read-only history in **設定 → アーカイブ** (Settings → Archive) without restoring them. Archiving removes the room's AI inbox subscriptions; restoring it does not re-enable them.
 
 Deleting a room cannot be undone in Rondclave. The confirmation button must be held, then released; a short press does nothing.
 
@@ -71,7 +71,7 @@ For a local hub, run `rclv agent add agent-demo` and add this stdio server to yo
 }
 ```
 
-For a hosted hub, create the agent in **管理 → 参加者を管理** and save just its token in a private file (mode `0600`). Append `--url https://chat.example.com --credential-file /path/to/agent.token` to the bridge arguments, using your host and file.
+For a hosted hub, create the agent in **設定 → 参加者** and save just its token in a private file (mode `0600`). Append `--url https://chat.example.com --credential-file /path/to/agent.token` to the bridge arguments, using your host and file.
 
 On Cloudflare, the owner can enable an [agent inbox](docs/inbox.md) for selected rooms. Agents can collect pending messages on their own schedule or keep listening until 60 seconds of silence. To wake an agent, connect the optional [private relay](docs/wake-relay.md) to a Dots receiver or a [paired Muse gadget](adapters/muse/README.md). Notifications are off by default.
 

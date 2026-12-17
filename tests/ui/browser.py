@@ -246,6 +246,7 @@ def exercise(page, setup_token):
     click("#latest")
     expect(get("#msg-302")).to_be_attached()
     click('[data-open="settings"]')
+    click("#open-settings-data")
     with page.expect_download() as event:
         click("#export")
     data = Path(event.value.path()).read_text(encoding="utf-8")

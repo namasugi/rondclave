@@ -61,7 +61,7 @@ def exercise(page, session):
         assert get("#split > #sidebar").count() == 0
         expect(get("#drawer-fold")).to_have_accessible_name("サイドバーを閉じる")
         expect(controls).to_have_count(3)
-        for i, label in enumerate(("検索", "管理", "部屋を作成")):
+        for i, label in enumerate(("検索", "設定", "部屋を作成")):
             button = controls.nth(i)
             expect(button).to_have_accessible_name(label)
             assert not button.inner_text().strip()
@@ -142,7 +142,7 @@ def exercise(page, session):
     expect(field).to_be_hidden()
     fits(get("#sidebar-tools"), 1280, 780)
     sidebar_tap(page, "#sidebar-manage")
-    expect(get("#settings-title")).to_have_text("管理")
+    expect(get("#settings-title")).to_have_text("設定")
     expect(get("#settings #identity-role")).to_have_text("オーナー")
     expect(get("#settings #manage-people")).to_be_visible()
     if folder := os.environ.get("RCLV_BOARD_SCREENSHOTS"):

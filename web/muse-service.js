@@ -12,8 +12,8 @@
   const loginErrors = new Set(['UNAUTHORIZED', 'SCREEN_LOCKED', 'REAUTH_REQUIRED']);
   const readiness = {
     ready: '',
-    grant_missing: '管理 → 参加者を管理 から、Museに対象の部屋の権限を付けてください。',
-    agent_unavailable: 'Muse専用のAIが見つかりません。管理画面で確認してください。',
+    grant_missing: '設定 → 参加者 から、Museに対象の部屋の権限を付けてください。',
+    agent_unavailable: 'Muse専用のAIが見つかりません。設定の「参加者」で確認してください。',
     notify_mode: 'Museの受信箱を「AIが確認」に変更してください。',
     legacy_active: 'このAIには旧方式の接続が残っています。旧キーを無効にしてください。',
     scope_changed: '接続先の設定が変わりました。以前のキーを無効にしてから登録してください。',

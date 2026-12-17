@@ -48,6 +48,7 @@ def exercise(owner, guest, setup_token):
 
     # Preserve the unsent text, never the profile form or visible chat. Lock
     # from inside the settings modal and then return into the same room.
+    guest.tap("#open-settings-security")
     with guest.expect_response("**/api/session_lock") as locked:
         guest.select_option("#return-lock", "on")
     assert locked.value.status == 200

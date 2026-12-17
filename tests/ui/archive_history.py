@@ -41,6 +41,7 @@ def exercise(page, session):
     get = page.locator
     expect(get(f'#rooms [data-room-id="{room}"]')).to_have_count(0)
     sidebar_tap(page, "#sidebar-manage")
+    get("#open-settings-archive").tap()
     launch = get("#archived-rooms").get_by_role("button", name="古い記録室の会話を見る", exact=True)
     expect(launch).to_be_visible()
     viewer = get("#archive-history")
@@ -63,7 +64,7 @@ def exercise(page, session):
     expect(viewer).to_be_hidden()
     expect(viewer.locator("article")).to_have_count(0)
     expect(launch).to_be_focused()
-    expect(get("#settings")).to_be_visible()
+    expect(get("#settings-archive")).to_be_visible()
     assert not writes
 
     # Let the authenticated request complete before restoring, but hold
@@ -98,7 +99,7 @@ def exercise(page, session):
     page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
     expect(viewer.locator("article")).to_have_count(0)
     expect(launch).to_have_count(0)
-    expect(get("#settings")).to_be_visible()
+    expect(get("#settings-archive")).to_be_visible()
     assert not writes and not errors, errors
 
 

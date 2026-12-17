@@ -67,6 +67,7 @@ def exercise(page, session):
     page.set_default_timeout(7000)
     get = page.locator
     theme = get("#theme")
+    theme_picker = get("#theme + [role=combobox]")
 
     def device(mode):
         page.emulate_media(color_scheme=mode)
@@ -91,12 +92,14 @@ def exercise(page, session):
         return color
 
     def choose(mode, resolved):
-        theme.select_option(mode)
+        theme_picker.tap()
+        name = {"system": "端末に合わせる", "light": "ライト", "dark": "ダーク"}[mode]
+        page.get_by_role("option", name=name, exact=True).tap()
         assert page.evaluate("localStorage.getItem('rondclave.theme')") == mode
         appearance(mode, resolved)
-        assert theme.evaluate("el => el.getBoundingClientRect().height >= 44")
+        assert theme_picker.evaluate("el => el.getBoundingClientRect().height >= 44")
         assert get("#settings .content").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
-        contrast(page, ["#theme", "#avatar-pick", "#pause-info", "#identity-role"])
+        contrast(page, ["#theme + [role=combobox]", "#avatar-pick", "#pause-info", "#identity-role"])
         open_sidebar(page)
         contrast(page, ["#control", "#sidebar-manage", "#add-room", ".room-link .room-name"])
         close_sidebar(page)
@@ -140,6 +143,7 @@ def exercise(page, session):
     choose("system", "dark")
     page.reload()
     appearance("system", "dark")
+    expect(get("#sidebar")).to_be_visible()
     sidebar_tap(page, ".room-link")
     expect(get(".markdown a")).to_be_visible()
     expect(get("#send")).to_be_disabled()

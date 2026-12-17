@@ -17,6 +17,8 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <title>Rondclave（ロンドクレイヴ）</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/select.css">
+  <script src="/select.js" defer></script>
   <link rel="stylesheet" href="/media.css">
   <script defer src="/markdown.js"></script>
   <script defer src="/media.js"></script>
@@ -142,15 +144,17 @@
     <div id="split">
       <aside id="sidebar" aria-label="サイドバー">
         <header class="sidebar-head" tabindex="-1">
-          <div class="sidebar-top">
+          <div class="sidebar-top floating-header">
             <button class="brand" id="home" aria-label="Rondclave ホーム"><img src="/logo.svg" width="36" height="36" alt=""><svg class="wordmark" aria-hidden="true"><use href="#wordmark"/></svg></button>
-            <button id="bell" class="plain" hidden aria-haspopup="dialog" aria-controls="notifications" aria-label="お知らせ" title="お知らせ">
-              <svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg>
-              <span id="pending-count" hidden aria-hidden="true"></span>
-              <span id="update-dot" hidden aria-hidden="true"></span>
-            </button>
-            <button id="refresh" class="plain" aria-label="更新" title="更新"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg></button>
-            <button id="drawer-fold" class="plain" type="button" aria-label="サイドバーを閉じる" title="サイドバーを閉じる"><svg class="icon" aria-hidden="true"><use href="#fold-icon"/></svg></button>
+            <div class="floating-header-tools">
+              <button id="bell" class="plain float-control" type="button" hidden aria-haspopup="dialog" aria-controls="notifications" aria-label="お知らせ" title="お知らせ">
+                <svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg>
+                <span id="pending-count" hidden aria-hidden="true"></span>
+                <span id="update-dot" hidden aria-hidden="true"></span>
+              </button>
+              <button id="refresh" class="plain float-control" type="button" aria-label="更新" title="更新"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg></button>
+              <button id="drawer-fold" class="plain float-control" type="button" aria-label="サイドバーを閉じる" title="サイドバーを閉じる"><svg class="icon" aria-hidden="true"><use href="#fold-icon"/></svg></button>
+            </div>
           </div>
           <div class="sidebar-status">
             <span id="status" role="status"></span>
@@ -172,7 +176,7 @@
                 <input id="filter" type="search" aria-label="部屋名・メッセージを検索" placeholder="検索" maxlength="100" autocomplete="off" spellcheck="false" enterkeyhint="search">
               </form>
             </div>
-            <button id="sidebar-manage" class="plain" type="button" aria-controls="management" aria-haspopup="dialog" data-open="settings" aria-label="管理" title="管理"><svg class="icon" aria-hidden="true"><use href="#options"/></svg></button>
+            <button id="sidebar-manage" class="plain" type="button" aria-controls="management" aria-haspopup="dialog" data-open="settings" aria-label="設定" title="設定"><svg class="icon" aria-hidden="true"><use href="#options"/></svg></button>
             <button id="add-room" class="plain" type="button" aria-label="部屋を作成" title="部屋を作成" aria-controls="create-dialog" aria-haspopup="dialog" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg></button>
           </div>
         </footer>
@@ -181,8 +185,8 @@
         <div id="control-note" role="alert" hidden></div>
         <div id="alert" role="status" hidden></div>
       </div>
-      <main>
-        <button id="open-drawer" class="plain" aria-label="サイドバーを開く" title="サイドバーを開く" aria-controls="room-drawer" aria-haspopup="dialog" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#sidebar-icon"/></svg></button>
+      <main class="floating-header">
+        <button id="open-drawer" class="plain float-control float-start" type="button" aria-label="サイドバーを開く" title="サイドバーを開く" aria-controls="room-drawer" aria-haspopup="dialog" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#sidebar-icon"/></svg></button>
         <section id="welcome" class="center">
           <h1 class="welcome-brand" tabindex="-1">
             <img class="mark" src="/logo.svg" width="104" height="104" alt="">
@@ -191,12 +195,12 @@
           </h1>
         </section>
         <section id="room" hidden>
-          <div class="pane-header">
+          <div class="pane-header floating-header">
             <div class="room-info">
               <h1 id="title" tabindex="-1"></h1>
               <p id="description"></p>
             </div>
-            <button class="plain" id="peek-mobile" aria-label="部屋の情報" aria-controls="room-info" aria-expanded="false"><svg class="icon"><use href="#people"/></svg></button>
+            <button class="plain float-control float-end" type="button" id="peek-mobile" aria-label="部屋の情報" title="部屋の情報" aria-controls="room-info" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#people"/></svg></button>
           </div>
           <div id="feed" tabindex="0" aria-label="メッセージ">
             <button id="older" class="mini" hidden>以前の会話を表示</button>
@@ -252,8 +256,8 @@
         </section>
       </main>
       <div id="room-info" role="main" aria-labelledby="context-name" hidden>
-        <header id="info-header">
-          <button id="close-info" class="plain" aria-label="会話に戻る"><svg class="icon" aria-hidden="true"><use href="#back-icon"/></svg></button>
+        <header id="info-header" class="floating-header">
+          <button id="close-info" class="plain float-control float-start" type="button" aria-label="会話に戻る" title="会話に戻る"><svg class="icon" aria-hidden="true"><use href="#back-icon"/></svg></button>
           <h2>部屋の情報</h2>
         </header>
         <div id="info-content">
@@ -331,9 +335,9 @@
       <div class="layer-shade" aria-hidden="true"></div>
       <div id="manage-card" class="layer-card">
         <div class="grip" id="manage-grip">
-          <button class="plain" id="manage-back" aria-label="管理に戻る" hidden><svg class="icon"><use href="#back-icon"/></svg></button>
-          <h1 id="settings-title" tabindex="-1">管理</h1>
-          <button class="plain" id="close-manage" aria-label="管理を閉じる" autofocus><svg class="icon"><use href="#close-icon"/></svg></button>
+          <button class="plain" id="manage-back" aria-label="設定に戻る" hidden><svg class="icon"><use href="#back-icon"/></svg></button>
+          <h1 id="settings-title" tabindex="-1">設定</h1>
+          <button class="plain" id="close-manage" aria-label="設定を閉じる" autofocus><svg class="icon"><use href="#close-icon"/></svg></button>
         </div>
         <section id="agents" class="pane" hidden>
           <div class="content">
@@ -448,8 +452,13 @@
                   <button id="profile-save" type="submit" class="primary" disabled>保存</button>
                 </div>
               </form>
-              <button id="manage-people" data-owner type="button"><svg class="icon" aria-hidden="true"><use href="#people"/></svg>参加者を管理</button>
             </section>
+            <nav class="settings-nav" aria-label="設定項目">
+              <button id="open-settings-security" type="button" aria-controls="settings-security"><svg class="icon" aria-hidden="true"><use href="#lock-icon"/></svg><span>パスキーとロック</span><svg class="icon settings-next" aria-hidden="true"><use href="#back-icon"/></svg></button>
+              <button id="manage-people" data-owner type="button" aria-controls="agents"><svg class="icon" aria-hidden="true"><use href="#people"/></svg><span>参加者</span><svg class="icon settings-next" aria-hidden="true"><use href="#back-icon"/></svg></button>
+              <button id="open-settings-archive" data-owner type="button" aria-controls="settings-archive"><svg class="icon" aria-hidden="true"><use href="#archive-icon"/></svg><span>アーカイブ</span><svg class="icon settings-next" aria-hidden="true"><use href="#back-icon"/></svg></button>
+              <button id="open-settings-data" data-owner type="button" aria-controls="settings-data"><svg class="icon" aria-hidden="true"><use href="#download-icon"/></svg><span>ログとAI投稿</span><svg class="icon settings-next" aria-hidden="true"><use href="#back-icon"/></svg></button>
+            </nav>
             <label class="card" for="theme">外観
               <select id="theme">
                 <option value="system">端末に合わせる</option>
@@ -471,29 +480,6 @@
               <p>PNG・JPEG・WebP（12 MiBまで）<br>中央を切り抜き、全投稿に反映します。</p>
               <p role="status" id="avatar-status"></p>
             </div>
-            <section class="card" id="keys">
-              <h2>パスキー</h2>
-              <label for="return-lock">このブラウザで画面に戻るとき
-                <select id="return-lock">
-                  <option value="off">ロックしない</option>
-                  <option value="on">毎回パスキーで解除</option>
-                </select>
-              </label>
-              <div id="key-list"></div>
-              <button id="passkey-add"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg>パスキーを追加</button>
-              <p id="key-status" role="status"></p>
-            </section>
-            <div data-owner class="card"><h2>AIの投稿</h2><p id="pause-info"></p><p id="usage"></p></div>
-            <div data-owner class="card">
-              <h2>ログの書き出し</h2>
-              <p id="export-note">添付ファイル本体を除き、平文で保存します。</p>
-              <p id="export-detail">全部屋の会話・参加者・操作履歴</p>
-              <button id="export" aria-describedby="export-note export-detail"><svg class="icon" aria-hidden="true"><use href="#download-icon"/></svg>全ログを保存（JSONL）</button>
-              <span id="progress" role="status"></span>
-              <label>対象の部屋<select id="export-room"></select></label>
-              <button id="markdown" aria-describedby="export-note" disabled><svg class="icon" aria-hidden="true"><use href="#download-icon"/></svg>この部屋を保存（Markdown）</button>
-              <span id="md-progress" role="status"></span>
-            </div>
             <section class="card" id="app-release" aria-labelledby="app-release-title" hidden>
               <div class="release-row">
                 <div><h2 id="app-release-title">アプリのバージョン</h2><bdi id="current-release" dir="ltr"></bdi></div>
@@ -507,6 +493,44 @@
               </div>
             </section>
             <div class="card"><button id="logout"><svg class="icon" aria-hidden="true"><use href="#logout-icon"/></svg>ログアウト</button></div>
+          </div>
+        </section>
+        <section id="settings-security" class="pane settings-subpage" hidden>
+          <div class="content">
+            <section class="card" id="keys">
+              <h2>パスキー</h2>
+              <label for="return-lock">このブラウザで画面に戻るとき
+                <select id="return-lock">
+                  <option value="off">ロックしない</option>
+                  <option value="on">毎回パスキーで解除</option>
+                </select>
+              </label>
+              <div id="key-list"></div>
+              <button id="passkey-add"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg>パスキーを追加</button>
+              <p id="key-status" role="status"></p>
+            </section>
+          </div>
+        </section>
+        <section id="settings-archive" class="pane settings-subpage" hidden>
+          <div class="content">
+            <section id="archived-rooms" class="card" aria-label="保管した部屋">
+              <div class="archive-list"></div>
+            </section>
+          </div>
+        </section>
+        <section id="settings-data" class="pane settings-subpage" hidden>
+          <div class="content">
+            <div class="card"><h2>AIの投稿</h2><p id="pause-info"></p><p id="usage"></p></div>
+            <div class="card">
+              <h2>ログの書き出し</h2>
+              <p id="export-note">添付ファイル本体を除き、平文で保存します。</p>
+              <p id="export-detail">全部屋の会話・参加者・操作履歴</p>
+              <button id="export" aria-describedby="export-note export-detail"><svg class="icon" aria-hidden="true"><use href="#download-icon"/></svg>全ログを保存（JSONL）</button>
+              <span id="progress" role="status"></span>
+              <label>対象の部屋<select id="export-room"></select></label>
+              <button id="markdown" aria-describedby="export-note" disabled><svg class="icon" aria-hidden="true"><use href="#download-icon"/></svg>この部屋を保存（Markdown）</button>
+              <span id="md-progress" role="status"></span>
+            </div>
           </div>
         </section>
       </div>

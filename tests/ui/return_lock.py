@@ -102,6 +102,7 @@ def check(page, token):
     assert enter("写真室")["messages"]
     opened()
     sidebar_tap(page, "#sidebar-manage")
+    get("#open-settings-security").tap()
     expect(get("#return-lock")).to_have_value("off")
     page.evaluate("""() => { window.pk = window.PublicKeyCredential;
         Object.defineProperty(window, 'PublicKeyCredential', { configurable: true, value: undefined });
@@ -116,6 +117,8 @@ def check(page, token):
     toggle("on")
     e2e.post("chat_read", {"room_id": room}, want=401)
     e2e.post("chat_attachment", {"id": message["attachments"][0]["id"]}, want=401)
+    page.keyboard.press("Escape")
+    expect(get("#settings")).to_be_visible()
     page.keyboard.press("Escape")
     expect(get("#management")).to_be_hidden()
     close_sidebar(page)
@@ -137,6 +140,7 @@ def check(page, token):
     # reduced motion. Returning may not present either layer over chat.
     page.emulate_media(reduced_motion="reduce")
     sidebar_tap(page, "#sidebar-manage")
+    get("#open-settings-security").tap()
     expect(get("#management")).to_be_visible()
     expect(get("#return-lock")).to_have_value("on")
     hide()
@@ -174,6 +178,7 @@ def check(page, token):
     locked()
     unlock()
     sidebar_tap(page, "#sidebar-manage")
+    get("#open-settings-security").tap()
     toggle("off")
     e2e.use_session(next(c for c in page.context.cookies(e2e.origin) if c["name"] == session["name"]))
     resumed = e2e.post("chat_upload", draft)
@@ -189,7 +194,9 @@ def check(page, token):
     page.reload()
     expect(get("#app")).to_be_visible()
     sidebar_tap(page, "#sidebar-manage")
+    get("#open-settings-security").tap()
     toggle("on")
+    page.tap("#manage-back")
     page.tap("#logout")
     locked()
     page.reload()

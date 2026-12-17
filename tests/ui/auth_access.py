@@ -132,6 +132,7 @@ def rotate_passkey(owner, errors):
     alternate.goto(e2e.origin + "/ui")
     signed_in(alternate, "owner")
     sidebar_tap(alternate, '[data-open="settings"]')
+    alternate.tap("#open-settings-security")
     expect(alternate.locator(".key-row")).to_have_count(1)
     authenticate(alternate, "#passkey-add", "add")
     expect(alternate.locator(".key-row")).to_have_count(2)
@@ -142,6 +143,7 @@ def rotate_passkey(owner, errors):
     expect(alternate.locator(".remove-passkey")).to_have_count(1)
     tap(alternate, ".remove-passkey", "remove_passkey")
     expect(alternate.locator(".key-row")).to_have_count(1)
+    alternate.tap("#manage-back")
     tap(alternate, "#logout", "logout")
     expect(owner.locator("#gate")).to_be_visible()
     authenticate(owner, "#passkey-login", "login", status=401)
@@ -458,6 +460,7 @@ def exercise(owner, guest, lobby, private, member, token):
     sidebar_tap(guest, private_link)
     expect(guest.locator("#messages")).to_contain_text("新しい参加期間")
     sidebar_tap(guest, "#sidebar-manage")
+    guest.tap("#open-settings-security")
     with guest.expect_response("**/api/session_lock") as locked:
         guest.select_option("#return-lock", "on")
     assert locked.value.status == 200

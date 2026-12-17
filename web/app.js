@@ -423,7 +423,9 @@ const inboxMotion = sheetMotion($('inbox-card'), $('inbox-grip'), closeInbox, {
 });
 
 const manageMotion = sheetMotion($('manage-card'), $('manage-grip'), closeManagement, {
-  scroll: $('manage-card'), shade: management.querySelector('.layer-shade'), origin: () => $('sidebar-manage')
+  scroll: $('manage-card'), shade: management.querySelector('.layer-shade'), origin: () => $('sidebar-manage'),
+  canBack: () => !!managePanel && managePanel !== 'settings',
+  back: () => showManagement('settings')
 });
 
 // Sheets and rooms are in-page state. There is no synthetic navigation
@@ -439,43 +441,56 @@ function placeAlert() {
     createDialog.open ? 'create-grip' : 'control-note';
   $(target).after($('alert'));
 }
-function showManagement(next, toolbarSource) {
-  if (!me || (next === 'agents' && !isOwner()) || manageMotion.closing) return;
-  ++pageVersion;
-  const people = next === 'agents';
+const settingsPages = {
+  settings: { title: '設定' },
+  agents: { title: '参加者', trigger: 'manage-people', owner: true },
+  'settings-security': { title: 'パスキーとロック', trigger: 'open-settings-security' },
+  'settings-archive': { title: 'アーカイブ', trigger: 'open-settings-archive', owner: true },
+  'settings-data': { title: 'ログとAI投稿', trigger: 'open-settings-data', owner: true }
+};
+function leaveManagementPage() {
   if (managePanel === 'agents') { clearToken(); clearInvite(); clearAccess(); }
-  if (managePanel === 'settings') { resetProfileForm(); closeProfileEditor(); }
+  else if (managePanel === 'settings') { resetProfileForm(); closeProfileEditor(); }
+  else if (managePanel === 'settings-archive') roomManagement.leaveArchive();
+}
+function showManagement(next, toolbarSource) {
+  const page = settingsPages[next];
+  if (!me || !page || (page.owner && !isOwner()) || manageMotion.closing || managePanel === next) return;
+  ++pageVersion;
+  const previous = managePanel, returning = next === 'settings' && !!previous;
+  leaveManagementPage();
   managePanel = next;
-  $('manage-back').hidden = !people;
-  $('settings-title').textContent = people ? '参加者' : '管理';
-  $('agents').hidden = !people;
-  $('settings').hidden = people;
+  $('manage-back').hidden = next === 'settings';
+  const title = $('settings-title');
+  title.textContent = page.title;
+  Object.keys(settingsPages).forEach(id => { $(id).hidden = id !== next; });
   const content = $(next).querySelector('.content');
   clearNotice();
+  if (!returning) content.scrollTop = 0;
   if (!management.open) {
     management.showModal();
     placeAlert();
-    content.scrollTop = 0;
     manageMotion.open(toolbarSource);
   } else {
-    $('settings-title').focus({ preventScroll: true });
-    if (content.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      content.animate({ translate: [people ? '18px' : '-18px', '0'], opacity: [.3, 1] },
-        { duration: 200, easing: 'ease-out' });
-    }
+    if (returning) {
+      const trigger = $(settingsPages[previous].trigger);
+      (trigger?.getClientRects().length ? trigger : title).focus();
+    } else title.focus({ preventScroll: true });
+    inkMotion(content, [{ translate: returning ? '-22px 0' : '22px 0', opacity: .36 },
+      { translate: '0 0', opacity: 1 }], 210);
   }
-  if (people) void run(loadAgents);
-  else { void loadKeys(); void roomManagement.loadArchived(); }
+  if (next === 'agents') void run(loadAgents);
+  else if (next === 'settings-security') void loadKeys();
+  else if (next === 'settings-archive') void roomManagement.loadArchived();
 }
 function clearManagement() {
   manageMotion.reset();
   if (!managePanel) return;
   ++pageVersion;
-  if (managePanel === 'agents') { clearToken(); clearInvite(); clearAccess(); }
-  else { resetProfileForm(); closeProfileEditor(); }
+  leaveManagementPage();
   managePanel = null;
   management.close();
-  $('settings').hidden = $('agents').hidden = true;
+  Object.keys(settingsPages).forEach(id => { $(id).hidden = true; });
   clearNotice();
   placeAlert();
 }
@@ -486,6 +501,11 @@ function closeManagement() {
   });
 }
 bindLayer(management, closeManagement);
+management.oncancel = e => {
+  e.preventDefault();
+  if (managePanel && managePanel !== 'settings') showManagement('settings');
+  else closeManagement();
+};
 bindLayer(createDialog, dismissCreate);
 bindLayer(inbox, closeInbox);
 $('close-manage').onclick = closeManagement;
@@ -578,7 +598,7 @@ function installRoomInfo() {
 }
 
 function navigate(next, room, seq, { keepDrawer = false } = {}) {
-  const stayInDrawer = keepDrawer && next === 'room' && $('room-drawer').open;
+  const stayInDrawer = keepDrawer && (next === 'room' || next === 'welcome') && $('room-drawer').open;
   clearTimeout(titleTimer);
   $('title').removeAttribute('data-faded');
   if (next === 'room') titleTimer = setTimeout(() => $('title').setAttribute('data-faded', ''), 5000);
@@ -628,7 +648,9 @@ function toolbarPress(button) {
 all('#sidebar [data-open]').forEach(b => {
   b.onclick = () => showManagement(b.dataset.open, toolbarPress(b));
 });
-$('manage-people').onclick = () => showManagement('agents');
+for (const [id, { trigger }] of Object.entries(settingsPages)) {
+  if (trigger) $(trigger).onclick = () => showManagement(id);
+}
 $('drawer-fold').onclick = () => roomDrawer.close();
 
 const sidebar = $('sidebar'), searchTray = $('sidebar-search'), searchToggle = $('sidebar-search-toggle');
@@ -795,10 +817,12 @@ window.addEventListener('pagehide', () => {
 window.addEventListener('pageshow', e => { if (e.persisted) void start(); });
 
 function drawRooms() {
+  if (roomOrder.deferDraw(rooms)) return;
   const list = $('rooms');
   const focus = document.activeElement?.closest('.room-tile');
   const focusId = focus?.dataset.roomId;
-  const focusMenu = document.activeElement?.matches('.room-more');
+  const focusType = document.activeElement?.closest('.room-order, .room-order-options') ? '.room-order' :
+    document.activeElement?.matches('.room-more') ? '.room-more' : '.room-link';
   list.replaceChildren();
   $('room-count').textContent = rooms.length;
   const selector = $('export-room'), previous = selector.value;
@@ -806,7 +830,8 @@ function drawRooms() {
   if (rooms.some(r => r.id === previous)) selector.value = previous;
   $('markdown').disabled = !rooms.length || selector.disabled;
   if (!rooms.length) list.append(el('p', '', 'まだ部屋がありません。'));
-  for (const [index, room] of rooms.entries()) {
+  const ordered = roomOrder.display(rooms);
+  for (const [index, room] of ordered.entries()) {
     const b = roomDrawer.link('room-link', room);
     const number = el('span', 'folio', String(index + 1).padStart(2, '0'));
     number.setAttribute('aria-hidden', 'true');
@@ -827,13 +852,254 @@ function drawRooms() {
     const tile = el('div', 'room-tile');
     tile.dataset.roomId = room.id;
     tile.append(b);
+    const sameGroup = peer => peer && (peer.pinned === true) === (room.pinned === true);
+    const neighbors = sameGroup(ordered[index - 1]) || sameGroup(ordered[index + 1]);
+    if (neighbors) tile.append(roomOrder.handle(room, tile));
     if (roomManagement.available(room)) tile.append(roomManagement.menuButton(room));
     list.append(tile);
     if (room.id === focusId && !list.hidden) {
-      (focusMenu ? tile.querySelector('.room-more') || b : b).focus({ preventScroll: true });
+      (tile.querySelector(focusType) || b).focus({ preventScroll: true });
     }
   }
   roomManagement.reconcile();
+}
+
+// The Hub still owns visibility and the pinned groups. Store only ordering
+// preferences for rooms already returned by that Hub, never room content.
+const roomOrder = installRoomOrder();
+function installRoomOrder() {
+  const list = $('rooms'), panel = $('sidebar'), body = list.closest('.sidebar-body');
+  const announcement = el('p', 'sr-only');
+  announcement.setAttribute('role', 'status');
+  list.after(announcement);
+  let key, saved = {}, gesture, frame, pendingDraw = false, options, suppressed;
+
+  function preferences() {
+    const next = me ? 'rondclave.room-order.v1.' + me.id : undefined;
+    if (next !== key) {
+      key = next;
+      saved = {};
+      if (key) try { saved = JSON.parse(localStorage.getItem(key)) || {}; } catch {}
+    }
+    return saved;
+  }
+  function remember(next) {
+    saved = next;
+    if (key) try { localStorage.setItem(key, JSON.stringify(saved)); } catch {}
+  }
+  const group = room => room.pinned === true ? 'pinned' : 'regular';
+  const tileGroup = tile => tile.querySelector('.room-link')?.hasAttribute('data-pinned') ? 'pinned' : 'regular';
+  function orderedGroup(source, name) {
+    const byID = new Map(source.filter(room => group(room) === name).map(room => [room.id, room]));
+    const custom = preferences()[name], order = [];
+    if (Array.isArray(custom)) for (const id of custom) {
+      if (byID.has(id)) {
+        order.push(byID.get(id));
+        byID.delete(id);
+      }
+    }
+    return order.concat([...byID.values()]);
+  }
+  function display(source) {
+    dismissOptions();
+    return [...orderedGroup(source, 'pinned'), ...orderedGroup(source, 'regular')];
+  }
+  function prune(source) {
+    const old = preferences(), next = {};
+    for (const name of ['pinned', 'regular']) {
+      if (!Array.isArray(old[name])) continue;
+      const ids = new Set(source.filter(room => group(room) === name).map(room => room.id));
+      const order = old[name].filter(id => ids.delete(id));
+      if (order.length) next[name] = order;
+    }
+    if (JSON.stringify(old) !== JSON.stringify(next)) remember(next);
+  }
+  function move(id, name, index) {
+    const order = orderedGroup(rooms, name);
+    const from = order.findIndex(room => room.id === id);
+    if (from === -1 || from === index || index < 0 || index >= order.length) return;
+    const [room] = order.splice(from, 1);
+    order.splice(index, 0, room);
+    remember({ ...preferences(), [name]: order.map(room => room.id) });
+    drawRooms();
+    announcement.textContent = room.name + 'を' + (index + 1) + '番目に移動しました。';
+    document.activeElement?.closest('.room-order')?.scrollIntoView({ block: 'nearest' });
+    return true;
+  }
+  function indicator(room, tile) {
+    const b = el('button', 'plain room-order');
+    b.type = 'button';
+    b.title = 'ドラッグで並べ替え';
+    b.setAttribute('aria-label', room.name + 'を並べ替え');
+    b.setAttribute('aria-expanded', 'false');
+    b.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown');
+    const grip = el('i', 'room-order-grip');
+    grip.setAttribute('aria-hidden', 'true');
+    b.append(grip);
+    b.onpointerdown = e => {
+      suppressed = undefined;
+      if (!e.isPrimary || e.button !== 0 || document.documentElement.hasAttribute('data-zoomed') ||
+          document.querySelector('dialog[open]:not(#room-drawer)') ||
+          e.pointerType === 'touch' && !inAppSwipeArea(e.clientX, drawerEdgeInset())) return;
+      if (options?.button !== b) dismissOptions();
+      gesture = { b, tile, id: room.id, name: group(room), pointer: e.pointerId,
+        startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY };
+      try { b.setPointerCapture(e.pointerId); } catch {}
+    };
+    b.onlostpointercapture = e => { if (gesture?.pointer === e.pointerId) endDrag(); };
+    b.oncontextmenu = e => e.preventDefault();
+    b.onclick = e => {
+      if (suppressed === room.id && e.detail) { suppressed = undefined; return; }
+      if (options?.button === b) return dismissOptions(true);
+      dismissOptions();
+      const menu = el('div', 'room-order-options');
+      menu.setAttribute('role', 'group');
+      menu.setAttribute('aria-label', room.name + 'の移動');
+      const name = group(room), order = orderedGroup(rooms, name);
+      const at = order.findIndex(r => r.id === room.id);
+      for (const delta of [-1, 1]) {
+        const action = el('button', 'plain');
+        action.type = 'button';
+        action.setAttribute('aria-label', delta < 0 ? '上へ移動' : '下へ移動');
+        action.title = action.getAttribute('aria-label');
+        const arrow = icon('down-icon');
+        if (delta < 0) arrow.classList.add('up');
+        action.append(arrow);
+        action.disabled = at + delta < 0 || at + delta >= order.length;
+        action.onclick = () => move(room.id, name, at + delta);
+        menu.append(action);
+      }
+      tile.append(menu);
+      options = { menu, button: b };
+      b.setAttribute('aria-expanded', 'true');
+      if (!e.detail) menu.querySelector('button:not(:disabled)')?.focus();
+    };
+    b.onkeydown = e => {
+      if (!['ArrowUp', 'ArrowDown'].includes(e.key) || e.altKey || e.ctrlKey || e.metaKey) return;
+      e.preventDefault();
+      const name = group(room), order = orderedGroup(rooms, name), at = order.findIndex(r => r.id === room.id);
+      move(room.id, name, at + (e.key === 'ArrowUp' ? -1 : 1));
+    };
+    return b;
+  }
+  function dismissOptions(focus = false) {
+    if (!options) return;
+    const { menu, button } = options;
+    menu.remove();
+    button.setAttribute('aria-expanded', 'false');
+    if (focus) button.focus({ preventScroll: true });
+    options = undefined;
+  }
+
+  function target() {
+    if (!gesture?.dragging) return;
+    if (list.hidden || !gesture.tile.isConnected || !panel.getClientRects().length) return endDrag();
+    const g = gesture, scroller = getComputedStyle(body).overflowY === 'visible' ? panel : body;
+    const box = scroller.getBoundingClientRect();
+    const { tiles, siblings } = g;
+    if (siblings.length) {
+      // Only scroll while the active group extends beyond this edge.
+      const top = tiles[0].getBoundingClientRect().top, bottom = tiles.at(-1).getBoundingClientRect().bottom;
+      if (g.x >= box.left && g.x <= box.right) {
+        const factor = Math.max(-1, Math.min(1, g.y < box.top + 36 && top < box.top
+          ? (g.y - box.top - 36) / 36 : g.y > box.bottom - 36 && bottom > box.bottom
+            ? (g.y - box.bottom + 36) / 36 : 0));
+        if (factor) scroller.scrollTop += factor * 16;
+      }
+      let left = 0, right = siblings.length;
+      while (left < right) {
+        const mid = (left + right) >>> 1, b = siblings[mid].getBoundingClientRect();
+        if (g.y < b.top + b.height / 2) right = mid;
+        else left = mid + 1;
+      }
+      g.index = left;
+      const after = left === siblings.length;
+      const mark = after ? siblings.at(-1) : siblings[left];
+      const side = after ? 'after' : 'before';
+      if (g.mark !== mark || mark.dataset.roomDrop !== side) {
+        g.mark?.removeAttribute('data-room-drop');
+        mark.dataset.roomDrop = side;
+        g.mark = mark;
+      }
+    }
+    frame = requestAnimationFrame(target);
+  }
+  function endDrag(commit = false) {
+    if (!gesture) return;
+    const g = gesture;
+    gesture = undefined;
+    cancelAnimationFrame(frame);
+    g.mark?.removeAttribute('data-room-drop');
+    g.tile.removeAttribute('data-room-dragging');
+    if (g.dragging) suppressed = g.id;
+    const flush = pendingDraw;
+    pendingDraw = false;
+    if (commit) {
+      g.b.focus({ preventScroll: true });
+      if (move(g.id, g.name, g.index)) return;
+    }
+    if (flush) drawRooms();
+  }
+  function deferDraw(source) {
+    if (!gesture) return false;
+    const next = new Map(source.map(room => [room.id, group(room)]));
+    const tiles = [...list.querySelectorAll('.room-tile')];
+    const sameRooms = !!me && !list.hidden && tiles.length === next.size &&
+      tiles.every(tile => next.get(tile.dataset.roomId) === tileGroup(tile));
+    if (sameRooms) { pendingDraw = true; return true; }
+    pendingDraw = false;
+    endDrag();
+    return false;
+  }
+  document.addEventListener('pointerdown', e => {
+    if (gesture && gesture.pointer !== e.pointerId) endDrag();
+    if (!e.target.closest('.room-order,.room-order-options')) dismissOptions();
+  }, true);
+  document.addEventListener('focusin', e => {
+    if (options && e.target !== options.button && !options.menu.contains(e.target)) dismissOptions();
+  });
+  document.addEventListener('pointermove', e => {
+    const g = gesture;
+    if (g?.pointer !== e.pointerId) return;
+    g.x = e.clientX;
+    g.y = e.clientY;
+    if (!g.dragging) {
+      const dx = Math.abs(g.x - g.startX), dy = Math.abs(g.y - g.startY);
+      if (dx > 10 && dx > dy * 1.3) { suppressed = g.id; return endDrag(); }
+      if (dy < 7) return;
+      dismissOptions();
+      g.tiles = [...list.querySelectorAll('.room-tile')].filter(tile => tileGroup(tile) === g.name);
+      g.siblings = g.tiles.filter(tile => tile !== g.tile);
+      g.dragging = true;
+      g.tile.setAttribute('data-room-dragging', '');
+      target();
+    }
+  });
+  document.addEventListener('pointerup', e => {
+    if (gesture?.pointer !== e.pointerId) return;
+    const g = gesture, limit = panel.getBoundingClientRect();
+    if (g.dragging) {
+      g.y = e.clientY;
+      g.x = e.clientX;
+      cancelAnimationFrame(frame);
+      target(); // Use the release position, not a stale animation frame.
+    }
+    endDrag(g.dragging && Number.isInteger(g.index) &&
+      g.x >= limit.left && g.x <= limit.right && g.y >= limit.top && g.y <= limit.bottom);
+  });
+  document.addEventListener('pointercancel', e => { if (gesture?.pointer === e.pointerId) endDrag(); });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !options && !gesture) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    endDrag();
+    dismissOptions(true);
+  }, true);
+  function reset() { endDrag(); dismissOptions(); }
+  window.addEventListener('blur', reset);
+  document.addEventListener('visibilitychange', reset);
+  phone.addEventListener('change', reset);
+  return { deferDraw, display, handle: indicator, prune, reset };
 }
 
 // The same proof-of-intent surface serves posts and rooms. The caller
@@ -953,17 +1219,11 @@ function installRoomManagement() {
   }
   const actions = surface('room-actions'), reading = surface('archive-history');
   const confirm = deletionConfirmation('room-confirm', '部屋を削除');
-  const archives = el('section', 'card');
-  archives.id = 'archived-rooms';
-  archives.hidden = true;
-  const archiveTitle = el('h2', '', 'アーカイブ');
-  archiveTitle.tabIndex = -1;
-  const archiveList = el('div', 'archive-list');
-  archives.append(archiveTitle, archiveList);
-  $('settings').querySelector('.content').append(archives);
+  const archiveTitle = $('settings-title');
+  const archiveList = $('archived-rooms').querySelector('.archive-list');
 
   let context, busy = false, hold, press, ignoreClick;
-  let archiveVersion = 0, archived = [], archiveView;
+  let archiveVersion = 0, archived = [], archiveView, archiveLoaded = false;
   const holdTime = 1050;
 
   function clearPress() {
@@ -1411,7 +1671,7 @@ function installRoomManagement() {
   }
 
   async function readArchive(view, before) {
-    if (view !== archiveView || view.pending || managePanel !== 'settings' || !isOwner()) return;
+    if (view !== archiveView || view.pending || managePanel !== 'settings-archive' || !isOwner()) return;
     view.pending = true;
     reading.dialog.setAttribute('aria-busy', 'true');
     reading.status.hidden = true;
@@ -1457,7 +1717,7 @@ function installRoomManagement() {
 
   function openArchive(id, origin) {
     const room = find(id, true);
-    if (!room?.archived || !isOwner() || managePanel !== 'settings' || !Number.isSafeInteger(room.room_version) ||
+    if (!room?.archived || !isOwner() || managePanel !== 'settings-archive' || !Number.isSafeInteger(room.room_version) ||
         busy || context || archiveView) return;
     const feed = el('div', 'archived-feed');
     feed.id = 'archived-feed';
@@ -1478,15 +1738,15 @@ function installRoomManagement() {
   }
 
   async function loadArchived() {
-    const show = managePanel === 'settings' && isOwner();
-    archives.hidden = !show;
-    if (!show) return;
+    if (managePanel !== 'settings-archive' || !isOwner()) return;
+    if (!archiveList.childElementCount) archiveList.append(el('p', 'subtle', '読み込み中…'));
     const version = ++archiveVersion, session = sessionVersion;
     try {
       const list = await api('admin_archived_rooms');
       if (!Array.isArray(list) || list.some(room => room.archived !== true)) throw new Error('archive');
-      if (session !== sessionVersion || version !== archiveVersion || managePanel !== 'settings') return;
-      if (JSON.stringify(list) === JSON.stringify(archived) && archiveList.childElementCount) return;
+      if (session !== sessionVersion || version !== archiveVersion || managePanel !== 'settings-archive') return;
+      if (archiveLoaded && JSON.stringify(list) === JSON.stringify(archived)) return;
+      archiveLoaded = true;
       archived = list;
       const viewing = archiveView;
       if (viewing && !list.some(room => room.id === viewing.id && room.room_version === viewing.room.room_version)) {
@@ -1508,8 +1768,9 @@ function installRoomManagement() {
       }));
       if (!list.length) archiveList.append(el('p', 'subtle', '保管した部屋はありません。'));
     } catch (e) {
-      if (session !== sessionVersion || version !== archiveVersion || managePanel !== 'settings') return;
+      if (session !== sessionVersion || version !== archiveVersion || managePanel !== 'settings-archive') return;
       archived = [];
+      archiveLoaded = false;
       if (e.code === 'FORBIDDEN') discardArchive(false);
       archiveList.replaceChildren(el('p', 'danger', explain(e)));
     }
@@ -1582,8 +1843,16 @@ function installRoomManagement() {
   });
   $('filter-form')?.addEventListener('submit', e => { e.preventDefault(); search(true); });
 
+  function leaveArchive() {
+    ++archiveVersion;
+    discardArchive(false);
+    archived = [];
+    archiveLoaded = false;
+    archiveList.replaceChildren();
+  }
+
   return {
-    close, menuButton, available, loadArchived,
+    close, menuButton, available, loadArchived, leaveArchive,
     reconcile() {
       placeMenu();
       if (searchKey) {
@@ -1595,10 +1864,7 @@ function installRoomManagement() {
     reset() {
       close(false, true);
       busy = false;
-      ++archiveVersion;
-      archived = [];
-      archiveList.replaceChildren();
-      archives.hidden = true;
+      leaveArchive();
       ++searchVersion;
       clearTimeout(searchTimer);
       results = [];
@@ -3486,6 +3752,7 @@ function installRoomDrawer() {
     drag = null;
     stop();
     if (!dialog.open) return false;
+    roomOrder.reset();
     dialog.close();
     $('split').prepend(panel, $('notices'));
     opener.setAttribute('aria-expanded', 'false');
@@ -3544,7 +3811,7 @@ function installRoomDrawer() {
     const closing = dialog.open || roomInfo.visible;
     let left = dialog.open, right = roomInfo.visible;
     if (dialog.open) {
-      if (!dialog.contains(point) || point.closest('a,pre,.md-table-wrap,input,textarea,select,[contenteditable]')) return;
+      if (!dialog.contains(point) || point.closest('a,pre,.md-table-wrap,input,textarea,select,[contenteditable],.room-order,.room-order-options')) return;
     } else if (roomInfo.visible) {
       if (!point.closest('#room-info') || point.closest(swipeReplyControl + ',summary,label')) return;
     } else {
@@ -4450,11 +4717,11 @@ lockControl.onchange = async () => {
 // A current key cannot be removed from this session.
 let keyVersion = 0;
 async function loadKeys() {
-  if (managePanel !== 'settings' || !me) return;
+  if (managePanel !== 'settings-security' || !me) return;
   const version = ++keyVersion;
   try {
     const list = await api('my_passkeys');
-    if (version !== keyVersion || managePanel !== 'settings') return;
+    if (version !== keyVersion || managePanel !== 'settings-security') return;
     const nodes = list.map(key => {
       const row = el('div', 'access-row key-row');
       const details = el('div');
@@ -4476,7 +4743,7 @@ async function loadKeys() {
     });
     $('key-list').replaceChildren(...nodes);
   } catch {
-    if (version === keyVersion && managePanel === 'settings') {
+    if (version === keyVersion && managePanel === 'settings-security') {
       $('key-list').replaceChildren(el('p', 'danger', 'パスキーの一覧を読み込めません。更新してください。'));
     }
   }
@@ -5372,7 +5639,9 @@ function discardAccess(removed, changed = false) {
   $('search-info').textContent = '';
   if (active && !removed.some(room => room.id === active.id)) return;
   if (active) {
-    navigate('welcome');
+    // The transcript must disappear, but it is behind the sidebar during
+    // room actions. Keep that surface mounted and usable.
+    navigate('welcome', undefined, undefined, { keepDrawer: true });
     if (!changed) notice('この部屋には参加できなくなりました。');
   }
   $('body').value = '';
@@ -5678,6 +5947,7 @@ async function refreshView() {
   if (!$('rooms').childElementCount || JSON.stringify(rooms) !== JSON.stringify(list)) {
     const removed = rooms.filter(room => !list.some(r => r.id === room.id));
     rooms = list;
+    roomOrder.prune(list);
     if (removed.length) discardAccess(removed);
     drawRooms();
   }
@@ -5689,7 +5959,8 @@ async function refreshView() {
   roomManagement.refreshSearch();
   if (inbox.open) await loadInbox();
   else if (managePanel === 'agents') await loadAgents();
-  if (managePanel === 'settings') await Promise.all([loadKeys(), roomManagement.loadArchived()]);
+  else if (managePanel === 'settings-security') await loadKeys();
+  else if (managePanel === 'settings-archive') await roomManagement.loadArchived();
   if (version !== syncVersion || !me) return;
   // The participant list carries only profile revisions, not image bytes.
   void participants(true).catch(() => {});
@@ -6128,7 +6399,7 @@ function toolbarFrame(rect, source, x = 0, y = 0) {
   };
 }
 
-function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobile = phone, blocked } = {}) {
+function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobile = phone, blocked, back, canBack } = {}) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const attached = anchor && anchorSheet(panel, anchor, origin);
   const direction = attached ? -1 : 1;
@@ -6257,23 +6528,38 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
     dim = shade?.animate({ opacity: [alpha, 1] }, spring);
   }
   function begin(target, point, time) {
-    if (closing || blocked?.() || root.hasAttribute('data-zoomed') ||
-        target.closest('input,textarea,button,select,summary,a,label,[contenteditable]')) return;
+    if (closing || blocked?.() || root.hasAttribute('data-zoomed')) return;
+    const interactive = target.closest('input,textarea,button,select,summary,a,label,[contenteditable],[data-rclv-select],.rclv-select-popup');
+    // Archive rows cover most of the sheet. Let a deliberate side swipe
+    // start on a row while leaving taps and the action menu independent.
+    const archiveRow = interactive?.matches('.archive-view');
+    if (interactive && !archiveRow) return;
     if (start) cancel();
     const handle = grip.contains(target);
     // Upward finger movement belongs to the scrolling list, not the upper
     // sheet. Only its dedicated handle can dismiss it in that direction.
-    if (!handle && (attached || !scroll?.contains(target) || scroll.scrollTop > 1 ||
-        target.closest('.content')?.scrollTop > 1 || !getSelection()?.isCollapsed)) return;
-    start = { handle, x: point.clientX, y: point.clientY, dy: 0, samples: [{t:time, y:0}] };
+    const body = !attached && scroll?.contains(target) && getSelection()?.isCollapsed;
+    const downward = handle || (!interactive && body && scroll.scrollTop <= 1 && !(target.closest('.content')?.scrollTop > 1));
+    const rightward = !!(back && mobile.matches && canBack?.() && (handle || body));
+    if (!downward && !rightward) return;
+    start = { handle, downward, rightward, x: point.clientX, y: point.clientY, dy: 0, samples: [{t:time, y:0}] };
   }
   function move(e, point) {
     if (!start || closing) return;
     if (!point || !e.cancelable || blocked?.()) return cancel();
-    const dx = Math.abs(point.clientX - start.x);
-    const dy = direction * (point.clientY - start.y);
+    const right = point.clientX - start.x;
+    const dx = Math.abs(right), dy = direction * (point.clientY - start.y);
     if (!start.drag) {
       if (dx < 4 && Math.abs(dy) < 4) return;
+      if (start.goBack || (start.rightward && right >= 14 && right > Math.abs(dy) * 1.3)) {
+        start.goBack = true;
+        e.preventDefault();
+        return;
+      }
+      if (!start.downward) {
+        if (Math.abs(dy) >= 12 && Math.abs(dy) > dx) start = null;
+        return;
+      }
       if (start.handle) {
         // A grip owns the gesture but stays undecided through small
         // sideways motion. Classify from the net path, not its first step.
@@ -6304,11 +6590,17 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
   function release(e) {
     if (!start || closing) return;
     if (e.touches?.length) return cancel();
+    const point = e.changedTouches?.[0] || e;
+    const right = point.clientX - start.x;
+    const dx = Math.abs(right), dy = direction * (point.clientY - start.y);
+    if (start.goBack) {
+      if (e.cancelable) e.preventDefault();
+      start = null;
+      if (!blocked?.() && canBack?.() && right >= 52 && right >= Math.abs(dy) * 1.3) back();
+      return;
+    }
     if (!start.drag) return cancel();
     if (e.cancelable) e.preventDefault();
-    const point = e.changedTouches?.[0] || e;
-    const dx = Math.abs(point.clientX - start.x);
-    const dy = direction * (point.clientY - start.y);
     const { height, samples } = start;
     const near = samples.find(p => e.timeStamp - p.t <= 110 && e.timeStamp - p.t >= 8);
     const velocity = near ? (dy - near.y) / (e.timeStamp - near.t) : 0;

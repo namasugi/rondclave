@@ -1,0 +1,74 @@
+/* A paper menu for native form values. No native picker opens after enhancement. */
+:root { --rclv-select-ready: 1 }
+select.rclv-select-native {
+  position: absolute !important;
+  width: 1px !important;
+  min-width: 0 !important;
+  height: 1px !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  border: 0 !important;
+  overflow: hidden !important;
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+.rclv-select-trigger, .rclv-select-popup { box-sizing: border-box }
+.rclv-select-trigger {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; min-width: 0; min-height: 44px; padding: 7px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px 8px 11px 9px / 7px 10px 8px 11px;
+  font: 550 16px/1.45 var(--display, system-ui);
+  color: var(--text, CanvasText);
+  background: var(--ink, Canvas);
+  cursor: pointer; touch-action: pan-y;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  box-shadow: inset 0 -1px var(--line, color-mix(in srgb, CanvasText 18%, Canvas));
+}
+.rclv-select-trigger[aria-expanded="true"] { background: var(--spot, var(--soft, Canvas)); color: var(--accent, CanvasText) }
+.rclv-select-trigger[aria-disabled="true"] { cursor: default; opacity: .6 }
+.rclv-select-trigger[aria-invalid="true"] { box-shadow: inset 0 -2px var(--warning, #ad3122) }
+.rclv-select-trigger:focus-visible { outline: 2px solid var(--accent, Highlight); outline-offset: 2px }
+.rclv-select-trigger[data-empty] .rclv-select-value { color: var(--muted, GrayText) }
+.rclv-select-value { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.rclv-select-trigger svg, .rclv-select-popup svg {
+  width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor;
+  stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.85;
+}
+.rclv-select-trigger[aria-expanded="true"] svg { transform: rotate(180deg) }
+.rclv-select-popup {
+  position: fixed; margin: 0; padding: 4px; inset: auto; z-index: 9999;
+  border: 0; border-radius: 14px 11px 13px 10px / 11px 13px 10px 14px;
+  background: var(--tile, var(--paper, Canvas)); color: var(--text, CanvasText);
+  box-shadow: 0 1px 0 var(--line, #8885), 0 7px 24px var(--board-shadow, #121b1640);
+  overflow: auto; overscroll-behavior: contain; touch-action: pan-y;
+  font: 550 16px/1.45 var(--display, system-ui);
+  color-scheme: inherit; scrollbar-width: thin;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.rclv-select-option {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; padding: 7px 11px; min-height: 44px; min-width: 0;
+  border-radius: 8px 7px 8px 6px; cursor: pointer;
+  overflow-wrap: anywhere; -webkit-tap-highlight-color: transparent;
+}
+.rclv-select-option[aria-selected="true"] { color: var(--good, Highlight) }
+.rclv-select-option:not([aria-selected="true"]) svg { visibility: hidden }
+.rclv-select-option[aria-disabled="true"] { color: var(--muted, GrayText); opacity: .6; cursor: default }
+.rclv-select-option[data-active] { background: var(--hover, var(--soft, color-mix(in srgb, CanvasText 10%, Canvas))) }
+@media (hover:hover) {
+  .rclv-select-option:not([aria-disabled="true"]):hover { background: var(--spot, var(--soft, color-mix(in srgb, CanvasText 8%, Canvas))) }
+  .rclv-select-option[data-active]:hover { background: var(--hover, var(--soft, color-mix(in srgb, CanvasText 10%, Canvas))) }
+}
+.rclv-select-group, .rclv-select-error { color: var(--muted, GrayText); font-size: 13px; padding: 5px 11px }
+.rclv-select-error { color: var(--warning, #ad3122); padding: 0; display: block }
+.rclv-select-error[hidden] { display: none }
+.emoji-bar .rclv-select-trigger { min-height: 44px; background: transparent }
+@media (prefers-reduced-motion: no-preference) {
+  .rclv-select-popup { animation: .13s rclv-select-in cubic-bezier(.2,.8,.3,1) both; transform-origin: 50% 0 }
+  .rclv-select-popup[data-side="above"] { transform-origin: 50% 100% }
+  .rclv-select-trigger svg { transition: transform .13s ease-out }
+}
+@keyframes rclv-select-in { from { opacity: .1; transform: scale(.98,.91) } }

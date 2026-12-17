@@ -26,6 +26,8 @@ import media from "./build/media.js.txt";
 import theme from "./build/theme.js.txt";
 import mediaCss from "../web/media.css";
 import css from "../web/style.css";
+import selectCss from "../web/select.css";
+import selectScript from "./build/select.js.txt";
 import manifest from "../web/manifest.webmanifest";
 import logo from "../web/logo.svg";
 import inkIcons from "../web/ink-icons.svg";
@@ -65,6 +67,8 @@ const assets = new Map([
   ["/invite", [html, "text/html; charset=utf-8"]],
   ["/access.js", [access, "text/javascript; charset=utf-8"]],
   ["/style.css", [css, "text/css; charset=utf-8"]],
+  ["/select.css", [selectCss, "text/css; charset=utf-8"]],
+  ["/select.js", [selectScript, "text/javascript; charset=utf-8"]],
   ["/app.js", [js, "text/javascript; charset=utf-8"]],
   ["/emoji.js", [emoji, "text/javascript; charset=utf-8"]],
   ["/emoji-search-18.json", [emojiSearch, "application/json; charset=utf-8"]],
