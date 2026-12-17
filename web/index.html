@@ -46,6 +46,7 @@
     <symbol id="fold-icon" viewBox="0 0 24 24"><use href="/ink-icons.svg#fold-icon"/></symbol>
     <symbol id="mention-icon" viewBox="0 0 24 24"><use href="/ink-icons.svg#mention-icon"/></symbol>
     <symbol id="photo-icon" viewBox="0 0 24 24"><use href="/ink-icons.svg#photo-icon"/></symbol>
+    <symbol id="camera-icon" viewBox="0 0 24 24"><use href="/ink-icons.svg#camera-icon"/></symbol>
     <symbol id="link-icon" viewBox="0 0 24 24"><use href="/ink-icons.svg#link-icon"/></symbol>
     <symbol id="number-icon" viewBox="0 0 24 24"><use href="/ink-icons.svg#number-icon"/></symbol>
     <symbol id="logout-icon" viewBox="0 0 24 24"><use href="/ink-icons.svg#logout-icon"/></symbol>
@@ -221,8 +222,10 @@
                 <button id="attach" class="plain" type="button" aria-label="ファイルを添付（原本のまま合計20 MiBまで、最大4個）" title="画像・ファイルを添付（原本のまま合計20 MiBまで、最大4個）" aria-expanded="false" aria-haspopup="menu" aria-controls="attach-menu"><svg class="icon" aria-hidden="true"><use href="#clip-icon"/></svg></button>
                 <div id="attach-menu" role="menu" aria-label="添付方法" hidden>
                   <button id="attach-media" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#photo-icon"/></svg>写真・動画</button>
+                  <button id="attach-camera" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#camera-icon"/></svg>カメラ</button>
                   <button id="attach-file" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#file-icon"/></svg>ファイル</button>
                 </div>
+                <input id="pick-camera" type="file" accept="image/*" capture="environment" hidden>
                 <input id="pick-media" type="file" accept="image/*,video/*" multiple hidden>
                 <input id="pick" type="file" multiple hidden>
               </div>

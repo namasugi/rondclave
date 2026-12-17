@@ -26,7 +26,9 @@ def exercise(page, session):
     open_room("添付メニュー")
 
     field, trigger, menu = map(get, ("#body", "#attach", "#attach-menu"))
-    photo, file = map(get, ("#attach-media", "#attach-file"))
+    photo, camera, file = map(get, ("#attach-media", "#attach-camera", "#attach-file"))
+    native_pickers = []
+    page.on("filechooser", lambda chooser: native_pickers.append(chooser.element.get_attribute("id")))
     expect(field).to_be_visible()
 
     # No focusing of the composer (and therefore no unexpected keyboard)
@@ -36,8 +38,11 @@ def exercise(page, session):
     expect(trigger).to_have_attribute("aria-expanded", "true")
     expect(field).not_to_be_focused()
     expect(photo).to_have_text("写真・動画")
+    expect(camera).to_have_text("カメラ")
     expect(file).to_have_text("ファイル")
+    assert not native_pickers
     expect(photo).to_have_css("border-top-width", "0px")
+    expect(camera).to_have_css("border-top-width", "0px")
     expect(file).to_have_css("border-top-width", "0px")
     trigger.tap()
     expect(menu).to_be_hidden()
@@ -72,6 +77,23 @@ def exercise(page, session):
     expect(menu).to_be_hidden()
     expect(field).to_be_focused()
     assert field.evaluate("el => el.dataset.testBlurs") == "0"
+    assert not native_pickers
+    trigger.tap()
+    with page.expect_file_chooser() as capture:
+        camera.tap()
+    assert capture.value.element.get_attribute("id") == "pick-camera"
+    assert capture.value.element.get_attribute("accept") == "image/*"
+    assert capture.value.element.get_attribute("capture") == "environment"
+    assert not capture.value.is_multiple()
+    capture.value.set_files({"name": "撮影.png", "mimeType": "image/png",
+                             "buffer": (e2e.ROOT / "web" / "favicon-32.png").read_bytes()})
+    expect(menu).to_be_hidden()
+    expect(get("#draft-files .file")).to_contain_text("撮影.png")
+    expect(field).to_have_value("下書きは残す")
+    expect(get("#messages article")).to_have_count(1)
+    get("#draft-files .remove-file").tap()
+    expect(get("#draft-files .file")).to_have_count(0)
+    field.tap()
     page.emulate_media(reduced_motion="reduce", color_scheme="light")
     trigger.tap()
     assert menu.evaluate("e => e.getAnimations().length") == 0
@@ -79,6 +101,7 @@ def exercise(page, session):
         photo.tap()
     assert photo_dialog.value.element.get_attribute("id") == "pick-media"
     assert photo_dialog.value.element.get_attribute("accept") == "image/*,video/*"
+    assert photo_dialog.value.element.get_attribute("capture") is None
     photo_dialog.value.set_files(e2e.ROOT / "web" / "favicon-32.png")
     expect(menu).to_be_hidden()
     expect(get("#draft-files .file")).to_have_count(1)
@@ -94,7 +117,7 @@ def exercise(page, session):
     trigger.press("Enter")
     expect(photo).to_be_focused()
     page.keyboard.press("ArrowDown")
-    expect(file).to_be_focused()
+    expect(camera).to_be_focused()
     page.keyboard.press("End")
     expect(file).to_be_focused()
     page.keyboard.press("ArrowDown")
@@ -127,6 +150,7 @@ def exercise(page, session):
     expect(get("#draft-files .file")).to_have_count(0)
     open_room("添付メニュー")
     expect(get("#draft-files .file")).to_have_count(2)
+    assert native_pickers == ["pick-camera", "pick-media", "pick", "pick"]
     assert not errors, errors
 
 

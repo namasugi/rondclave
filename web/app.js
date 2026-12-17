@@ -2440,7 +2440,7 @@ window.visualViewport?.addEventListener('resize', fitAttachmentMenu);
 window.visualViewport?.addEventListener('scroll', fitAttachmentMenu);
 window.addEventListener('resize', fitAttachmentMenu);
 
-for (const [buttonID, pickerID] of [['attach-media', 'pick-media'], ['attach-file', 'pick']]) {
+for (const [buttonID, pickerID] of [['attach-media', 'pick-media'], ['attach-camera', 'pick-camera'], ['attach-file', 'pick']]) {
   const picker = $(pickerID);
   let originDraft;
   $(buttonID).onclick = () => {
@@ -4108,7 +4108,7 @@ function updateComposer() {
   $('cancel-reply').setAttribute('aria-label', draft.quote ? '引用を取り消す' : '返信を取り消す');
   const locked = !canWrite(active.room) || !!draft.attempt || !!draft.sending;
   $('body').readOnly = locked;
-  for (const button of all('#cancel-reply, #attach, #pick, #pick-media, #mention, .remove-file')) button.disabled = locked;
+  for (const button of all('#cancel-reply, #attach, #pick, #pick-camera, #pick-media, #mention, .remove-file')) button.disabled = locked;
   if (locked) closeAttachmentMenu();
   $('send-error').hidden = !draft.attempt || !!draft.sending;
   if (!$('send-error').hidden) $('draft-tray').scrollTop = $('send-error').offsetTop - $('draft-tray').offsetTop;

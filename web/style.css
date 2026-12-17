@@ -278,7 +278,7 @@ main { position:relative; grid-area:main; background:var(--ink) }
 .attach-anchor { position: relative; display: flex; flex: none }
 #attach-menu {
   position: absolute; z-index: 3; inset: auto auto calc(100% + 8px) -4px;
-  display: grid; gap: 1px; width: 178px; max-height: var(--attach-space, 108px);
+  display: grid; gap: 1px; width: 178px; max-height: var(--attach-space, 148px);
   padding: 4px; overflow: auto; overscroll-behavior: contain;
   border-radius: 15px 9px 14px 9px / 10px 14px 11px 14px;
   background: var(--tile); box-shadow: 0 7px 26px var(--board-shadow), 0 1px 3px var(--board-shadow);
