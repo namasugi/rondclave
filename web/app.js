@@ -527,7 +527,8 @@ function placeAlert() {
 }
 const settingsHeading = installSettingsHeading();
 function installSettingsHeading() {
-  const heading = $('settings-title'), label = $('settings-title-label');
+  const grip = $('manage-grip'), heading = $('settings-title'), label = $('settings-title-label');
+  const marks = { home: $('settings-mark'), back: $('manage-back').querySelector('.icon') };
   let layers;
   function reset() {
     if (!layers) return;
@@ -538,14 +539,15 @@ function installSettingsHeading() {
     }
     layers = null;
     heading.removeAttribute('data-animating');
+    grip.removeAttribute('data-heading-ink');
   }
-  function stage(next, duration) {
-    if (reducedInkMotion.matches || document.hidden || !heading.animate) return reset();
+  function stage(next, duration, home = settingsView.route() === 'settings') {
+    if (!(duration > 0) || reducedInkMotion.matches || document.hidden || !heading.animate) return reset();
     // Reversing a quick tap should start with the ink that is actually on
     // screen, not jump to an intermediate label that hadn't appeared yet.
     let previous = label.textContent, alpha = 1, edge = '0% 0%';
     if (layers) {
-      const painted = layers.ink.map(([node]) => {
+      const painted = layers.ink.filter(([node]) => heading.contains(node)).map(([node]) => {
         const css = getComputedStyle(node);
         return { text: node.textContent, alpha: Number(css.opacity), edge: css.maskPosition };
       }).sort((a, b) => b.alpha - a.alpha)[0];
@@ -555,32 +557,47 @@ function installSettingsHeading() {
     }
     reset();
     if (previous === next && alpha > .97) return;
+
+    // Paint the next leading mark in the same slot during swipe settle,
+    // without changing the real Back button or accessible title early.
+    const mark = el('span', 'settings-leading-ink' + (home ? '' : ' settings-leading-back'));
+    const glyph = (home ? marks.home : marks.back).cloneNode(true);
+    glyph.removeAttribute('id');
+    glyph.removeAttribute('data-settings-root');
+    glyph.setAttribute('focusable', 'false');
+    mark.setAttribute('aria-hidden', 'true');
+    mark.append(glyph);
+    grip.append(mark);
+    grip.setAttribute('data-heading-ink', '');
+
+    const wet = '80% 0%', dry = '0% 0%', ease = 'cubic-bezier(.22,.74,.26,1)';
+    const markDuration = Math.min(100, Math.max(54, duration * .43), duration * .62);
+    const titleStart = (markDuration + Math.min(13, duration * .12)) / duration;
+    const markInk = glyph.animate([
+      { opacity: 0, maskPosition: wet }, { opacity: 1, maskPosition: dry }
+    ], { duration: markDuration, fill: 'both', easing: ease });
     const makeInk = text => {
       const ink = el('span', 'settings-title-ink', text);
       ink.setAttribute('aria-hidden', 'true');
       heading.append(ink);
       return ink;
     };
-    const timing = { duration, fill: 'both' }, ink = [];
+    const timing = { duration, fill: 'both' }, ink = [[mark, markInk]];
     if (previous !== next) {
       const from = makeInk(previous);
       ink.push([from, from.animate([
         { opacity: alpha, maskPosition: edge, easing: 'ease-out' },
-        { opacity: 0, maskPosition: edge, offset: .44 },
+        { opacity: 0, maskPosition: edge, offset: titleStart - .08 },
         { opacity: 0, maskPosition: edge }
       ], timing)]);
     }
-    // A brief leading-edge reveal, not per-character animation. Accents and
-    // whole Japanese glyphs are ordinary text at the end, in the same place.
+    // Use the same leading-edge wipe for the title after the mark has landed.
+    // The actual label remains real text throughout, not drawn paths.
     const to = makeInk(next);
-    const wet = '80% 0%', dry = '0% 0%';
+    const startInk = previous === next ? { opacity: alpha, maskPosition: edge }
+      : { opacity: 0, maskPosition: wet };
     const incoming = to.animate([
-      previous === next
-        ? { opacity: alpha, maskPosition: edge, easing: 'ease-out' }
-        : { opacity: 0, maskPosition: wet },
-      ...(previous === next ? [] : [
-        { opacity: 0, maskPosition: wet, offset: .24, easing: 'cubic-bezier(.22,.74,.26,1)' }
-      ]),
+      startInk, { ...startInk, offset: titleStart, easing: ease },
       { opacity: 1, maskPosition: dry }
     ], timing);
     ink.push([to, incoming]);
@@ -590,7 +607,7 @@ function installSettingsHeading() {
   }
   function set(nextPage, animate) {
     const next = t(settingsPages[nextPage].title);
-    if (animate) stage(next, 218);
+    if (animate) stage(next, 218, nextPage === 'settings');
     settingsView.setRoute(nextPage);
     if (layers && (layers.next !== next || layers.incoming.playState === 'finished')) reset();
   }
@@ -650,12 +667,18 @@ function installSettingsBack() {
       cleanup();
       if (accepted) showManagement('settings', undefined, false);
     }
-    if (!child || reducedInkMotion.matches || document.hidden || end === progress) return done();
+    if (!child || reducedInkMotion.matches || document.hidden || end === progress) {
+      if (accepted && !reducedInkMotion.matches && !document.hidden) {
+        cleanup();
+        settingsHeading.stage(t(settingsPages.settings.title), 218, true);
+      }
+      return done();
+    }
     const startFrames = frames(progress), endFrames = frames(end);
     pages.setAttribute('data-settings-settling', '');
     const timing = { duration: 110 + 170 * Math.abs(end - progress),
       easing: 'cubic-bezier(.2,.78,.26,1)', fill: 'forwards' };
-    if (accepted) settingsHeading.stage(t(settingsPages.settings.title), timing.duration);
+    if (accepted) settingsHeading.stage(t(settingsPages.settings.title), timing.duration, true);
     outgoing = child.animate([startFrames[0], endFrames[0]], timing);
     incoming = parent.animate([startFrames[1], endFrames[1]], timing);
     outgoing.onfinish = done;

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check that the settings title stays anchored and animates as real text."""
+"""Check the settings heading uses its anchored icon, then real text."""
+import os
 import sys
 
 from playwright.sync_api import expect
@@ -28,6 +29,7 @@ def exercise(page, session):
         expect(title).to_have_accessible_name(name)
         expect(label).to_have_text(name)
         expect(title.locator(".settings-title-ink")).to_have_count(0)
+        expect(get(".settings-leading-ink")).to_have_count(0)
         assert label.evaluate("n => +getComputedStyle(n).opacity") == 1
 
     def anchors():
@@ -75,14 +77,22 @@ def exercise(page, session):
       const observer = new MutationObserver(() => {
         if (running || !heading.hasAttribute('data-animating')) return;
         running = true;
-        const sample = () => {
+        const since = performance.now();
+        const sample = now => {
           const ink = [...heading.querySelectorAll('.settings-title-ink')];
-          if (!ink.length) { running = false; return; }
-          rows.push(ink.map(n => {
-            const c = getComputedStyle(n);
-            return {text:n.textContent, alpha:+c.opacity, edge:parseFloat(c.maskPosition),
-              x:n.getBoundingClientRect().left, hidden:n.getAttribute('aria-hidden')};
-          }));
+          const mark = heading.parentElement.querySelector('.settings-leading-ink > svg');
+          if (!ink.length || !mark) { running = false; return; }
+          const css = getComputedStyle(mark), rect = mark.getBoundingClientRect();
+          rows.push({elapsed:now - since, mark: {
+              symbol:mark.querySelector('use').getAttribute('href'), alpha:+css.opacity,
+              edge:parseFloat(css.maskPosition), hidden:mark.parentElement.getAttribute('aria-hidden'),
+              hit:css.pointerEvents, x:rect.x, y:rect.y
+            }, titles:ink.map(n => {
+              const c = getComputedStyle(n);
+              return {text:n.textContent, alpha:+c.opacity, edge:parseFloat(c.maskPosition),
+                x:n.getBoundingClientRect().left, hidden:n.getAttribute('aria-hidden')};
+            })
+          });
           requestAnimationFrame(sample);
         };
         requestAnimationFrame(sample);
@@ -98,7 +108,20 @@ def exercise(page, session):
         page.wait_for_function("() => window.titleMotionTrace.length >= 4")
         idle()
         rows = page.evaluate("window.titleMotionTrace")
-        painted = [glyph for row in rows for glyph in row]
+        painted = [glyph for row in rows for glyph in row["titles"]]
+        mark_type, target = ("#options", emblem) if following == "設定" else ("#back-icon", back.locator("svg"))
+        actual = target.bounding_box()
+        assert all(row["mark"]["symbol"] == mark_type and row["mark"]["hidden"] == "true"
+                   and row["mark"]["hit"] == "none" for row in rows), rows
+        assert all(abs(row["mark"][key] - actual[key]) < 1.5
+                   for row in rows for key in ("x", "y")), (actual, rows)
+        title_on = next(row for row in rows if any(
+            t["text"] == following and t["alpha"] > .06 for t in row["titles"]))
+        mark_in = next(row for row in rows if 0 < row["mark"]["edge"] < 80 and .08 < row["mark"]["alpha"] < .90)
+        assert mark_in["elapsed"] + 16 < title_on["elapsed"] and title_on["mark"]["alpha"] >= .98, (
+            mark_in, title_on)
+        if os.environ.get("RONDCLAVE_TRACE_HEADER_INK"):
+            print(f"{mark_type} stroke at {mark_in['elapsed']:.0f}ms → {following} at {title_on['elapsed']:.0f}ms")
         assert {glyph["text"] for glyph in painted} == {previous, following}, rows
         assert all(abs(glyph["x"] - x) < 1 and glyph["hidden"] == "true" for glyph in painted), rows
         assert any(.12 < g["alpha"] < .88 for g in painted if g["text"] == previous), rows
@@ -111,6 +134,23 @@ def exercise(page, session):
     child.focus()
     motion(lambda: page.keyboard.press("Enter"), "設定", "パスキーとロック")
     motion(lambda: page.keyboard.press("Escape"), "パスキーとロック", "設定")
+
+    # The real Back hit area and accessible name remain usable during ink;
+    # a keyboard focus shows the original arrow rather than a partial stroke.
+    early_back = card.evaluate("""() => {
+      document.documentElement.dataset.focusInput = 'keyboard';
+      document.querySelector('#open-settings-security').click();
+      const arrow = document.querySelector('#manage-back');
+      arrow.focus({focusVisible:true});
+      const ghost = document.querySelector('.settings-leading-back');
+      return [arrow === document.activeElement, arrow.hidden, arrow.getAttribute('aria-label'),
+        getComputedStyle(arrow.querySelector('.icon')).opacity, getComputedStyle(ghost).visibility];
+    }""")
+    assert early_back == [True, False, "設定に戻る", "1", "hidden"], early_back
+    page.keyboard.press("Enter")
+    idle()
+    at_rest("設定")
+    expect(child).to_be_focused()
 
     # Keyboard reversal in a single render turn never leaves a stale ghost.
     card.evaluate("""() => {

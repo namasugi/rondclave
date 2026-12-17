@@ -1132,15 +1132,25 @@ svg[data-carry-hidden] { visibility:hidden }
 /* The home emblem and the real Back button share the leading slot, so the
    title and close control never jump when a settings page changes. */
 #manage-grip { display:grid; grid-template-columns:34px minmax(0,1fr) 44px; column-gap:6px }
-#settings-mark, #manage-back { grid-area:1 / 1 }
+#settings-mark, #manage-back, .settings-leading-ink { grid-area:1 / 1 }
 #settings-mark:not([data-settings-root]) { display:none }
-#manage-back { margin-inline-start:-10px }
+#manage-back, .settings-leading-back { width:44px; margin-inline-start:-10px }
+.settings-leading-ink { display:grid; place-items:center; justify-self:center; pointer-events:none }
+.settings-leading-back { justify-self:start; color:var(--muted) }
+#manage-grip[data-heading-ink] > #settings-mark,
+#manage-grip[data-heading-ink] > #manage-back > .icon { opacity:0 }
+#manage-grip[data-heading-ink] > #manage-back:focus-visible > .icon,
+:root[data-focus-input="keyboard"] #manage-grip[data-heading-ink] > #manage-back:focus > .icon { opacity:1 }
+#manage-grip:has(> #manage-back:focus-visible) > .settings-leading-back,
+:root[data-focus-input="keyboard"] #manage-grip:has(> #manage-back:focus) > .settings-leading-back { visibility:hidden }
 #settings-title { grid-area:1 / 2; position:relative; margin:0; font-size:20px; font-weight:600; overflow-wrap:anywhere }
 #close-manage { grid-area:1 / 3 }
 #settings-title[data-animating] > #settings-title-label { opacity:0 }
 .settings-title-ink {
   position:absolute; inset-block-start:0; inset-inline-start:0; max-inline-size:100%;
   pointer-events:none; user-select:none; -webkit-user-select:none;
+}
+.settings-title-ink, .settings-leading-ink > svg {
   mask:linear-gradient(90deg,#000 46%,transparent 54%) 0 0 / 220% 100% no-repeat;
 }
 #inbox-scroll { flex:1 1 auto; padding:16px 24px 8px; overflow:auto; overscroll-behavior:contain; background:var(--ink) }

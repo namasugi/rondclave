@@ -70,11 +70,21 @@ def exercise(page, session):
     def track_settle(event):
         card.evaluate("""(node,kind) => {
             window.uiSwipeFrames = null;
+            window.uiSwipeInk = [];
             node.addEventListener(kind, () => {
                 const frames = [], page = document.querySelector('#settings-archive');
                 const take = () => frames.push([page.hidden, page.getBoundingClientRect().left,
-                    [...node.querySelectorAll('.settings-title-ink')].map(ink => ink.textContent)]);
+                    [...node.querySelectorAll('.settings-title-ink')].map(ink => ink.textContent),
+                    node.querySelector('.settings-leading-ink use')?.getAttribute('href') ?? null]);
+                const ink = () => {
+                    const mark = node.querySelector('.settings-leading-ink > svg');
+                    const label = [...node.querySelectorAll('.settings-title-ink')].find(n => n.textContent === '設定');
+                    if (!mark || !label) return;
+                    window.uiSwipeInk.push([+getComputedStyle(mark).opacity, +getComputedStyle(label).opacity]);
+                    requestAnimationFrame(ink);
+                };
                 take();
+                requestAnimationFrame(ink);
                 requestAnimationFrame(() => {
                     take();
                     requestAnimationFrame(() => {
@@ -91,12 +101,19 @@ def exercise(page, session):
         assert frames[0][0] is False, frames  # the outgoing child stays painted on release
         assert abs(frames[0][1] - previous_x) < 3, frames
         if forward:
-            assert any(not hidden and x > previous_x + 2 for hidden, x, _ in frames[1:]), frames
-            assert frames[0][2] == ["アーカイブ", "設定"], frames
+            assert any(not hidden and x > previous_x + 2 for hidden, x, _, _ in frames[1:]), frames
+            assert frames[0][2:] == [["アーカイブ", "設定"], "#options"], frames
         else:
-            assert any(not hidden and x < previous_x - 2 for hidden, x, _ in frames[1:]), frames
-            assert all(not titles for _, _, titles in frames), frames
+            assert any(not hidden and x < previous_x - 2 for hidden, x, _, _ in frames[1:]), frames
+            assert all(not titles and mark is None for _, _, titles, mark in frames), frames
         idle()
+        ink = page.evaluate("window.uiSwipeInk")
+        if forward:
+            glyph_on = next(i for i, (g, t) in enumerate(ink) if g > .10)
+            title_on = next(i for i, (g, t) in enumerate(ink) if t > .10)
+            assert glyph_on < title_on and ink[title_on][0] >= .98, ink
+        else:
+            assert not ink, ink
 
     sidebar_tap(page, get("#sidebar-manage"))
     idle()
@@ -112,6 +129,7 @@ def exercise(page, session):
         expect(dialog).to_have_accessible_name("アーカイブ")
         expect(title).to_be_focused()
         expect(title.locator(".settings-title-ink")).to_have_count(0)
+        expect(get(".settings-leading-ink")).to_have_count(0)
     track_settle("touchend")
     touch(slide, "End", 108, 2)
     ordered_frames(origin + 108, forward=True)
