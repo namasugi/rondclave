@@ -1068,7 +1068,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   border-radius:16px; background:var(--tile); box-shadow:0 16px 54px #0002; overflow:hidden;
 }
 #inbox-grip, #manage-grip { position:relative; display:flex; align-items:center; flex:none; padding:10px 10px 10px 22px }
-#inbox-title, #settings-title { display:flex; align-items:center; gap:10px; margin-right:auto; font-size:20px; font-weight:600 }
+#inbox-title { display:flex; align-items:center; gap:10px; margin-right:auto; font-size:20px; font-weight:600 }
 #inbox-title .icon { color:var(--accent); width:22px; height:22px }
 #inbox-card #alert, .layer-card #alert { flex:none; max-height:min(6em,24%); overflow:auto; overscroll-behavior:contain }
 /* Anchored sheets clip inside the visible viewport, not its bottom edge. */
@@ -1093,8 +1093,18 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 }
 #settings-pages > .pane[data-settings-sliding] { z-index:1; box-shadow:-12px 0 32px #0002 }
 #settings-pages[data-settings-settling] { pointer-events:none }
-#settings-title { margin-block:0 }
-#manage-back { margin-left:-10px; margin-right:6px }
+/* Reserve the real back button's column on every page, without a false
+   target or a second heading when the back button is hidden. */
+#manage-grip { display:grid; grid-template-columns:34px minmax(0,1fr) 44px; column-gap:6px }
+#manage-back { grid-column:1; margin-inline-start:-10px }
+#settings-title { grid-column:2; position:relative; margin:0; font-size:20px; font-weight:600; overflow-wrap:anywhere }
+#close-manage { grid-column:3 }
+#settings-title[data-animating] > #settings-title-label { opacity:0 }
+.settings-title-ink {
+  position:absolute; inset-block-start:0; inset-inline-start:0; max-inline-size:100%;
+  pointer-events:none; user-select:none; -webkit-user-select:none;
+  mask:linear-gradient(90deg,#000 46%,transparent 54%) 0 0 / 220% 100% no-repeat;
+}
 #inbox-scroll { flex:1 1 auto; padding:16px 24px 8px; overflow:auto; overscroll-behavior:contain; background:var(--ink) }
 #inbox-scroll h3 { font-size:14px; font-weight:600; color:var(--muted); margin-bottom:12px }
 #inbox-scroll:has(#pending-invites:empty) #invite-inbox-title { display:none }

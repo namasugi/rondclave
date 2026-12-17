@@ -72,7 +72,8 @@ def exercise(page, session):
             window.uiSwipeFrames = null;
             node.addEventListener(kind, () => {
                 const frames = [], page = document.querySelector('#settings-archive');
-                const take = () => frames.push([page.hidden, page.getBoundingClientRect().left]);
+                const take = () => frames.push([page.hidden, page.getBoundingClientRect().left,
+                    [...node.querySelectorAll('.settings-title-ink')].map(ink => ink.textContent)]);
                 take();
                 requestAnimationFrame(() => {
                     take();
@@ -90,9 +91,11 @@ def exercise(page, session):
         assert frames[0][0] is False, frames  # the outgoing child stays painted on release
         assert abs(frames[0][1] - previous_x) < 3, frames
         if forward:
-            assert any(not hidden and x > previous_x + 2 for hidden, x in frames[1:]), frames
+            assert any(not hidden and x > previous_x + 2 for hidden, x, _ in frames[1:]), frames
+            assert frames[0][2] == ["アーカイブ", "設定"], frames
         else:
-            assert any(not hidden and x < previous_x - 2 for hidden, x in frames[1:]), frames
+            assert any(not hidden and x < previous_x - 2 for hidden, x, _ in frames[1:]), frames
+            assert all(not titles for _, _, titles in frames), frames
         idle()
 
     sidebar_tap(page, get("#sidebar-manage"))
@@ -108,6 +111,7 @@ def exercise(page, session):
         assert parent.evaluate("n => n.inert && n.getAttribute('aria-hidden') === 'true'")
         expect(dialog).to_have_accessible_name("アーカイブ")
         expect(title).to_be_focused()
+        expect(title.locator(".settings-title-ink")).to_have_count(0)
     track_settle("touchend")
     touch(slide, "End", 108, 2)
     ordered_frames(origin + 108, forward=True)

@@ -451,6 +451,78 @@ const settingsPages = {
   'settings-archive': { title: 'アーカイブ', trigger: 'open-settings-archive', owner: true },
   'settings-data': { title: 'ログとAI投稿', trigger: 'open-settings-data', owner: true }
 };
+const settingsHeading = installSettingsHeading();
+function installSettingsHeading() {
+  const heading = $('settings-title'), label = $('settings-title-label');
+  let layers;
+  function reset() {
+    if (!layers) return;
+    for (const [node, animation] of layers.ink) {
+      animation.onfinish = null;
+      animation.cancel();
+      node.remove();
+    }
+    layers = null;
+    heading.removeAttribute('data-animating');
+  }
+  function stage(next, duration) {
+    if (reducedInkMotion.matches || document.hidden || !heading.animate) return reset();
+    // Reversing a quick tap should start with the ink that is actually on
+    // screen, not jump to an intermediate label that hadn't appeared yet.
+    let previous = label.textContent, alpha = 1, edge = '0% 0%';
+    if (layers) {
+      const painted = layers.ink.map(([node]) => {
+        const css = getComputedStyle(node);
+        return { text: node.textContent, alpha: Number(css.opacity), edge: css.maskPosition };
+      }).sort((a, b) => b.alpha - a.alpha)[0];
+      previous = painted.text;
+      alpha = painted.alpha;
+      edge = painted.edge;
+    }
+    reset();
+    if (previous === next && alpha > .97) return;
+    const makeInk = text => {
+      const ink = el('span', 'settings-title-ink', text);
+      ink.setAttribute('aria-hidden', 'true');
+      heading.append(ink);
+      return ink;
+    };
+    const timing = { duration, fill: 'both' }, ink = [];
+    if (previous !== next) {
+      const from = makeInk(previous);
+      ink.push([from, from.animate([
+        { opacity: alpha, maskPosition: edge, easing: 'ease-out' },
+        { opacity: 0, maskPosition: edge, offset: .44 },
+        { opacity: 0, maskPosition: edge }
+      ], timing)]);
+    }
+    // A brief leading-edge reveal, not per-character animation. Accents and
+    // whole Japanese glyphs are ordinary text at the end, in the same place.
+    const to = makeInk(next);
+    const wet = '80% 0%', dry = '0% 0%';
+    const incoming = to.animate([
+      previous === next
+        ? { opacity: alpha, maskPosition: edge, easing: 'ease-out' }
+        : { opacity: 0, maskPosition: wet },
+      ...(previous === next ? [] : [
+        { opacity: 0, maskPosition: wet, offset: .24, easing: 'cubic-bezier(.22,.74,.26,1)' }
+      ]),
+      { opacity: 1, maskPosition: dry }
+    ], timing);
+    ink.push([to, incoming]);
+    layers = { next, ink, incoming };
+    heading.setAttribute('data-animating', '');
+    incoming.onfinish = () => { if (next === label.textContent) reset(); };
+  }
+  function set(next, animate) {
+    if (animate) stage(next, 218);
+    label.textContent = next;
+    if (layers && (layers.next !== next || layers.incoming.playState === 'finished')) reset();
+  }
+  reducedInkMotion.addEventListener('change', reset);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) reset(); });
+  return { set, stage, reset, cancelPreview() { if (layers && layers.next !== label.textContent) reset(); } };
+}
 // Keep the outgoing child mounted and interactive until the swipe owns
 // the gesture. Then show the inert parent underneath it, without changing
 // the current page or its focus until the turn finishes.
@@ -472,6 +544,7 @@ function installSettingsBack() {
     parent.inert = false;
     parent.removeAttribute('aria-hidden');
     pages.removeAttribute('data-settings-settling');
+    settingsHeading.cancelPreview();
     child = null;
     progress = 0;
   }
@@ -507,6 +580,7 @@ function installSettingsBack() {
     pages.setAttribute('data-settings-settling', '');
     const timing = { duration: 110 + 170 * Math.abs(end - progress),
       easing: 'cubic-bezier(.2,.78,.26,1)', fill: 'forwards' };
+    if (accepted) settingsHeading.stage(settingsPages.settings.title, timing.duration);
     outgoing = child.animate([startFrames[0], endFrames[0]], timing);
     incoming = parent.animate([startFrames[1], endFrames[1]], timing);
     outgoing.onfinish = done;
@@ -531,7 +605,7 @@ function showManagement(next, toolbarSource, animateEntry = true) {
   managePanel = next;
   $('manage-back').hidden = next === 'settings';
   const title = $('settings-title');
-  title.textContent = page.title;
+  settingsHeading.set(page.title, !!previous && management.open && animateEntry);
   Object.keys(settingsPages).forEach(id => { $(id).hidden = id !== next; });
   const content = $(next).querySelector('.content');
   clearNotice();
@@ -554,6 +628,7 @@ function showManagement(next, toolbarSource, animateEntry = true) {
 }
 function clearManagement() {
   settingsBack.reset();
+  settingsHeading.reset();
   managementPageEntry?.cancel();
   manageMotion.reset();
   if (!managePanel) return;
