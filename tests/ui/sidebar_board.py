@@ -83,13 +83,26 @@ def exercise(page, session):
         if folder := os.environ.get("RCLV_BOARD_SCREENSHOTS"):
             Path(folder).mkdir(parents=True, exist_ok=True)
             page.screenshot(path=Path(folder) / f"{width}-{theme}.png")
+        buttons = [control.bounding_box() for control in controls.all()]
         controls.first.tap()
         expect(field).to_be_focused()
         expect(controls.first).to_have_attribute("aria-expanded", "true")
+        expect(controls.first).to_have_accessible_name("検索を閉じる")
+        if motion == "reduce":
+            assert get("#sidebar-tools").evaluate("el => !el.getAnimations({subtree:true}).length")
+        finish_motion(get("#sidebar-tools"))
         finish_motion(tray)
         expect(field).to_be_visible()
-        if motion == "reduce":
-            assert tray.evaluate("el => !el.getAnimations().length")
+        expanded, box = get("#sidebar-tools").bounding_box(), field.bounding_box()
+        left, manage, add = [control.bounding_box() for control in controls.all()]
+        assert expanded["height"] == dock["height"] and expanded["y"] == dock["y"]
+        assert expanded["width"] >= width - 30 and expanded["width"] > dock["width"]
+        assert left["x"] < buttons[0]["x"] and manage["x"] > buttons[1]["x"] and add["x"] > buttons[2]["x"]
+        assert left["x"] + left["width"] <= box["x"] < box["x"] + box["width"] <= manage["x"]
+        assert box["width"] >= 110 and box["height"] >= 44 and box["y"] == add["y"], box
+        assert get("#sidebar-tools").evaluate("el => el.scrollWidth <= el.clientWidth")
+        if folder:
+            page.screenshot(path=Path(folder) / f"{width}-{theme}-search.png")
         # This is keyboard viewport geometry, not a device/IME simulation.
         page.evaluate("""() => {
           Object.defineProperties(visualViewport, {
@@ -111,6 +124,8 @@ def exercise(page, session):
         expect(drawer).to_be_visible()
         expect(field).to_be_hidden()
         expect(controls.first).to_be_focused()
+        finish_motion(get("#sidebar-tools"))
+        assert get("#sidebar-tools").bounding_box() == dock
         page.keyboard.press("Escape")
         expect(drawer).to_be_hidden()
         expect(get("#open-drawer")).to_be_focused()
@@ -121,6 +136,8 @@ def exercise(page, session):
     expect(get("#drawer-fold")).to_be_hidden()
     page.keyboard.press("Control+k")
     expect(field).to_be_focused()
+    finish_motion(get("#sidebar-tools"))
+    assert field.bounding_box()["width"] >= 44
     page.keyboard.press("Escape")
     expect(field).to_be_hidden()
     fits(get("#sidebar-tools"), 1280, 780)

@@ -162,14 +162,14 @@
           <div id="sidebar-results" aria-label="検索結果" hidden></div>
         </div>
         <footer class="sidebar-footer">
-          <div id="sidebar-search" inert>
-            <form id="filter-form" role="search">
-              <input id="filter" type="search" aria-label="部屋名・メッセージを検索" placeholder="部屋名・メッセージ" maxlength="100" autocomplete="off" spellcheck="false" enterkeyhint="search">
-            </form>
-          </div>
           <div id="sidebar-tools" role="group" aria-label="部屋一覧の操作">
             <button id="sidebar-search-toggle" class="plain" type="button" aria-label="検索" title="検索（⌘ / Ctrl + K）" aria-keyshortcuts="Meta+K Control+K" aria-controls="sidebar-search" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#search-icon"/></svg></button>
-            <button id="sidebar-manage" class="plain" type="button" aria-haspopup="dialog" data-open="settings" aria-label="管理" title="管理"><svg class="icon" aria-hidden="true"><use href="#options"/></svg></button>
+            <div id="sidebar-search" inert>
+              <form id="filter-form" role="search">
+                <input id="filter" type="search" aria-label="部屋名・メッセージを検索" placeholder="検索" maxlength="100" autocomplete="off" spellcheck="false" enterkeyhint="search">
+              </form>
+            </div>
+            <button id="sidebar-manage" class="plain" type="button" aria-controls="management" aria-haspopup="dialog" data-open="settings" aria-label="管理" title="管理"><svg class="icon" aria-hidden="true"><use href="#options"/></svg></button>
             <button id="add-room" class="plain" type="button" aria-label="部屋を作成" title="部屋を作成" aria-controls="create-dialog" aria-haspopup="dialog" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg></button>
           </div>
         </footer>
@@ -282,8 +282,8 @@
     <dialog id="create-dialog" class="layer" aria-labelledby="create-title">
       <div class="layer-shade" aria-hidden="true"></div>
       <form id="create" class="layer-card" hidden>
-        <div class="grip" id="create-grip"><h2 id="create-title">新しい部屋</h2></div>
-        <label>名前<input autofocus id="room-name" maxlength="80" required autocomplete="off"></label>
+        <div class="grip" id="create-grip"><h2 id="create-title" tabindex="-1" autofocus>新しい部屋</h2></div>
+        <label>名前<input id="room-name" maxlength="80" required autocomplete="off"></label>
         <label>トピック（任意）<textarea id="topic" maxlength="500" rows="2"></textarea></label>
         <label>参加範囲<select id="room-visibility">
           <option value="private">プライベート</option>

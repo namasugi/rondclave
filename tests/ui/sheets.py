@@ -21,14 +21,19 @@ def exercise(page, session):
         e2e.post("chat_send", {"room_id": room, "body": f"投稿 {i}", "client_msg_id": f"post-{i}"})
     page.context.add_cookies([session])
     page.add_init_script("""(() => {
-        window.sheetsOpened = [];
-        const animate = Element.prototype.animate;
-        Element.prototype.animate = function(frames, options) {
-            if (['manage-card','create'].includes(this.id) && Array.isArray(frames)) {
-                window.sheetsOpened.push([this.id, frames[0].translate, this.offsetHeight]);
-            }
-            return animate.call(this, frames, options);
-        };
+        window.createInputs = [];
+        window.starts = {};
+        document.addEventListener('focusin', e => {
+            if (e.target.matches('#create :is(input, textarea, select)')) createInputs.push(e.target.id);
+        });
+        // Inspect the first rendered bounds, not the name of an animation.
+        document.addEventListener('click', e => {
+            const button = e.target.closest('#sidebar-manage, #add-room');
+            if (!button) return;
+            const panel = document.querySelector(button.id === 'add-room' ? '#create' : '#manage-card');
+            const {x, y, width, height} = panel.getBoundingClientRect();
+            starts[button.id] = {x, y, width, height};
+        });
     })()""")
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
     get = page.locator
@@ -82,6 +87,11 @@ def exercise(page, session):
               send(cancel ? 'touchcancel' : 'touchend', null);
             }""", [x, y, points, cancel, step])
 
+    def from_button(button, source=None):
+        box = page.evaluate("id => starts[id]", button)
+        expected = source or get("#" + button).bounding_box()
+        assert box and all(abs(value - expected[k]) <= 2 for k, value in box.items()), (box, expected)
+
     def anchored(panel, trigger):
         box, source = panel.bounding_box(), trigger.bounding_box()
         assert abs(box["y"] - source["y"] - source["height"] - 8) <= 2, (box, source)
@@ -117,8 +127,7 @@ def exercise(page, session):
         settled(get("#manage-card"))
         assert get("#management").evaluate("d=>d.matches(':modal')")
         if how == "swipe":
-            assert page.evaluate("""sheetsOpened.some(([id, pos, h]) =>
-                id === 'manage-card' && parseFloat(pos.split(' ')[1]) >= h)""")
+            from_button("sidebar-manage")
             drag("#manage-grip", 0, 55)
             expect(get("#management")).to_be_visible()
             drag("#manage-grip", 8, points=[[8,0],[12,18],[12,54],[12,8]])
@@ -142,8 +151,11 @@ def exercise(page, session):
     sidebar_tap(page, "#add-room")
     settled(get("#create"))
     assert get("#create-dialog").evaluate("d=>d.matches(':modal')")
-    assert page.evaluate("""sheetsOpened.some(([id, pos, h]) =>
-        id === 'create' && parseFloat(pos.split(' ')[1]) >= h)""")
+    from_button("add-room")
+    expect(get("#create-title")).to_be_focused()
+    assert not page.evaluate("createInputs"), "Do not focus the input even briefly on open"
+    page.keyboard.press("Tab")
+    expect(get("#room-name")).to_be_focused()
     get("#room-name").fill("あとで作る")
     drag("#create-grip", 32, points=[[7,0],[9,6],[10,16],[10,24],[10,32]], step=.009)
     expect(get("#create")).to_be_hidden()
@@ -151,6 +163,35 @@ def exercise(page, session):
     expect(get("#room-name")).to_have_value("あとで作る")
     get("#cancel-room").tap()
     expect(get("#create")).to_be_hidden()
+
+    # Capture the tap before inline search collapses. Re-opening and closing
+    # mid-flight must not leave a clipped or transparent card.
+    get("#sidebar-search-toggle").tap()
+    settled(get("#sidebar-tools"))
+    source = get("#add-room").bounding_box()
+    page.evaluate("createInputs.length = 0")
+    get("#add-room").tap()
+    settled(get("#create"))
+    from_button("add-room", source)
+    assert not page.evaluate("createInputs")
+    expect(get("#create-title")).to_be_focused()
+    expect(get("#filter")).to_be_hidden()
+    page.keyboard.press("Escape")
+    expect(get("#create-dialog")).to_be_hidden()
+    expect(get("#add-room")).to_be_focused()
+    page.evaluate("() => { $('sidebar-manage').click(); $('close-manage').click(); }")
+    expect(get("#management")).to_be_hidden()
+    page.emulate_media(reduced_motion="reduce")
+    for trigger, panel_id, close in (("sidebar-manage", "manage-card", "close-manage"),
+                                     ("add-room", "create", "cancel-room")):
+        get("#" + trigger).tap()
+        surface = get("#" + panel_id)
+        expect(surface).to_be_visible()
+        assert surface.evaluate("""node => !node.getAnimations().length && [...node.children].every(
+          child => child.hidden || getComputedStyle(child).opacity === '1')""")
+        get("#" + close).tap()
+        expect(surface).to_be_hidden()
+    page.emulate_media(reduced_motion="no-preference")
 
     sidebar_tap(page, ".room-link")
     expect(get("#messages article")).to_have_count(16)

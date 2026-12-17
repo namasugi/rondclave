@@ -432,7 +432,7 @@ function placeAlert() {
     createDialog.open ? 'create-grip' : 'control-note';
   $(target).after($('alert'));
 }
-function showManagement(next) {
+function showManagement(next, toolbarSource) {
   if (!me || (next === 'agents' && !isOwner()) || manageMotion.closing) return;
   ++pageVersion;
   const people = next === 'agents';
@@ -449,7 +449,7 @@ function showManagement(next) {
     management.showModal();
     placeAlert();
     content.scrollTop = 0;
-    manageMotion.open();
+    manageMotion.open(toolbarSource);
   } else {
     $('settings-title').focus({ preventScroll: true });
     if (content.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -580,11 +580,15 @@ $('home').onclick = () => {
   navigate('welcome');
 };
 $('bell').onclick = $('review-invites').onclick = openInbox;
+function toolbarPress(button) {
+  // Capture the point of contact before an expanded search field retracts.
+  const source = button.getBoundingClientRect();
+  setSidebarSearch(false);
+  button.focus({ preventScroll: true });
+  return source;
+}
 all('#sidebar [data-open]').forEach(b => {
-  b.onclick = () => {
-    setSidebarSearch(false);
-    showManagement(b.dataset.open);
-  };
+  b.onclick = () => showManagement(b.dataset.open, toolbarPress(b));
 });
 $('manage-people').onclick = () => showManagement('agents');
 $('drawer-fold').onclick = () => roomDrawer.close();
@@ -596,6 +600,8 @@ function setSidebarSearch(open, returnFocus = false) {
   if (!changed && !open) return;
   sidebar.toggleAttribute('data-searching', open);
   searchToggle.setAttribute('aria-expanded', String(open));
+  searchToggle.setAttribute('aria-label', open ? '検索を閉じる' : '検索');
+  searchToggle.title = open ? '検索を閉じる' : '検索（⌘ / Ctrl + K）';
   if (!open && searchTray.contains(document.activeElement)) document.activeElement.blur();
   searchTray.inert = !open;
   if (open) {
@@ -1467,7 +1473,7 @@ function roomHint() {
     : 'このHubのメンバーとAIが参加できます。Webには公開されません。';
 }
 $('room-visibility').onchange = roomHint;
-function editRoom(open) {
+function editRoom(open, toolbarSource) {
   if (open && !me) return;
   createMotion.reset();
   $('create').hidden = !open;
@@ -1477,8 +1483,8 @@ function editRoom(open) {
     createDialog.showModal();
     placeAlert();
     $('create').scrollTop = 0;
-    $('room-name').focus({ preventScroll: true });
-    createMotion.open();
+    $('create-title').focus({ preventScroll: true });
+    createMotion.open(toolbarSource);
   } else if (createDialog.open) {
     createDialog.close();
     clearNotice();
@@ -1494,8 +1500,7 @@ function dismissCreate() {
 }
 $('add-room').onclick = () => {
   if (!$('create').hidden) return dismissCreate();
-  setSidebarSearch(false);
-  editRoom(true);
+  editRoom(true, toolbarPress($('add-room')));
 };
 // Keep the same operation key across an ambiguous transport failure.
 // A known validation/permission error is not an uncertain write.
@@ -5255,11 +5260,37 @@ function anchorSheet(panel, frame, origin) {
   };
 }
 
+// Grow the toolbar surface from the exact pressed button, even when the
+// toolbar sits outside the final card (desktop) or search is still moving.
+function toolbarFrame(rect, source, x = 0, y = 0) {
+  const dx = source.left + source.width / 2 - (rect.left + rect.width / 2);
+  const dy = source.top + source.height / 2 - (rect.top + rect.height / 2);
+  const w = source.width / rect.width, h = source.height / rect.height;
+  return {
+    translate: dx * (1 - x) + 'px ' + dy * (1 - y) + 'px',
+    scale: (w + (1 - w) * x) + ' ' + (h + (1 - h) * y),
+    borderRadius: x ? '8%' : '30%'
+  };
+}
+
 function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobile = phone, blocked } = {}) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const attached = anchor && anchorSheet(panel, anchor, origin);
   const direction = attached ? -1 : 1;
-  let motion, dim, size, start, closing = false, fold;
+  let motion, dim, size, start, closing = false, fold, toolbar = false;
+  const contents = [];
+  function clearContents() {
+    for (const a of contents) a.cancel();
+    contents.length = 0;
+  }
+  function fadeContents(open) {
+    const alpha = open ? 0 : getComputedStyle(grip).opacity;
+    clearContents();
+    const timing = open ? { delay: 115, duration: 200, fill: 'backwards' } : { duration: 135, fill: 'forwards' };
+    for (const item of panel.children) {
+      if (!item.hidden) contents.push(item.animate({ opacity: [alpha, open ? 1 : 0] }, timing));
+    }
+  }
   const still = () => reduced.matches || !panel.animate;
   function reset() {
     if (motion) motion.onfinish = null;
@@ -5267,19 +5298,25 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
     dim?.cancel();
     size?.cancel();
     motion = dim = size = start = null;
+    clearContents();
+    toolbar = false;
     closing = false;
     attached?.stop();
     panel.style.removeProperty('translate');
     panel.style.removeProperty('scale');
     shade?.style.removeProperty('opacity');
   }
-  function open() {
+  function open(toolbarSource) {
     reset();
     const above = attached?.start();
     const fromBelow = !attached && mobile.matches;
-    const source = origin?.()?.getBoundingClientRect();
+    const source = toolbarSource || origin?.()?.getBoundingClientRect();
     const rect = panel.getBoundingClientRect();
-    if (attached) {
+    toolbar = !!(toolbarSource?.width && rect.width && rect.height);
+    if (toolbar) {
+      panel.style.removeProperty('transform-origin');
+      fold = toolbarFrame(rect, source);
+    } else if (attached) {
       fold = { translate: '0 ' + (above ? 22 : -22) + 'px', scale: '.87 .68', opacity: 0 };
     } else if (fromBelow) {
       panel.style.removeProperty('transform-origin');
@@ -5294,7 +5331,15 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
       fold = { translate: '0 12px', scale: '.94', opacity: 0 };
     }
     if (still()) return;
-    motion = panel.animate([
+    if (toolbar) {
+      // Width leads height. Keep the text out of the compressed surface.
+      fadeContents(true);
+      motion = panel.animate([
+        { ...fold, opacity: .35, easing: 'cubic-bezier(.3,.27,.46,.75)' },
+        { ...toolbarFrame(rect, source, .72, .47), opacity: 1, offset: .36, easing: 'cubic-bezier(.2,.61,.24,1)' },
+        { translate: '0 0', scale: '1', borderRadius: getComputedStyle(panel).borderRadius }
+      ], 405);
+    } else motion = panel.animate([
       { ...fold, easing: fromBelow ? 'cubic-bezier(.23,.72,.27,1)' : 'cubic-bezier(.22,.77,.24,1)' },
       { translate: '0 0', scale: '1', opacity: 1 }
     ], fromBelow ? 360 : 264);
@@ -5310,7 +5355,9 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
   }
   function presented() {
     const css = getComputedStyle(panel);
-    return { translate: css.translate, scale: css.scale, opacity: css.opacity };
+    const frame = { translate: css.translate, scale: css.scale, opacity: css.opacity };
+    if (toolbar) frame.borderRadius = css.borderRadius;
+    return frame;
   }
   function close(done) {
     if (closing) return;
@@ -5321,9 +5368,19 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
     const alpha = shade ? getComputedStyle(shade).opacity : 1;
     motion?.cancel();
     dim?.cancel();
-    const end = attached ? { ...fold, translate: y ? '0 ' + -Math.max(32, y + 18) + 'px' : fold.translate } :
-      mobile.matches ? { translate: '0 ' + Math.ceil(panel.offsetHeight + 4) + 'px', scale: '1', opacity: 1 } :
-      fold || { translate: '0 32px', scale: '.95', opacity: 0 };
+    const target = toolbar && origin?.()?.getBoundingClientRect();
+    let end;
+    if (target?.width) {
+      // Re-measure after a resize, keyboard change, search collapse or drag.
+      panel.style.removeProperty('translate');
+      panel.style.removeProperty('scale');
+      end = { ...toolbarFrame(panel.getBoundingClientRect(), target), opacity: .35 };
+      fadeContents(false);
+    } else if (attached) {
+      end = { ...fold, translate: y ? '0 ' + -Math.max(32, y + 18) + 'px' : fold.translate };
+    } else if (mobile.matches) {
+      end = { translate: '0 ' + Math.ceil(panel.offsetHeight + 4) + 'px', scale: '1', opacity: 1 };
+    } else end = fold || { translate: '0 32px', scale: '.95', opacity: 0 };
     const duration = y ? Math.max(105, 232 * (1 - y / panel.offsetHeight)) : attached ? 190 : 246;
     const options = { duration, easing: 'cubic-bezier(.4,0,.74,.56)', fill: 'forwards' };
     motion = panel.animate([current, end], options);
@@ -5375,6 +5432,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
       const shift = visual.translate.split(' ')[1] || '0';
       start.offset = (parseFloat(shift) || 0) * (shift.endsWith('%') ? panel.offsetHeight / 100 : 1);
       panel.style.scale = visual.scale;
+      clearContents();
       motion?.cancel();
       dim?.cancel();
       size?.cancel();

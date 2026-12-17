@@ -560,32 +560,38 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   background:var(--paper); color:var(--text);
   outline-offset:-3px;
 }
-.sidebar-footer { position:relative; flex:none; display:grid; padding:0 14px 10px }
+.sidebar-footer { position:relative; flex:none; display:grid; grid-template-columns:minmax(0,1fr); padding:0 14px 10px }
 .sidebar-footer::before {
   content:""; position:absolute; inset:auto 0 100%; height:10px; pointer-events:none;
   background:linear-gradient(transparent,var(--shell));
 }
-#sidebar-search { display:grid; grid-template-rows:0fr; opacity:0; visibility:hidden }
-#sidebar[data-searching] #sidebar-search { grid-template-rows:1fr; opacity:1; visibility:visible }
-#filter-form { min-height:0; overflow:hidden }
-#filter {
-  width:calc(100% - 8px); margin:4px 4px 11px;
-  min-height:46px; padding:7px 11px; border-color:var(--edge); background:var(--tile);
-}
-#filter:focus { outline-offset:1px }
+/* The search field takes the space between the loupe and the two actions.
+   Keep the toolbar one row high, including while the keyboard is moving. */
 #sidebar-tools {
-  justify-self:center; display:flex; gap:5px; padding:4px 7px;
+  justify-self:center; display:flex; align-items:center; width:164px; max-width:100%; padding:4px 7px;
   border:1px solid var(--line); border-radius:14px 12px 14px 13px;
   background:var(--tile); box-shadow:0 3px 0 -1px var(--board-shadow), 0 8px 14px -9px var(--board-shadow);
 }
+#sidebar[data-searching] #sidebar-tools { width:100% }
 #sidebar-tools button { width:46px; min-height:44px }
-#sidebar-tools button[aria-expanded="true"], #sidebar-tools button[aria-current] { color:var(--accent); background:var(--spot) }
+#sidebar-manage, #add-room { margin-inline-start:5px }
+#sidebar-tools button[aria-expanded="true"], #sidebar-tools button[aria-current] { color:var(--accent) }
 #sidebar-tools #add-room { color:var(--accent) }
 #add-room .icon { width:23px; height:23px }
+#sidebar-search { flex:1; min-width:0; overflow:clip; opacity:0; visibility:hidden; translate:-8px 0 }
+#sidebar[data-searching] #sidebar-search { opacity:1; visibility:visible; translate:0 }
+#filter {
+  appearance:none; min-width:44px; height:44px; padding:0 4px; border:0;
+  background:transparent; caret-color:var(--accent);
+}
+#filter:focus { outline:var(--toolbar-outline, 2px solid var(--accent)); outline-offset:-2px }
+#create-title:focus-visible { outline:var(--toolbar-outline, 2px solid var(--accent)) }
 #drawer-fold { display:none }
 @media (prefers-reduced-motion:no-preference) {
-  #sidebar-search { transition:grid-template-rows .23s cubic-bezier(.24,.78,.3,1), opacity .16s ease, visibility 0s linear .23s }
-  #sidebar[data-searching] #sidebar-search { transition-delay:0s }
+  #sidebar-tools { transition:width .28s cubic-bezier(.28,.76,.24,1) }
+  #sidebar[data-searching] #sidebar-tools { transition:width .39s cubic-bezier(.2,.82,.16,1) }
+  #sidebar-search { transition:opacity .12s, translate .2s, visibility 0s linear .2s }
+  #sidebar[data-searching] #sidebar-search { transition:opacity .2s ease .05s, translate .32s ease-out, visibility 0s }
 }
 @media (max-width:760px) {
   #room-drawer #drawer-fold { display:inline-flex }
