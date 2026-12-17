@@ -388,3 +388,45 @@ fn older_code_authority_epoch_cannot_resurrect_a_stale_room_key() {
     ok(h, key(&latest), "chat_whoami", json!({}));
     denied(h, key(&k), "chat_whoami", json!({}), "UNAUTHORIZED");
 }
+
+#[test]
+fn room_key_repeated_post_check_ignores_invisible_own_text_but_preserves_idempotency() {
+    let h = &mut hub(":memory:");
+    let o = owner(h);
+    let browser = Auth::Session(o["session"].as_str().unwrap());
+    let ordinary = agent(h, "ai-scoped");
+    let ordinary = Auth::Agent(&ordinary);
+    let r = room(h, "private-boundary", false);
+    grant(h, &r, "ai-scoped", "write");
+    let post_with = |client_key: &str| json!({"room_id":r,"client_msg_id":client_key,"body":"Same text","epoch":0});
+    let old = ok(h, ordinary, "chat_send", post_with("first-ordinary"));
+    denied(
+        h,
+        ordinary,
+        "chat_send",
+        post_with("next-ordinary"),
+        "INVALID_INPUT",
+    );
+    let k = issue(h, browser, "ai-scoped", &r, "write", &V::Null);
+    let scoped = key(&k);
+    assert_eq!(ok(h, scoped, "chat_read", json!({}))["messages"], json!([]));
+    let body = post_with("first-scoped");
+    let sent = ok(h, scoped, "chat_send", body.clone());
+    assert_ne!(sent["seq"], old["seq"]);
+    assert_eq!(ok(h, scoped, "chat_send", body), sent);
+    denied(
+        h,
+        scoped,
+        "chat_send",
+        post_with("next-scoped"),
+        "INVALID_INPUT",
+    );
+    let mut tamper = post_with("next-scoped");
+    tamper["send_floor"] = sent["seq"].clone();
+    tamper["body"] = json!("Ordinarily permitted text");
+    denied(h, scoped, "chat_send", tamper, "INVALID_INPUT");
+    assert_eq!(
+        ok(h, ordinary, "chat_send", post_with("first-ordinary")),
+        old
+    );
+}

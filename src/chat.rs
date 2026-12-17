@@ -201,6 +201,18 @@ impl Call<'_> {
         state: &V,
         cost: &mut i64,
     ) -> Result<V> {
+        self.send_after_floor(id, session, a, state, cost, 0)
+    }
+
+    pub(super) fn send_after_floor(
+        &self,
+        id: &str,
+        session: Option<&str>,
+        a: &V,
+        state: &V,
+        cost: &mut i64,
+        dedup_floor: i64,
+    ) -> Result<V> {
         let room = text(a, "room_id", 64)?;
         self.room_access(id, room, true)?;
         let key = text(a, "client_msg_id", 128)?;
@@ -258,9 +270,13 @@ impl Call<'_> {
         extra.check_mentions(self.db, room)?;
         if id != OWNER {
             let last = format!(
-                "{MESSAGE} WHERE m.author_id=? AND m.room_id=? ORDER BY m.seq DESC LIMIT 1"
+                "{MESSAGE} WHERE m.author_id=? AND m.room_id=? AND m.seq>? ORDER BY m.seq DESC LIMIT 1"
             );
-            if let Some(old) = self.db.query(&last, json!([id, id, room]))?.first() {
+            if let Some(old) = self
+                .db
+                .query(&last, json!([id, id, room, dedup_floor]))?
+                .first()
+            {
                 if same(old)? {
                     return Err(Fault("INVALID_INPUT", "Repeated post"));
                 }

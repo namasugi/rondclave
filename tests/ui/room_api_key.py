@@ -126,6 +126,20 @@ def run(cloud):
             assert revoked.value.status==200
             assert wait.result(timeout=2)["error"]["code"]=="UNAUTHORIZED"
         assert call("chat_whoami",{},401)["error"]["code"]=="UNAUTHORIZED"
+
+        # The regular credential can see/retry its own old message, but a
+        # new scoped key must never get a content-equality signal about it.
+        msg={"room_id":room,"body":"Identical text","client_msg_id":"before-room-write-key","epoch":0}
+        prior=e2e.post("chat_send",msg,agent=a)
+        e2e.post("chat_send",{**msg,"client_msg_id":"ordinary-repeat"},agent=a,want=400)
+        w=own(page,"admin_issue_room_key",{"id":"scope-fixture","room_id":room,"permission":"write","expected_key_id":None})["token"]
+        newer={**msg,"client_msg_id":"scoped-after-issuance"}
+        delivered=e2e.post("chat_send",newer,agent=w)
+        assert delivered["seq"]>prior["seq"]
+        assert e2e.post("chat_send",newer,agent=w)==delivered
+        e2e.post("chat_send",{**newer,"client_msg_id":"scoped-repeat"},agent=w,want=400)
+        e2e.post("chat_send",{**newer,"client_msg_id":"scoped-tamper","body":"new text","send_floor":delivered["seq"]},agent=w,want=400)
+        assert e2e.post("chat_send",msg,agent=a)==prior
         assert not errors,errors
         print(("workerd" if cloud else "native")+" · room key WebAuthn UI and scopes PASS")
 

@@ -81,6 +81,7 @@ impl Call<'_> {
             session: None,
             agent: true,
             management_allowed: false,
+            send_floor: 0,
             presence_due: row["last_seen_at"].as_i64().unwrap_or(0) < self.now - 300,
         })
     }

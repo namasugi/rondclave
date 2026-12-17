@@ -170,6 +170,9 @@ struct Actor {
     session: Option<String>,
     agent: bool,
     management_allowed: bool,
+    // Effective history floor for a scoped send's duplicate decision.
+    // Never decoded from the JSON sent by the caller.
+    send_floor: i64,
     presence_due: bool,
 }
 
@@ -294,6 +297,7 @@ impl Call<'_> {
                 session,
                 agent: matches!(auth, Auth::Agent(_)),
                 management_allowed: matches!(auth, Auth::Agent(_)),
+                send_floor: 0,
                 presence_due,
             },
             op,
@@ -307,6 +311,7 @@ impl Call<'_> {
             session,
             agent,
             management_allowed,
+            send_floor,
             presence_due,
         } = actor;
         let owner = id == OWNER;
@@ -380,7 +385,7 @@ impl Call<'_> {
             "chat_wait" => self.read(&id,a,true,&state)?,
             "chat_upload" => self.upload(&id,session.as_deref().ok_or(FORBIDDEN)?,a,&state,&mut cost)?,
             "chat_cancel_upload" => self.cancel_upload(&id,session.as_deref().ok_or(FORBIDDEN)?,a,&mut cost)?,
-            "chat_send" => self.send(&id,session.as_deref(),a,&state,&mut cost)?,
+            "chat_send" => self.send_after_floor(&id,session.as_deref(),a,&state,&mut cost,send_floor)?,
             "chat_delete" => self.delete(&id,a,&state,&mut cost)?,
             "chat_mark_read" if agent => self.mark(&id,a,&mut cost)?,
             op if op.starts_with("inbox_") && self.db.inbox_host().is_some() => {

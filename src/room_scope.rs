@@ -85,6 +85,13 @@ impl Call<'_> {
             session: None,
             agent: true,
             management_allowed: false,
+            send_floor: match &paired.namespace {
+                ReplayNamespace::RoomKey(_) => paired.after,
+                // Keep the existing paired connector's behavior independent
+                // of the provider-neutral credential's new policy.
+                #[cfg(any(target_arch = "wasm32", test))]
+                ReplayNamespace::Muse(_) => 0,
+            },
             presence_due: false,
         };
         let mut args = a.clone();

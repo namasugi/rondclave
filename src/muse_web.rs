@@ -402,6 +402,7 @@ impl Call<'_> {
             session: None,
             agent: true,
             management_allowed: false,
+            send_floor: 0,
             presence_due: false,
         };
         if op == "pull" {
