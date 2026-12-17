@@ -34,6 +34,14 @@ def run():
             page = context.new_page()
             assert page.goto(e2e.origin + service).status == 401
             context.add_cookies([session])
+            # Verify the protected static bytes before opening either
+            # integration page or generating any credential.
+            for route, name in ((setup, "setup"), (service, "service")):
+                script = page.request.get(e2e.origin + route + ".js")
+                assert script.status == 200
+                assert script.headers["content-type"].startswith("text/javascript")
+                assert script.headers["cache-control"] == "no-store"
+                assert script.body() == Path(f"web/solid-muse-{name}.js").read_bytes()
             errors, csp = [], []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.add_init_script("""document.addEventListener('securitypolicyviolation',
