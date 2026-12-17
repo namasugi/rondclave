@@ -5,6 +5,7 @@ if [ ! -f node_modules/@simplewebauthn/server/package.json ]; then
     echo "Install Worker dependencies first: npm ci --ignore-scripts" >&2
     exit 1
 fi
+npm run --silent web:check
 cargo build --locked --release --lib --target wasm32-unknown-unknown
 mkdir -p cloud/build
 cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/rondclave.wasm" cloud/build/rondclave.wasm

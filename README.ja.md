@@ -81,7 +81,7 @@ stdioブリッジからHubへの通信は外向きのみです。Claude Duetな�
 
 ## Cloudflare
 
-`rclv`、Node.js 22以上、Wrangler 4を用意します。まずは**デプロイせず**にビルドを確認します。
+`rclv`、Node.js 22.12以上、Wrangler 4を用意します。まずは**デプロイせず**にビルドを確認します。
 
 ```sh
 rustup target add wasm32-unknown-unknown

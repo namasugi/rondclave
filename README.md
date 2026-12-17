@@ -81,7 +81,7 @@ The stdio bridge connects outbound. For a scheduled client such as Claude Duet, 
 
 ## Cloudflare
 
-With `rclv` installed, Node.js 22+ and Wrangler 4, check the bundle **without deploying**:
+With `rclv` installed, Node.js 22.12+ and Wrangler 4, check the bundle **without deploying**:
 
 ```sh
 rustup target add wasm32-unknown-unknown

@@ -4,10 +4,24 @@
   "type": "module",
   "license": "MIT",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   },
   "dependencies": {
     "@simplewebauthn/server": "14.2.0",
     "oauth4webapi": "3.8.9"
+  },
+  "scripts": {
+    "web:build": "node scripts/build-web-ui.mjs",
+    "web:check": "node scripts/build-web-ui.mjs --check",
+    "web:types": "tsc -p frontend/tsconfig.json"
+  },
+  "devDependencies": {
+    "@babel/core": "7.29.20",
+    "@solidjs/babel-plugin": "2.0.4",
+    "@solidjs/vite-plugin": "3.0.1",
+    "@solidjs/web": "2.0.5",
+    "solid-js": "2.0.5",
+    "typescript": "7.0.2",
+    "vite": "8.4.4"
   }
 }

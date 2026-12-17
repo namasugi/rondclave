@@ -55,8 +55,8 @@ def next_build(first):
     stamp = Path("cloud/build/web-release.json")
     assert json.loads(stamp.read_bytes()) == first  # identical inputs, identical identity
     # We only mutate a temporary fixture copy, never the running checkout.
-    style = Path("web/style.css")
-    style.write_bytes(style.read_bytes() + b"\n/* isolated UI release test */\n")
+    source = Path("frontend/src/entry.ts")
+    source.write_bytes(source.read_bytes() + b"\n/* isolated UI release test */\n")
     subprocess.run(["node", "scripts/stamp-web-release.mjs"], check=True)
     target = json.loads(stamp.read_bytes())
     assert first["version"] == target["version"] and first["build"] != target["build"]
@@ -82,7 +82,7 @@ def disposable_tree():
     root = Path.cwd()
     with tempfile.TemporaryDirectory(prefix="rclv-update-ui-") as scratch:
         copy = Path(scratch)
-        for name in ("scripts", "src", "cloud", "web"):
+        for name in ("scripts", "src", "cloud", "web", "frontend"):
             shutil.copytree(root / name, copy / name, ignore=shutil.ignore_patterns("build"))
         for name in ("Cargo.toml", "Cargo.lock", "package.json", "package-lock.json", "wrangler.jsonc"):
             shutil.copy(root / name, copy / name)

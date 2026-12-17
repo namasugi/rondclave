@@ -245,6 +245,7 @@ fn header(req: &Request, key: &'static str) -> String {
         val.to_string()
     }
 }
+const SOLID_UI: &str = include_str!("../web/solid-ui.js");
 const WEB_APP: &str = include_str!("../web/app.js");
 
 fn web_release() -> &'static str {
@@ -253,6 +254,7 @@ fn web_release() -> &'static str {
     RELEASE.get_or_init(|| {
         let mut hash = Sha256::new();
         for asset in [
+            SOLID_UI.as_bytes(),
             WEB_APP.as_bytes(),
             include_bytes!("../web/index.html"),
             include_bytes!("../web/access.js"),
@@ -407,7 +409,7 @@ fn handle(mut req: Request, state: &Shared) {
             ),
             "/app.js" => {
                 let script = format!(
-                    "'use strict';\nconst runningAppRelease = {};\n{WEB_APP}",
+                    "'use strict';\nconst runningAppRelease = {};\n{SOLID_UI}\n{WEB_APP}",
                     web_release(),
                 );
                 return respond(req, 200, "text/javascript; charset=utf-8", script, None);

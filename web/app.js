@@ -48,6 +48,13 @@ function releaseFrom(value) {
     typeof value.build === 'string' && /^[0-9a-f]{64}$/.test(value.build) ? value : null;
 }
 
+// Render stable settings DOM before binding the existing device and form controllers.
+const settingsPages = RondclaveUi.settingsPages;
+const settingsView = RondclaveUi.mountSettings($('management'), {
+  open: next => showManagement(next),
+  close: () => closeManagement()
+});
+
 function isOwner() { return me?.role === 'owner'; }
 function canWrite(room) { return room?.can_write === true && !room.archived; }
 function scope(room) { return room.visibility === 'private' ? 'プライベート' : 'オープン'; }
@@ -377,7 +384,7 @@ async function checkControl() {
     if (profileRead === accountVersion) displayAccount(state);
     appUpdate.observe(state.web_release);
     showControl(state);
-    if (isOwner() && badgeVersion === inboxVersion && !inbox.open && managePanel !== 'agents')
+    if (isOwner() && badgeVersion === inboxVersion && !inbox.open && settingsView.route() !== 'agents')
       showBadge(state.pending_count);
     return state;
   } catch {
@@ -420,7 +427,7 @@ function clearToken() {
   $('issued').hidden = true;
 }
 
-let managePanel, titleTimer, managementPageEntry;
+let titleTimer, managementPageEntry;
 const management = $('management'), createDialog = $('create-dialog');
 const inbox = $('notifications');
 const createMotion = sheetMotion($('create'), $('create-grip'), dismissCreate, {
@@ -433,7 +440,7 @@ const inboxMotion = sheetMotion($('inbox-card'), $('inbox-grip'), closeInbox, {
 
 const manageMotion = sheetMotion($('manage-card'), $('manage-grip'), closeManagement, {
   scroll: $('manage-card'), shade: management.querySelector('.layer-shade'), origin: () => $('sidebar-manage'),
-  canBack: () => !!managePanel && managePanel !== 'settings' && !settingsBack.settling,
+  canBack: () => !!settingsView.route() && settingsView.route() !== 'settings' && !settingsBack.settling,
   back: {
     preview: distance => settingsBack.reveal(distance),
     settle: accepted => settingsBack.settle(accepted)
@@ -453,13 +460,6 @@ function placeAlert() {
     createDialog.open ? 'create-grip' : 'control-note';
   $(target).after($('alert'));
 }
-const settingsPages = {
-  settings: { title: '設定' },
-  agents: { title: '参加者', trigger: 'manage-people', owner: true },
-  'settings-security': { title: 'パスキーとロック', trigger: 'open-settings-security' },
-  'settings-archive': { title: 'アーカイブ', trigger: 'open-settings-archive', owner: true },
-  'settings-data': { title: 'ログとAI投稿', trigger: 'open-settings-data', owner: true }
-};
 const settingsHeading = installSettingsHeading();
 function installSettingsHeading() {
   const heading = $('settings-title'), label = $('settings-title-label');
@@ -523,9 +523,10 @@ function installSettingsHeading() {
     heading.setAttribute('data-animating', '');
     incoming.onfinish = () => { if (next === label.textContent) reset(); };
   }
-  function set(next, animate) {
+  function set(nextPage, animate) {
+    const next = settingsPages[nextPage].title;
     if (animate) stage(next, 218);
-    label.textContent = next;
+    settingsView.setRoute(nextPage);
     if (layers && (layers.next !== next || layers.incoming.playState === 'finished')) reset();
   }
   reducedInkMotion.addEventListener('change', reset);
@@ -549,7 +550,7 @@ function installSettingsBack() {
     child.style.removeProperty('translate');
     parent.style.removeProperty('translate');
     parent.style.removeProperty('opacity');
-    parent.hidden = managePanel !== 'settings';
+    parent.hidden = settingsView.route() !== 'settings';
     parent.inert = false;
     parent.removeAttribute('aria-hidden');
     pages.removeAttribute('data-settings-settling');
@@ -566,7 +567,7 @@ function installSettingsBack() {
   function reveal(distance) {
     if (reducedInkMotion.matches || !pages.animate || !pages.clientWidth || outgoing) return;
     if (!child) {
-      child = $(managePanel);
+      child = $(settingsView.route());
       managementPageEntry?.cancel();
       child.setAttribute('data-settings-sliding', '');
       parent.inert = true;
@@ -599,23 +600,20 @@ function installSettingsBack() {
   return { reveal, settle, reset: cleanup, get settling() { return !!outgoing; } };
 }
 function leaveManagementPage() {
-  if (managePanel === 'agents') { clearToken(); clearInvite(); clearAccess(); }
-  else if (managePanel === 'settings') { resetProfileForm(); closeProfileEditor(); }
-  else if (managePanel === 'settings-archive') roomManagement.leaveArchive();
+  if (settingsView.route() === 'agents') { clearToken(); clearInvite(); clearAccess(); }
+  else if (settingsView.route() === 'settings') { resetProfileForm(); closeProfileEditor(); }
+  else if (settingsView.route() === 'settings-archive') roomManagement.leaveArchive();
 }
 function showManagement(next, toolbarSource, animateEntry = true) {
   const page = settingsPages[next];
-  if (!me || !page || (page.owner && !isOwner()) || manageMotion.closing || managePanel === next) return;
+  if (!me || !page || (page.owner && !isOwner()) || manageMotion.closing || settingsView.route() === next) return;
   settingsBack.reset();
   managementPageEntry?.cancel();
   ++pageVersion;
-  const previous = managePanel, returning = next === 'settings' && !!previous;
+  const previous = settingsView.route(), returning = next === 'settings' && !!previous;
   leaveManagementPage();
-  managePanel = next;
-  $('manage-back').hidden = next === 'settings';
   const title = $('settings-title');
-  settingsHeading.set(page.title, !!previous && management.open && animateEntry);
-  Object.keys(settingsPages).forEach(id => { $(id).hidden = id !== next; });
+  settingsHeading.set(next, !!previous && management.open && animateEntry);
   const content = $(next).querySelector('.content');
   clearNotice();
   if (!returning) content.scrollTop = 0;
@@ -640,12 +638,11 @@ function clearManagement() {
   settingsHeading.reset();
   managementPageEntry?.cancel();
   manageMotion.reset();
-  if (!managePanel) return;
+  if (!settingsView.route()) return;
   ++pageVersion;
   leaveManagementPage();
-  managePanel = null;
   management.close();
-  Object.keys(settingsPages).forEach(id => { $(id).hidden = true; });
+  settingsView.setRoute();
   clearNotice();
   placeAlert();
 }
@@ -659,13 +656,11 @@ function closeManagement() {
 bindLayer(management, closeManagement);
 management.oncancel = e => {
   e.preventDefault();
-  if (managePanel && managePanel !== 'settings') showManagement('settings');
+  if (settingsView.route() && settingsView.route() !== 'settings') showManagement('settings');
   else closeManagement();
 };
 bindLayer(createDialog, dismissCreate);
 bindLayer(inbox, closeInbox);
-$('close-manage').onclick = closeManagement;
-$('manage-back').onclick = () => showManagement('settings');
 
 // One seam and one easing curve for the three adjacent faces:
 // sidebar → conversation → room information. The feed stays mounted.
@@ -807,9 +802,6 @@ function toolbarPress(button) {
 all('#sidebar [data-open]').forEach(b => {
   b.onclick = () => showManagement(b.dataset.open, toolbarPress(b));
 });
-for (const [id, { trigger }] of Object.entries(settingsPages)) {
-  if (trigger) $(trigger).onclick = () => showManagement(id);
-}
 $('drawer-fold').onclick = () => roomDrawer.close();
 
 const sidebar = $('sidebar'), searchTray = $('sidebar-search'), searchToggle = $('sidebar-search-toggle');
@@ -1787,7 +1779,7 @@ function installRoomManagement() {
 
   function openArchive(id) {
     const room = find(id, true);
-    if (!room?.archived || !isOwner() || managePanel !== 'settings-archive' || manageMotion.closing ||
+    if (!room?.archived || !isOwner() || settingsView.route() !== 'settings-archive' || manageMotion.closing ||
         !Number.isSafeInteger(room.room_version) || busy || context) return;
     const live = active && !active.archive ? active : null;
     const top = $('feed').getBoundingClientRect().top;
@@ -1802,14 +1794,14 @@ function installRoomManagement() {
     };
     settingsBack.reset();
     manageMotion.close(() => {
-      if (managePanel !== 'settings-archive' || archive.session !== sessionVersion || !isOwner()) return;
+      if (settingsView.route() !== 'settings-archive' || archive.session !== sessionVersion || !isOwner()) return;
       clearManagement();
       void openRoom(room, undefined, { archive });
     });
   }
   function focusArchiveOnReturn(target) {
     archiveFocus = target;
-    if (managePanel === 'settings-archive' && archiveLoaded) restoreArchiveFocus();
+    if (settingsView.route() === 'settings-archive' && archiveLoaded) restoreArchiveFocus();
   }
   function restoreArchiveFocus() {
     if (!archiveFocus) return;
@@ -1820,13 +1812,13 @@ function installRoomManagement() {
   }
 
   async function loadArchived() {
-    if (managePanel !== 'settings-archive' || !isOwner()) return;
+    if (settingsView.route() !== 'settings-archive' || !isOwner()) return;
     if (!archiveList.childElementCount) archiveList.append(el('p', 'subtle', '読み込み中…'));
     const version = ++archiveVersion, session = sessionVersion;
     try {
       const list = await api('admin_archived_rooms');
       if (!Array.isArray(list) || list.some(room => room.archived !== true)) throw new Error('archive');
-      if (session !== sessionVersion || version !== archiveVersion || managePanel !== 'settings-archive') return;
+      if (session !== sessionVersion || version !== archiveVersion || settingsView.route() !== 'settings-archive') return;
       if (archiveLoaded && JSON.stringify(list) === JSON.stringify(archived)) return restoreArchiveFocus();
       archiveLoaded = true;
       archived = list;
@@ -1845,7 +1837,7 @@ function installRoomManagement() {
       if (!list.length) archiveList.append(el('p', 'subtle', '保管した部屋はありません。'));
       restoreArchiveFocus();
     } catch (e) {
-      if (session !== sessionVersion || version !== archiveVersion || managePanel !== 'settings-archive') return;
+      if (session !== sessionVersion || version !== archiveVersion || settingsView.route() !== 'settings-archive') return;
       archived = [];
       archiveLoaded = false;
       archiveList.replaceChildren(el('p', 'danger', explain(e)));
@@ -2346,7 +2338,7 @@ async function saveAvatar(clear) {
     setProfile(me.id, result.avatar_version);
     if (version === profileVersion) {
       resetProfileForm();
-      if (management.open && managePanel === 'settings') $('avatar-pick').focus({ preventScroll: true });
+      if (management.open && settingsView.route() === 'settings') $('avatar-pick').focus({ preventScroll: true });
       $('avatar-status').textContent = clear ? '自分のアイコンを解除しました。' : '自分のアイコンを保存しました。';
     }
   } catch {
@@ -2414,7 +2406,7 @@ function focusAvatarChoice(index) {
   avatarChoices[index].focus({ preventScroll: true });
 }
 function openAvatarMenu(trigger, reset, index = 0) {
-  if (!me || editingProfile || !management.open || manageMotion.closing || managePanel !== 'settings' ||
+  if (!me || editingProfile || !management.open || manageMotion.closing || settingsView.route() !== 'settings' ||
       avatarMenu.open || trigger.hidden || (reset && !profiles.has(me.id))) return;
   avatarMenuTrigger = trigger;
   avatarMenu.setAttribute('aria-label', reset ? 'アイコンを解除' : 'アイコン画像');
@@ -2505,7 +2497,7 @@ for (const [i, field] of avatarInputs.entries()) {
     const scope = start;
     start = null;
     if (file && scope?.session === sessionVersion && scope.profile === profileVersion &&
-        management.open && managePanel === 'settings') void stageAvatar(file);
+        management.open && settingsView.route() === 'settings') void stageAvatar(file);
   };
   field.addEventListener('cancel', () => { start = null; });
 }
@@ -5031,11 +5023,11 @@ lockControl.onchange = async () => {
 // A current key cannot be removed from this session.
 let keyVersion = 0;
 async function loadKeys() {
-  if (managePanel !== 'settings-security' || !me) return;
+  if (settingsView.route() !== 'settings-security' || !me) return;
   const version = ++keyVersion;
   try {
     const list = await api('my_passkeys');
-    if (version !== keyVersion || managePanel !== 'settings-security') return;
+    if (version !== keyVersion || settingsView.route() !== 'settings-security') return;
     const nodes = list.map(key => {
       const row = el('div', 'access-row key-row');
       const details = el('div');
@@ -5057,7 +5049,7 @@ async function loadKeys() {
     });
     $('key-list').replaceChildren(...nodes);
   } catch {
-    if (version === keyVersion && managePanel === 'settings-security') {
+    if (version === keyVersion && settingsView.route() === 'settings-security') {
       $('key-list').replaceChildren(el('p', 'danger', 'パスキーの一覧を読み込めません。更新してください。'));
     }
   }
@@ -5109,7 +5101,7 @@ $('invite').onsubmit = event => {
   void run(async () => {
     try {
       const result = await api('admin_invite', { permission });
-      if (pageVersion !== version || managePanel !== 'agents') return;
+      if (pageVersion !== version || settingsView.route() !== 'agents') return;
       if (!result?.id || !/^[a-f0-9]{64}$/.test(result.token) || !Number.isSafeInteger(result.expires)) {
         throw new Error('invite');
       }
@@ -5146,7 +5138,7 @@ function issuedLink(invite) {
       if (invite.id === inviteId) clearInvite();
       notice('招待を取り消しました。');
     } finally {
-      if (managePanel === 'agents') await loadAgents();
+      if (settingsView.route() === 'agents') await loadAgents();
     }
   }));
   return row;
@@ -5181,7 +5173,7 @@ function closeInbox() {
     (trigger?.getClientRects().length ? trigger : management.open ? $('close-manage') :
       $(phone.matches ? 'open-drawer' : 'bell'))
       .focus({ preventScroll: true });
-    if (managePanel === 'agents') void run(loadAgents);
+    if (settingsView.route() === 'agents') void run(loadAgents);
     if (active) void run(() => mark(active));
   });
 }
@@ -5452,7 +5444,7 @@ function requestRow(invite) {
     } finally {
       if (session === sessionVersion && isOwner()) {
         if (inbox.open) await loadInbox();
-        else if (managePanel === 'agents') await loadAgents();
+        else if (settingsView.route() === 'agents') await loadAgents();
         else await checkControl();
       }
       approve.disabled = reject.disabled = false;
@@ -5979,7 +5971,7 @@ async function manage(op, data) {
       $('inbox-agent').value = '';
     }
     if (result.token) {
-      if (managePanel !== 'agents' || pageVersion !== originPage) return notice('発行したトークンを破棄しました。「参加者」で再発行してください。');
+      if (settingsView.route() !== 'agents' || pageVersion !== originPage) return notice('発行したトークンを破棄しました。「参加者」で再発行してください。');
       $('token-heading').textContent = '@' + result.id + ' のトークン';
       const origin = location.protocol === 'http:' && location.hostname === 'localhost'
         ? location.origin.replace('localhost', '127.0.0.1') : location.origin;
@@ -6068,7 +6060,7 @@ async function loadAgents() {
   if (!isOwner()) return;
   const version = ++rosterVersion;
   const [list, access] = await Promise.all([api('admin_agents'), api('admin_access')]);
-  if (version !== rosterVersion || managePanel !== 'agents') return;
+  if (version !== rosterVersion || settingsView.route() !== 'agents') return;
   drawAccess(access, list);
   // Key by the stable ID. A live refresh must not detach an in-progress
   // edit, including when an agent changes its own name at the same time.
@@ -6268,9 +6260,9 @@ async function refreshView() {
   }
   roomManagement.refreshSearch();
   if (inbox.open) await loadInbox();
-  else if (managePanel === 'agents') await loadAgents();
-  else if (managePanel === 'settings-security') await loadKeys();
-  else if (managePanel === 'settings-archive') await roomManagement.loadArchived();
+  else if (settingsView.route() === 'agents') await loadAgents();
+  else if (settingsView.route() === 'settings-security') await loadKeys();
+  else if (settingsView.route() === 'settings-archive') await roomManagement.loadArchived();
   if (version !== syncVersion || !me) return;
   const view = active;
   if (view?.archive) {
