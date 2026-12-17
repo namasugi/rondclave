@@ -2766,7 +2766,7 @@ function closeActions(restore = false) {
   if (active && !active.historical) active.following = atBottom();
   if (restore) owner.focus({ preventScroll: true });
 }
-function startReference(view, msg, quote, focus = true) {
+function startReference(view, msg, quote) {
   if (active !== view || !canWrite(view.room) || !view.entries.has(msg.seq) || msg.kind === 'deleted') return;
   const draft = view.draft;
   if (draft.attempt || draft.sending) return notice('送信結果を確認してください。');
@@ -2779,7 +2779,7 @@ function startReference(view, msg, quote, focus = true) {
     view.following = false;
   }
   updateComposer();
-  if (focus) $('body').focus({ preventScroll: true });
+  $('body').focus({ preventScroll: true });
   if (!quote) alignReply();
 }
 
@@ -3360,7 +3360,9 @@ document.addEventListener('pointerup', e => {
   const commits = g.cue && canSwipeReply() && active === g.view && g.row.isConnected &&
     dx >= g.distance && dx > 1.6 * Math.abs(e.clientY - g.y);
   stopReplyGesture(true);
-  if (commits) startReference(g.view, g.msg, false, false);
+  // Keep focus in the trusted release event: iOS only opens the software
+  // keyboard for this focus while handling the touch, not after an animation.
+  if (commits) startReference(g.view, g.msg, false);
 });
 document.addEventListener('pointercancel', () => stopReplyGesture(true));
 document.addEventListener('lostpointercapture', e => {

@@ -42,6 +42,12 @@ def exercise(page, session):
     get("#pick").set_input_files({"name": "memo.txt", "mimeType": "text/plain", "buffer": b"keep draft"})
     expect(get("#draft-files")).to_contain_text("memo.txt")
     cdp = None if "--webkit" in sys.argv else page.context.new_cdp_session(page)
+    # Real iOS input assistance requires the editable field to be focused
+    # within the release event, not a later frame or a compatibility click.
+    page.evaluate("""() => document.addEventListener('pointerup', e => {
+        if (e.pointerType === 'touch')
+            window.replyRelease = { focused: document.activeElement === $('body'), trusted: e.isTrusted };
+    })""")
 
     def row(seq):
         return get(f"#msg-{seq}")
@@ -81,6 +87,7 @@ def exercise(page, session):
                 expect(row(seq).locator(".reply-gesture-cue[data-ready]")).to_be_visible()
                 expect(tray).to_be_hidden()
                 expect(drawer).to_be_hidden()
+                expect(field).not_to_be_focused()
         if duplicate:
             dispatch("Start", dx, dy, True)
         dispatch("Cancel" if cancel else "End", dx, dy)
@@ -109,10 +116,12 @@ def exercise(page, session):
     expect(tray).to_be_hidden()
     drag(first, [(8,22),(20,86)])
     expect(tray).to_be_hidden()
+    expect(field).not_to_be_focused()
 
     drag(first, [(64,0),(80,1)], expect_ready=True)
     expect(label).to_contain_text("最初の会話")
-    expect(field).not_to_be_focused()
+    expect(field).to_be_focused()
+    assert page.evaluate("window.replyRelease") == {"focused": True, "trusted": cdp is not None}
     expect(field).to_have_value("消さない下書き")
     expect(get("#draft-files")).to_contain_text("memo.txt")
     aimed(first)
