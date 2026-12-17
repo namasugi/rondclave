@@ -17,7 +17,7 @@ def exercise(page, session):
     get = page.locator
     dialog, card = get("#management"), get("#manage-card")
     title, label = get("#settings-title"), get("#settings-title-label")
-    back, close = get("#manage-back"), get("#close-manage")
+    back, close, emblem = get("#manage-back"), get("#close-manage"), get("#settings-mark")
     child = get("#open-settings-security")
 
     def idle():
@@ -39,11 +39,16 @@ def exercise(page, session):
         page.set_viewport_size({"width": width, "height": 780})
         at_rest("設定")
         expect(back).to_be_hidden()
+        expect(emblem).to_be_visible()
+        mark, text = emblem.bounding_box(), label.bounding_box()
+        assert 5 < text["x"] - mark["x"] - mark["width"] < 18, (mark, text)
         assert dialog.get_by_role("button", name="設定に戻る").count() == 0
         reference = anchors()
         child.tap()
         at_rest("パスキーとロック")
         expect(title).to_be_focused()
+        expect(emblem).to_be_hidden()
+        expect(back).to_be_visible()
         assert all(abs(a - b) < 1 for a, b in zip(reference, anchors())), (reference, anchors())
         back.tap()
         at_rest("設定")

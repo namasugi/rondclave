@@ -48,8 +48,8 @@ function CreateRoom(props: { hint(): MessageKey; submitLabel(): MessageKey }) {
     <form id="create" class="layer-card" hidden>
       {/* Autofocus the heading, never the text fields or their mobile keyboard. */}
       <div class="grip" id="create-grip">
-        <h2 id="create-title" tabindex="-1" autofocus>{t("room.createTitle")}</h2>
         <svg id="create-mark" class="icon surface-header-mark" aria-hidden="true"><use href="#plus"/></svg>
+        <h2 id="create-title" tabindex="-1" autofocus>{t("room.createTitle")}</h2>
       </div>
       <label>{t("common.name")}<input id="room-name" maxlength="80" required autocomplete="off" /></label>
       <label>{t("room.topicOptional")}<textarea id="topic" maxlength="500" rows="2"></textarea></label>

@@ -94,7 +94,7 @@ def exercise(page, session):
 
     def anchored(panel, trigger):
         box, source = panel.bounding_box(), trigger.bounding_box()
-        assert abs(box["y"] - source["y"] - source["height"] - 8) <= 2, (box, source)
+        assert abs(box["y"] - source["y"]) <= 2, (box, source)
         assert box["x"] <= source["x"] + source["width"] / 2 <= box["x"] + box["width"], (box, source)
 
     def opened():
@@ -298,7 +298,7 @@ def exercise(page, session):
         n.scrollTop = 0;
         await new Promise(requestAnimationFrame);
     }""")
-    drag("#inbox-scroll h3", 108)
+    drag("#invite-inbox-title", 108)
     expect(inbox).to_be_visible()
     drag("#inbox-grip", -63, step=.058)
     closed()

@@ -60,7 +60,9 @@ def exercise(page, session):
         page.tap("#bell")
         expect(get("#notifications")).to_be_visible()
         get("#inbox-card").evaluate("e => Promise.allSettled(e.getAnimations().map(a => a.finished))")
-        assert get("#inbox-card").bounding_box()["y"] >= inset + 52
+        card, source = get("#inbox-card").bounding_box(), get("#bell").bounding_box()
+        assert abs(card["y"] - source["y"]) < 1 and card["y"] >= inset + 7, (card, source)
+        assert card["y"] + card["height"] > source["y"] + source["height"], (card, source)
         page.tap("#close-inbox")
         expect(get("#notifications")).to_be_hidden()
         expect(get("#bell")).to_be_focused()

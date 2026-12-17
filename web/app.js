@@ -2459,24 +2459,18 @@ function closeAvatarMenu(restore = true) {
   }
 }
 function placeAvatarMenu() {
-  if (!avatarMenu.open || !avatarMenuTrigger) return;
+  if (!avatarMenu.open || !avatarMenuTrigger || !window.RondclaveSurface?.bounds) return;
   const trigger = avatarMenuTrigger.getBoundingClientRect(), frame = avatarMenu.getBoundingClientRect();
-  const viewport = window.visualViewport, css = getComputedStyle(document.documentElement);
-  const inset = name => parseFloat(css.getPropertyValue(name)) || 0;
-  const left = Math.max(frame.left, (viewport?.offsetLeft || 0) + inset('--panel-safe-left')) + 8;
-  const right = Math.min(frame.right, (viewport?.offsetLeft || 0) + (viewport?.width || innerWidth) - inset('--panel-safe-right')) - 8;
-  const top = Math.max(frame.top, (viewport?.offsetTop || 0) + inset('--safe-top')) + 8;
-  const bottom = Math.min(frame.bottom, (viewport?.offsetTop || 0) + (viewport?.height || innerHeight) - inset('--bottom')) - 8;
-  const upper = Math.max(top, Math.min(bottom, trigger.top - 6));
-  const lower = Math.max(top, Math.min(bottom, trigger.bottom + 6));
-  const above = bottom - lower < avatarMenuSurface.scrollHeight && upper - top > bottom - lower;
-  const width = Math.min(avatarReset.hidden ? 194 : 250, Math.max(0, right - left));
-  const x = Math.max(left, Math.min(trigger.left, right - width));
+  const { bounds, vertical, clamp } = window.RondclaveSurface;
+  const areas = bounds(frame);
+  const { above, edge, space } = vertical(areas, trigger, avatarMenuSurface.scrollHeight);
+  const width = Math.min(avatarReset.hidden ? 194 : 250, Math.max(0, areas.right - areas.left));
+  const x = clamp(trigger.left, areas.left, areas.right - width);
   avatarMenuSurface.style.width = width + 'px';
   avatarMenuSurface.style.left = x - frame.left + 'px';
-  avatarMenuSurface.style.top = above ? 'auto' : lower - frame.top + 'px';
-  avatarMenuSurface.style.bottom = above ? frame.bottom - upper + 'px' : 'auto';
-  avatarMenuSurface.style.maxHeight = Math.max(0, above ? upper - top : bottom - lower) + 'px';
+  avatarMenuSurface.style.top = above ? 'auto' : edge - frame.top + 'px';
+  avatarMenuSurface.style.bottom = above ? frame.bottom - edge + 'px' : 'auto';
+  avatarMenuSurface.style.maxHeight = space + 'px';
 }
 function followAvatarMenu() {
   if (!avatarMenu.open || avatarMenuFrame) return;
@@ -2983,10 +2977,19 @@ function placeAttachmentMenu() {
   const room = $('room');
   if (!canWrite(active?.room) || !room.getClientRects().length || room.inert ||
       $('room-drawer').open || roomInfo.visible) return closeAttachmentMenu();
-  const top = Math.max(room.getBoundingClientRect().top, window.visualViewport?.offsetTop || 0);
-  const safe = parseFloat(getComputedStyle($('app')).paddingTop) || 0;
-  const space = attachmentAnchor.getBoundingClientRect().top - top - safe - 14;
-  attachmentMenu.style.setProperty('--attach-space', Math.max(0, space) + 'px');
+  if (!window.RondclaveSurface?.bounds) return;
+  const { bounds, vertical, clamp } = window.RondclaveSurface;
+  const anchor = attachmentAnchor.getBoundingClientRect();
+  const trigger = attachmentTrigger.getBoundingClientRect();
+  const areas = bounds(room.getBoundingClientRect());
+  const { above, edge, space } = vertical(areas, trigger, attachmentMenu.scrollHeight, true);
+  const width = Math.min(178, Math.max(0, areas.right - areas.left));
+  const x = clamp(trigger.left - 4, areas.left, areas.right - width);
+  Object.assign(attachmentMenu.style, {
+    width: width + 'px', left: x - anchor.left + 'px', maxHeight: space + 'px',
+    top: above ? 'auto' : edge - anchor.top + 'px',
+    bottom: above ? anchor.bottom - edge + 'px' : 'auto'
+  });
 }
 
 function fitAttachmentMenu() {
@@ -7039,30 +7042,23 @@ $('hide-keys').onclick = () => $('body').blur();
 // Open from a compact header, expand quickly, then settle. Translate and
 // scale are independent of the transform used to position the emoji picker.
 function anchorSheet(panel, frame, origin) {
-  const gap = 8;
-  let frameId = 0, until = 0, observer, running = false;
+  let frameId = 0, until = 0, observer, running = false, above = false;
   function place() {
+    if (!window.RondclaveSurface?.bounds) return;
     const container = frame.getBoundingClientRect();
     const trigger = origin()?.getBoundingClientRect();
-    const vp = window.visualViewport;
-    const css = getComputedStyle(document.documentElement);
-    const safe = name => parseFloat(css.getPropertyValue(name)) || 0;
-    const left = Math.max(container.left, (vp?.offsetLeft || 0) + safe('--panel-safe-left')) + gap;
-    const right = Math.min(container.right, (vp?.offsetLeft || 0) + (vp?.width || innerWidth) - safe('--panel-safe-right')) - gap;
-    const top = Math.max(container.top, (vp?.offsetTop || 0) + safe('--safe-top')) + gap;
-    const bottom = Math.min(container.bottom, (vp?.offsetTop || 0) + (vp?.height || innerHeight) - safe('--bottom')) - gap;
-    const max = (value, lo, hi) => Math.max(lo, Math.min(value, hi));
-    const width = Math.max(0, Math.min(420, right - left));
-    const y = trigger?.height ? max(trigger.bottom + gap, top, bottom) : top;
-    const upper = trigger?.height ? max(trigger.top - gap, top, bottom) : top;
-    const above = bottom - y < 150 && upper - top > bottom - y;
-    const x = max((trigger?.right || right) - width, left, right - width);
+    const { bounds, vertical, clamp } = window.RondclaveSurface;
+    const areas = bounds(container);
+    const width = Math.max(0, Math.min(420, areas.right - areas.left));
+    const position = vertical(areas, trigger?.height ? trigger : null, 154);
+    above = position.above;
+    const x = clamp((trigger?.right || areas.right) - width, areas.left, areas.right - width);
     const vars = {
       '--panel-left': x - container.left + 'px',
-      '--panel-top': above ? 'auto' : y - container.top + 'px',
-      '--panel-bottom': above ? container.bottom - upper + 'px' : 'auto',
+      '--panel-top': above ? 'auto' : position.edge - container.top + 'px',
+      '--panel-bottom': above ? container.bottom - position.edge + 'px' : 'auto',
       '--panel-width': width + 'px',
-      '--panel-height': Math.max(0, above ? upper - top : bottom - y) + 'px'
+      '--panel-height': position.space + 'px'
     };
     for (const [key, value] of Object.entries(vars)) {
       if (panel.style.getPropertyValue(key) !== value) panel.style.setProperty(key, value);
@@ -7084,6 +7080,7 @@ function anchorSheet(panel, frame, origin) {
   window.visualViewport?.addEventListener('resize', resized);
   window.visualViewport?.addEventListener('scroll', resized);
   return {
+    get above() { return above; },
     start() {
       running = true;
       if (typeof ResizeObserver !== 'undefined') {
@@ -7114,7 +7111,6 @@ function toolbarFrame(rect, source, x = 0, y = x) {
 function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark, mobile = phone, blocked, back, canBack } = {}) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const attached = anchor && anchorSheet(panel, anchor, origin);
-  const direction = attached ? -1 : 1;
   let motion, dim, size, start, carried, closing = false, fold, fromTrigger = false, pressed;
   const contents = [];
   function clearContents() {
@@ -7155,7 +7151,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     const compact = toolbarFrame(rect, source);
     fromTrigger = !!compact;
     if (fromTrigger) fold = compact;
-    else if (attached) fold = { translate: '0 -18px', scale: '.92', opacity: 0 };
+    else if (attached) fold = { translate: attached.above ? '0 18px' : '0 -18px', scale: '.92', opacity: 0 };
     else if (fromBelow) fold = { translate: '0 ' + Math.ceil(panel.offsetHeight + 2) + 'px', scale: '1', opacity: 1 };
     else fold = { translate: '0 12px', scale: '.94', opacity: 0 };
     if (still()) return;
@@ -7211,9 +7207,10 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
       end = { ...toolbarFrame(panel.getBoundingClientRect(), target), opacity: .35 };
       fadeContents(false);
     } else if (attached) {
-      // An upward swipe should continue with the finger, not reverse course
-      // horizontally towards a bell.
-      end = { translate: '0 ' + -Math.max(32, y + 18) + 'px', scale: '1', opacity: 0 };
+      // Continue the grip's swipe away from the card, not back sideways
+      // towards the bell. The pressed edge may be above or below the card.
+      const direction = start?.direction ?? (attached.above ? 1 : -1);
+      end = { translate: '0 ' + direction * Math.max(32, y + 18) + 'px', scale: '1', opacity: 0 };
     } else if (mobile.matches) {
       end = { translate: '0 ' + Math.ceil(panel.offsetHeight + 4) + 'px', scale: '1', opacity: 1 };
     } else end = fold || { translate: '0 32px', scale: '.95', opacity: 0 };
@@ -7251,19 +7248,21 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     if (interactive && !archiveRow) return;
     if (start) cancel();
     const handle = grip.contains(target);
-    // Upward finger movement belongs to the scrolling list, not the upper
-    // sheet. Only its dedicated handle can dismiss it in that direction.
+    // Scrolling the notice list never dismisses it; only the grip owns
+    // its vertical dismissal, back towards the edge it opened from.
+    const direction = attached && !attached.above ? -1 : 1;
     const body = !attached && scroll?.contains(target) && getSelection()?.isCollapsed;
-    const downward = handle || (!interactive && body && scroll.scrollTop <= 1 && !(target.closest('.content')?.scrollTop > 1));
+    const vertical = handle || (!interactive && body && scroll.scrollTop <= 1 && !(target.closest('.content')?.scrollTop > 1));
     const rightward = !!(back && mobile.matches && canBack?.() && (handle || body));
-    if (!downward && !rightward) return;
-    start = { handle, downward, rightward, x: point.clientX, y: point.clientY, dy: 0, samples: [{t:time, y:0}] };
+    if (!vertical && !rightward) return;
+    start = { handle, vertical, direction, rightward,
+      x: point.clientX, y: point.clientY, dy: 0, samples: [{t:time, y:0}] };
   }
   function move(e, point) {
     if (!start || closing) return;
     if (!point || !e.cancelable || blocked?.()) return cancel();
     const right = point.clientX - start.x;
-    const dx = Math.abs(right), dy = direction * (point.clientY - start.y);
+    const dx = Math.abs(right), dy = start.direction * (point.clientY - start.y);
     if (!start.drag) {
       if (dx < 4 && Math.abs(dy) < 4) return;
       if (start.goBack || (start.rightward && right >= 14 && right > Math.abs(dy) * 1.3)) {
@@ -7272,7 +7271,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
         back.preview(right);
         return;
       }
-      if (!start.downward) {
+      if (!start.vertical) {
         if (Math.abs(dy) >= 12 && Math.abs(dy) > dx) start = null;
         return;
       }
@@ -7304,7 +7303,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     start.dy = Math.max(0, dy);
     start.samples.push({t:e.timeStamp, y:dy});
     while (start.samples.length > 2 && e.timeStamp - start.samples[1].t > 100) start.samples.shift();
-    panel.style.translate = start.offsetX + 'px ' + (start.offset + direction * start.dy) + 'px';
+    panel.style.translate = start.offsetX + 'px ' + (start.offset + start.direction * start.dy) + 'px';
     if (shade) shade.style.opacity = Math.max(.12, 1 - start.dy / start.height);
   }
   function release(e) {
@@ -7312,7 +7311,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     if (e.touches?.length) return cancel();
     const point = e.changedTouches?.[0] || e;
     const right = point.clientX - start.x;
-    const dx = Math.abs(right), dy = direction * (point.clientY - start.y);
+    const dx = Math.abs(right), dy = start.direction * (point.clientY - start.y);
     if (start.goBack) {
       if (e.cancelable) e.preventDefault();
       start = null;

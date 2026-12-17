@@ -8,6 +8,9 @@
     return;
   }
 
+  const geometry = window.RondclaveSurface;
+  if (!geometry?.bounds) return;
+
   // Keep the original field as the only form value and validation source.
   const enhanced = new WeakMap();
   const t = (key, fallback) => globalThis.RondclaveUi?.t(key) ??
@@ -86,30 +89,20 @@
     if (!current) return;
     const { record: { trigger }, popup } = current;
     const r = trigger.getBoundingClientRect();
-    const viewport = window.visualViewport;
-    const vLeft = viewport?.offsetLeft || 0;
-    const vTop = viewport?.offsetTop || 0;
-    const vRight = vLeft + (viewport?.width || innerWidth);
-    const vBottom = vTop + (viewport?.height || innerHeight);
+    const areas = geometry.bounds();
     if (!r.width || !trigger.isConnected || trigger.closest('[inert], [hidden], dialog:not([open])') ||
-        r.bottom <= vTop || r.top >= vBottom) return close();
+        r.bottom <= areas.top || r.top >= areas.bottom) return close();
 
-    // Respect the viewport, not the sheet's overflow box; options themselves
-    // remain scrollable without pulling the conversation or sheet along.
-    const width = Math.max(0, Math.min(vRight - vLeft - 16, Math.max(r.width, 200)));
+    // Use the visible safe rectangle instead of the parent sheet's overflow
+    // box. The list scrolls independently, and the pressed field stays focused.
+    const width = Math.max(0, Math.min(areas.right - areas.left, Math.max(r.width, 200)));
     if (!width) return close();
     popup.style.width = `${width}px`;
-    const roomBelow = Math.max(0, vBottom - r.bottom - 14);
-    const roomAbove = Math.max(0, r.top - vTop - 14);
-    const desired = Math.min(320, popup.scrollHeight + 2);
-    const above = roomBelow < desired && roomAbove > roomBelow;
-    const space = above ? roomAbove : roomBelow;
+    const { above, edge, space } = geometry.vertical(areas, r, Math.min(320, popup.scrollHeight + 2));
     if (space < 34) return close();
-    popup.style.left = `${clamp(r.left, vLeft + 8, vRight - 8 - width)}px`;
+    popup.style.left = `${clamp(r.left, areas.left, areas.right - width)}px`;
     popup.style.maxHeight = `${Math.min(320, space)}px`;
-    const height = popup.offsetHeight;
-    popup.style.top = `${above ? r.top - height - 6 : r.bottom + 6}px`;
-    popup.dataset.side = above ? 'above' : 'below';
+    popup.style.top = `${above ? edge - popup.offsetHeight : edge}px`;
   }
 
   function schedule() {

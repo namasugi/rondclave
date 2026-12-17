@@ -18,6 +18,28 @@ window.RondclaveSurface = (() => {
       scale: (sx + (1 - sx) * across) + ' ' + (sy + (1 - sy) * down),
     };
   }
+  const clamp = (value, start, end) => Math.max(start, Math.min(end, value));
+  function bounds(container, gap = 8) {
+    const viewport = window.visualViewport;
+    const css = getComputedStyle(document.documentElement);
+    const inset = key => parseFloat(css.getPropertyValue(key)) || 0;
+    const x = viewport?.offsetLeft || 0, y = viewport?.offsetTop || 0;
+    return {
+      left: Math.max(container?.left ?? -Infinity, x + inset('--panel-safe-left')) + gap,
+      right: Math.min(container?.right ?? Infinity, x + (viewport?.width || innerWidth) - inset('--panel-safe-right')) - gap,
+      top: Math.max(container?.top ?? -Infinity, y + inset('--safe-top')) + gap,
+      bottom: Math.min(container?.bottom ?? Infinity, y + (viewport?.height || innerHeight) - inset('--bottom')) - gap
+    };
+  }
+  function vertical({top, bottom}, trigger, desired, preferAbove = false) {
+    // The expanded paper covers the pressed control: grow downward from its
+    // top edge, or upward from its bottom. Only the safe rectangle may shift it.
+    const start = clamp(trigger?.top ?? top, top, bottom);
+    const end = clamp(trigger?.bottom ?? bottom, top, bottom);
+    const below = Math.max(0, bottom - start), above = Math.max(0, end - top);
+    const up = preferAbove ? above >= desired || above >= below : below < desired && above > below;
+    return { above: up, edge: up ? end : start, space: up ? above : below };
+  }
   const easing = 'cubic-bezier(.22,.78,.23,1)';
   function open(node, source, duration = 220) {
     if (!node?.animate || reduced.matches || document.hidden) return;
@@ -89,5 +111,5 @@ window.RondclaveSurface = (() => {
     paint(start);
     return settle;
   }
-  return Object.freeze({ frame, open, ink, carry, easing });
+  return Object.freeze({ bounds, vertical, clamp, frame, open, ink, carry, easing });
 })();

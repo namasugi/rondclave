@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Real button origins and ink handoffs in browser and standalone-sized UI."""
+import os
+from pathlib import Path
+
 from playwright.sync_api import expect
 
 from chat_features import e2e, run
@@ -8,6 +11,8 @@ from ui.passkey_fixture import sidebar_tap
 
 def exercise(page, session):
     page.set_default_timeout(7000)
+    page.set_viewport_size({"width": 420, "height": 780})
+    captures = os.environ.get("RONDCLAVE_CAPTURE_SURFACES")
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     e2e.post("chat_create_room", {"name": "紙の部屋", "client_room_id": "ink-room"})
@@ -85,22 +90,47 @@ def exercise(page, session):
         assert any(f["ink"] == sample["ink"] and f["elapsed"] > 45 for f in frames), frames
         assert any(f["ink"] != sample["ink"] and f["elapsed"] > 220 for f in frames), frames
         approximate(frames[-1]["box"], sample["endInk"], 2)
+    def layered(sample, direction):
+        _, source_y, _, source_height = sample["origin"]
+        _, y, _, height = sample["end"]
+        offset = y - source_y if direction == "below" else y + height - source_y - source_height
+        assert abs(offset) <= 2.5, (direction, sample["origin"], sample["end"])
+
+    def leading(tab, icon, heading):
+        mark = tab.locator(icon).bounding_box()
+        title = tab.locator(heading).bounding_box()
+        gap = title["x"] - mark["x"] - mark["width"]
+        assert 4 < gap < 18 and abs(mark["y"] + mark["height"]/2 - title["y"] - title["height"]/2) < 2, (mark, title)
+
     def check_carry(button):
         sidebar_tap(page, "#" + button)
-        assert_carry(motion(button))
+        sample = motion(button)
+        assert_carry(sample)
         assert not get(".surface-carry").count()
+        return sample
 
-    check_carry("bell")
+    layered(check_carry("bell"), "below")
+    if captures:
+        page.screenshot(path=Path(captures) / "notice-420.png")
     expect(get("#close-inbox")).to_be_focused()
     get("#close-inbox").tap()
     expect(get("#notifications")).to_be_hidden()
     expect(get("#bell")).to_be_focused()
 
     check_carry("sidebar-manage")
+    leading(page, "#settings-mark", "#settings-title")
+    if captures:
+        page.screenshot(path=Path(captures) / "settings-420.png")
     expect(get("#close-manage")).to_be_focused()
+    get("#open-settings-security").tap()
+    expect(get("#settings-mark")).to_be_hidden()
+    expect(get("#settings-title")).to_be_focused()
+    get("#manage-back").tap()
+    expect(get("#settings-mark")).to_be_visible()
     get("#avatar-pick").tap()
     avatar = motion("avatar-pick")
     approximate(avatar["first"], avatar["origin"])
+    layered(avatar, "below")
     expect(get("#avatar-use-photo")).to_be_focused()
     page.mouse.click(5, 5)
     expect(get("#avatar-menu")).to_be_hidden()
@@ -110,12 +140,16 @@ def exercise(page, session):
     expect(get("#management")).to_be_hidden()
 
     check_carry("add-room")
+    leading(page, "#create-mark", "#create-title")
+    if captures:
+        page.screenshot(path=Path(captures) / "create-420.png")
     expect(get("#create-title")).to_be_focused()
     get("#room-visibility + [role=combobox]").tap()
     select = motion("room-visibility-select")
     approximate(select["first"], select["origin"])
+    layered(select, "below")
     final = get(".rclv-select-popup").bounding_box()
-    assert final["x"] >= 0 and final["x"] + final["width"] <= 390, final
+    assert final["x"] >= 0 and final["x"] + final["width"] <= 420, final
     assert final["y"] >= 0 and final["y"] + final["height"] <= 780, final
     get(".rclv-select-popup [role=option]").last.tap()
     expect(get("#room-visibility")).to_have_value("open")
@@ -144,7 +178,9 @@ def exercise(page, session):
     get("#attach").tap()
     attach = motion("attach")
     approximate(attach["first"], attach["origin"])
-    assert attach["end"][1] + attach["end"][3] < attach["origin"][1], attach
+    layered(attach, "above")
+    if captures:
+        page.screenshot(path=Path(captures) / "attachments-420.png")
     expect(field).to_be_focused()
     expect(field).to_have_value("キーボードを閉じない")
     page.keyboard.press("Escape")
@@ -162,19 +198,47 @@ def exercise(page, session):
     expect(get("#bell")).to_be_focused()
     with page.context.browser.new_context(viewport={"width": 1120, "height": 780},
                                           locale="ja-JP", ignore_https_errors=True) as desktop:
-        desktop.add_cookies([session])
         tab = desktop.new_page()
         tab.add_init_script(instrument)
         tab.on("pageerror", lambda error: errors.append(str(error)))
         tab.goto(e2e.origin + "/ui", wait_until="networkidle")
+        expect(tab.locator("#gate")).to_be_visible()
+        expect(tab.locator("#app")).to_be_hidden()
+        for layer in ("notifications", "management", "create-dialog", "avatar-menu"):
+            expect(tab.locator("#" + layer)).to_be_hidden()
+        desktop.add_cookies([session])
+        tab.reload(wait_until="networkidle")
         for button, dialog, close in [("bell", "notifications", "close-inbox"),
                                       ("sidebar-manage", "management", "close-manage"),
                                       ("add-room", "create-dialog", "cancel-room")]:
             tab.locator("#" + button).click()
-            assert_carry(motion(button, tab))
+            sample = motion(button, tab)
+            assert_carry(sample)
+            if button == "bell":
+                layered(sample, "below")
+            elif button == "sidebar-manage":
+                leading(tab, "#settings-mark", "#settings-title")
+            else:
+                leading(tab, "#create-mark", "#create-title")
             tab.locator("#" + close).click()
             expect(tab.locator("#" + dialog)).to_be_hidden()
             expect(tab.locator("#" + button)).to_be_focused()
+
+        # Force a real DOM press near the lower edge to exercise the reverse
+        # expansion and ensure it stays inside the safe area, also on desktop.
+        low = tab.locator("#bell")
+        low.evaluate("""e => {
+          Object.assign(e.closest('.sidebar-head').style, {position:'relative',zIndex:5});
+          Object.assign(e.style, {position:'fixed',top:'auto',bottom:'9px',left:'10px',right:'auto'});
+        }""")
+        low.click(timeout=5000)
+        sample = motion("bell", tab)
+        assert_carry(sample)
+        layered(sample, "above")
+        rect = tab.locator("#inbox-card").bounding_box()
+        assert rect["y"] >= 8 and rect["y"] + rect["height"] <= 772, rect
+        tab.keyboard.press("Escape")
+        expect(tab.locator("#notifications")).to_be_hidden()
 
     assert not errors, errors
 

@@ -44,7 +44,8 @@ def exercise(page, session):
     expect(photo).to_have_css("border-top-width", "0px")
     expect(camera).to_have_css("border-top-width", "0px")
     expect(file).to_have_css("border-top-width", "0px")
-    trigger.tap()
+    # The open paper now covers the button, so dismiss outside it.
+    page.touchscreen.tap(250, 230)
     expect(menu).to_be_hidden()
 
     field.tap()
@@ -71,7 +72,8 @@ def exercise(page, session):
         const a = document.querySelector('#attach').getBoundingClientRect()
         const b = menu.getBoundingClientRect()
         return !menu.getAnimations().length && b.width > 0 && b.left >= 0 && b.right <= innerWidth &&
-          b.top >= 0 && b.bottom <= a.top && a.bottom <= visualViewport.height + visualViewport.offsetTop + 1
+          b.top < a.top && Math.abs(b.bottom - Math.min(a.bottom, visualViewport.height + visualViewport.offsetTop - 8)) < 2 &&
+          a.bottom <= visualViewport.height + visualViewport.offsetTop + 1
     }""")
     page.keyboard.press("Escape")
     expect(menu).to_be_hidden()
@@ -137,8 +139,10 @@ def exercise(page, session):
     expect(get("#draft-files .file")).to_have_count(2)
     expect(field).to_have_value("下書きは残す")
     trigger.tap()
-    field.tap()
+    # The menu overlaps the attachment control, not the right side of the input.
+    field.tap(position={"x": field.bounding_box()["width"] - 12, "y": 15})
     expect(menu).to_be_hidden()
+    expect(field).to_be_focused()
 
     # An outstanding platform chooser must never stage its file in a room
     # opened after the chooser was launched.

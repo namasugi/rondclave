@@ -71,8 +71,13 @@ def exercise(page, session):
     expect(menu).to_be_visible()
     expect(trigger).to_have_attribute("aria-expanded", "true")
     affordance = get("#avatar-menu-surface")
-    box = affordance.bounding_box()
-    assert 0 <= box["x"] <= 320 - box["width"] and 0 <= box["y"] <= 568 - box["height"], box
+    affordance.evaluate("el => Promise.allSettled(el.getAnimations().map(a => a.finished))")
+    box, button_box = affordance.bounding_box(), trigger.bounding_box()
+    assert 7 <= box["x"] <= 313 - box["width"] and 7 <= box["y"] <= 561 - box["height"], box
+    # The popup covers the pressed button, even if the sheet had to scroll to it.
+    top_lead = abs(box["y"] - max(8, button_box["y"]))
+    bottom_lead = abs(box["y"] + box["height"] - min(560, button_box["y"] + button_box["height"]))
+    assert min(top_lead, bottom_lead) < 1, (box, button_box)
     assert affordance.evaluate("el => getComputedStyle(el.querySelector('button')).borderTopWidth") == "0px"
     # Tap exactly where Settings' own full-screen backdrop sits. The first
     # tap closes only the popup, not the sheet behind it.

@@ -140,7 +140,7 @@ def exercise(page, session):
     expect(chip).to_have_attribute("aria-pressed", "true")
     original.locator(".more").tap()
     who = original.locator(".react-who")
-    expect(who).to_contain_text("@boss")
+    expect(who).to_contain_text("@owner")
     expect(who).to_contain_text("@qa-echo")
     original.locator(".more").tap()
     chip.tap()
