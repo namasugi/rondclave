@@ -316,16 +316,16 @@ def exercise(page, session):
     page.keyboard.press("Escape")
     closed()
 
-    # Sticky header, outside dismissal, focus and no underlying room drift.
+    # Information has its own full face, never an anchored inbox sheet.
     get("#peek-mobile").tap()
     settled(panel)
     expect(get("#close-info")).to_be_focused()
-    anchored(panel, get("#peek-mobile"))
-    assert panel.get_attribute("aria-modal") == "true"
-    drag("#info-grip", -16)
-    settled(panel)
+    assert panel.get_attribute("aria-modal") is None
+    assert panel.bounding_box()["width"] == page.viewport_size["width"]
+    expect(get("main")).to_have_js_property("inert", True)
+    drag("#info-header", -55)
     expect(panel).to_be_visible()
-    drag("#info-grip", -55, points=[[7,-1],[7,-15],[8,-32],[8,-55]])
+    page.keyboard.press("Escape")
     expect(panel).to_be_hidden()
     expect(get("#peek-mobile")).to_be_focused()
     expect(field).to_have_value("未送信")
@@ -352,11 +352,14 @@ def exercise(page, session):
     get("#close-inbox").click()
     closed()
     page.set_viewport_size({"width": 1280, "height": 790})
+    get("#peek-mobile").click()
     expect(panel).to_be_visible()
-    drag("#info-grip", 129)
-    assert not panel.evaluate("n => n.style.translate")
+    expect(get("#sidebar")).to_be_visible()
+    assert not panel.evaluate("n => n.getAnimations().length")
+    get("#close-info").click()
+    expect(panel).to_be_hidden()
     assert not errors, errors
 
 
 if __name__ == "__main__":
-    run(exercise, "notification and room sheets")
+    run(exercise, "notification sheet and room information")

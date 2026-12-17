@@ -1043,3 +1043,78 @@ mod return_lock;
 
 #[path = "access/attachment_uploads.rs"]
 mod attachment_uploads;
+
+#[test]
+fn room_editor_is_owner_only_and_cannot_regrant_a_stale_seat() {
+    let h = &mut hub(":memory:");
+    let private = room(h, "private", false);
+    let lobby = room(h, "lobby", true);
+    let (id, session) = member(h, "reader", "read");
+    let agent = ok(
+        h,
+        OWNER,
+        "admin_add",
+        json!({"id":"ink","display_name":"Ink"}),
+    );
+    ok(
+        h,
+        OWNER,
+        "admin_add",
+        json!({"id":"former","display_name":"Former"}),
+    );
+    ok(h, OWNER, "admin_revoke", json!({"id":"former"}));
+    invite(h, "write");
+    grant(h, &private, "ink", "write");
+    let query = json!({"room_id":private});
+    let seats = ok(h, OWNER, "admin_access", query.clone());
+    assert_eq!(
+        seats,
+        json!({"room_id":private,"seats":[
+            {"id":id,"handle":id,"role":"member","display_name":"Rin","permission":"none"},
+            {"id":"ink","handle":"ink","role":"agent","display_name":"Ink","permission":"write"}
+        ]})
+    );
+    let open = ok(h, OWNER, "admin_access", json!({"room_id":lobby}));
+    assert_eq!(open["seats"][0]["permission"], "read");
+    grant(h, &private, &id, "read");
+    for auth in [
+        Auth::Session(&session),
+        Auth::Agent(agent["token"].as_str().unwrap()),
+    ] {
+        denied(h, auth, "admin_access", query.clone(), "FORBIDDEN");
+        denied(
+            h,
+            auth,
+            "admin_grant",
+            json!({"room_id":private,"id":id,"permission":"write"}),
+            "FORBIDDEN",
+        );
+    }
+    let edit = json!({"room_id":private,"id":id,"expected_permission":"read","permission":"write"});
+    ok(h, OWNER, "admin_grant", edit.clone());
+    grant(h, &private, &id, "none");
+    denied(h, OWNER, "admin_grant", edit, "CONFLICT");
+    assert_eq!(ok(h, OWNER, "admin_access", query.clone()), seats);
+    assert_eq!(ok(h, OWNER, "admin_access", json!({"room_id":lobby})), open);
+    ok(
+        h,
+        OWNER,
+        "admin_archive_room",
+        json!({"room_id":private,"expected_version":0,"archived":true}),
+    );
+    denied(h, OWNER, "admin_access", query, "NOT_FOUND");
+    denied(
+        h,
+        OWNER,
+        "admin_access",
+        json!({"room_id":"unknown"}),
+        "NOT_FOUND",
+    );
+    denied(
+        h,
+        OWNER,
+        "admin_access",
+        json!({"room_id":null}),
+        "INVALID_INPUT",
+    );
+}

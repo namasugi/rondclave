@@ -57,6 +57,9 @@ def run(cloud):
         panel = reader.locator("#room-info")
         roster = panel.locator("#room-participants")
         expect(panel.locator("#manage-room")).to_be_hidden()
+        expect(panel.locator("#room-editor")).to_be_hidden()
+        post(reader, "admin_access", room_id=room, status=403)
+        post(reader, "admin_grant", room_id=room, id=member, permission="write", status=403)
         expect(panel.locator("#speaker-history")).to_be_hidden()
         expect(panel.locator("#participant-count")).to_have_text("2人・AI 1体")
         expect(roster.locator(".participant-role")).to_have_text(["オーナー", "メンバー", "AI"])
@@ -83,29 +86,28 @@ def run(cloud):
         expect(roster).to_be_empty()
         post(reader, "chat_participants", room_id=room, status=404)
 
-        # The wide inspector shows everyone, not only the first 16 mention
+        # The wide room page shows everyone, not only the first 16 mention
         # matches. A slow answer for the lobby cannot replace the private list.
         for i in range(16):
             post(owner, "admin_add", id=f"reader-{i}", display_name="長い名前の参加者" * 4)
         owner.bring_to_front()
         owner.set_viewport_size({"width": 1260, "height": 840})
         sidebar_tap(owner, '.room-link[data-visibility="open"]')
+        owner.tap("#peek-mobile")
         listing = owner.locator("#room-participants")
         expect(listing.locator("li")).to_have_count(19)
         expect(listing).not_to_contain_text("別のAI")
         expect(listing).not_to_contain_text("停止済み")
         assert owner.locator("#room-info").evaluate("p => p.scrollWidth <= p.clientWidth + 1")
         owner.set_viewport_size({"width": 320, "height": 568})
-        expect(owner.locator("#room-info")).to_be_hidden()
-        owner.tap("#peek-mobile")
+        expect(owner.locator("#room-info")).to_be_visible()
         expect(listing.locator("li")).to_have_count(19)
         # Rotated monograms create stacking contexts. They must scroll behind
         # the sticky header, never across its heading or close control.
         assert owner.locator("#room-info").evaluate("""async panel => {
-            // getBoundingClientRect is scaled during the anchored entrance,
-            // but scrollTop is in unscaled layout units.
+            // Measure after the two faces settle.
             await Promise.all(panel.getAnimations().map(a => a.finished.catch(() => {})));
-            const head = panel.querySelector('#info-grip');
+            const head = panel.querySelector('#info-header');
             const avatar = panel.querySelector('#room-participants .avatar');
             panel.scrollTop = avatar.getBoundingClientRect().top - head.getBoundingClientRect().top - 8;
             await new Promise(requestAnimationFrame);
@@ -113,7 +115,9 @@ def run(cloud):
             return head.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
         }""")
         owner.tap("#close-info")
+        expect(owner.locator("#room-info")).to_be_hidden()
         owner.set_viewport_size({"width": 1260, "height": 840})
+        owner.tap("#peek-mobile")
         expect(listing.locator("li")).to_have_count(19)
         owner.wait_for_load_state("networkidle")
         gate = owner.evaluate_handle("""() => {
@@ -132,10 +136,24 @@ def run(cloud):
             sidebar_tap(owner, "#refresh")
         assert response.value.status == 200
         sidebar_tap(owner, '.room-link[data-visibility="private"]')
+        owner.tap("#peek-mobile")
         expect(listing.locator("li")).to_have_count(1)
         gate.evaluate("gate => gate.release()")
         owner.wait_for_load_state("networkidle")
         expect(listing.locator(".participant-role")).to_have_text(["オーナー"])
+        # Invite an approved person to this room. Do not modify the open lobby.
+        owner.tap("#manage-room")
+        person = owner.locator(".seat-person").filter(has_text="@" + member)
+        person.tap()
+        owner.tap(".seat-choices .primary")
+        expect(owner.locator("#seat-feedback")).to_contain_text("招待しました")
+        assert [r["can_write"] for r in post(reader, "chat_list_rooms") if r["id"] == room] == [False]
+        owner.tap("#seat-edit")
+        person.tap()
+        owner.check('.seat-options [value="write"]')
+        owner.tap(".seat-choices .primary")
+        expect(owner.locator("#seat-feedback")).to_contain_text("変更しました")
+        assert {r["id"]: r["can_write"] for r in post(reader, "chat_list_rooms")} == {room: True, lobby: False}
         assert not errors, errors
         print(("workerd" if cloud else "native") + ": room participants PASS")
 

@@ -111,6 +111,7 @@ python3 tests/ui/media_view.py
 python3 tests/ui/large_attachments.py
 python3 tests/ui/theme_view.py
 python3 tests/ui/room_navigation.py
+python3 tests/ui/room_editor.py
 python3 tests/ui/sheets.py
 python3 tests/ui/safari_gestures.py
 python3 tests/ui/standalone_layout.py
@@ -144,7 +145,9 @@ python3 tests/ui/archive_history.py
 
 `safari_gestures.py` は Safari がページへ渡すタッチ入力を想定し、左右の画面端でキャンセル可能なタッチ開始を抑え、少し内側のスワイプでサイドバーが開閉することを確認します。画面内の遷移で履歴が増えず、ブラウザの戻る・進むは使えることも検査します。iPhone の Safari がアプリより先に認識する画面端ジェスチャーは、ページからは無効化できません。
 
-`sheets.py` は、お知らせと部屋の情報が開いたボタンの下に収まり、上へスワイプして閉じることを検査します。管理と部屋作成は押したボタンの位置から開き、作成時に入力欄へ自動でフォーカスしないことを検査します。閉じる操作では、初動の軽い横ずれ、短いフリック、引き戻し、通常のスクロールとの区別を確認します。
+`room_navigation.py` は部屋情報の左右の回転、途中で指を戻したときのキャンセル、自分の投稿で削除を優先することを確認します。`room_editor.py` は表示中の部屋に限った招待・権限変更・解除と、部屋を切り替えた後に遅れた応答を表示しないことを検査します。
+
+`sheets.py` は、お知らせがベルの下に収まり、上へスワイプして閉じることを検査します。管理と部屋作成は押したボタンの位置から開き、作成時に入力欄へ自動でフォーカスしないことを検査します。閉じる操作では、初動の軽い横ずれ、短いフリック、引き戻し、通常のスクロールとの区別を確認します。
 
 `toolbar_focus.py` は、通常のブラウザとホーム画面起動を模した表示で、お知らせをタップで閉じてベルにフォーカスが戻っても枠が出ないことを検査します。キーボード操作では、狭い画面・タブレット幅・デスクトップでフォーカス表示が残ることを確認します。
 

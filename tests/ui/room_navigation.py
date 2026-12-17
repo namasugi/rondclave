@@ -66,7 +66,7 @@ def exercise(page, session):
                 }));
             })""", [event, points])
 
-    def swipe(target, dx=135, dy=0, *, cancel=False, preview=False):
+    def swipe(target, dx=135, dy=0, *, cancel=False, preview=False, turn=False, retract=False):
         target.scroll_into_view_if_needed()
         box = target.bounding_box()
         x = box["x"] + box["width"] * (.65 if dx < 0 else .25)
@@ -87,7 +87,17 @@ def exercise(page, session):
             assert abs(front["x"] + front["width"] - under["x"]) < 2, (front, under)
             assert 28 < under["x"] < 360
             assert panel.evaluate("el => getComputedStyle(el).transform.startsWith('matrix3d')")
+        if turn:
+            edge = get("main").bounding_box()
+            info = get("#room-info").bounding_box()
+            assert abs(edge["x"] + edge["width"] - info["x"]) < 2, (edge, info)
+            assert 28 < info["x"] < 360
+            assert get("#room-info").evaluate("el => getComputedStyle(el).transform.startsWith('matrix3d')")
+        if retract:
+            dx = dx / 10
+            touch("Move", (x + dx, y + dy))
         touch("Cancel" if cancel else "End", (x + dx, y + dy))
+        get("#room-info").evaluate("n => Promise.allSettled(n.getAnimations().map(a => a.finished))")
         panel.evaluate("""async el => {
             await new Promise(requestAnimationFrame);
             await Promise.all(el.getAnimations().map(anim => anim.finished.catch(() => {})));
@@ -98,6 +108,7 @@ def exercise(page, session):
         expect(split).to_have_attribute("data-page", "room")
         expect(get("#body")).to_have_value("未送信の下書き")
         expect(drawer).to_be_hidden()
+        expect(get("#room-info")).to_be_hidden()
         expect(panel).to_be_hidden()
         expect(get("#replying")).to_be_hidden()
         assert get("main").bounding_box()["x"] == 0
@@ -114,8 +125,12 @@ def exercise(page, session):
     still_here()
     if cdp:
         assert pre.evaluate("el => el.scrollLeft < 150")
-    swipe(mine, dx=-96)
+    swipe(mine, dx=-112, retract=True)
+    still_here()
+    expect(get(".swipe-delete")).to_have_count(0)
+    swipe(mine, dx=-115)
     expect(get(".swipe-delete")).to_be_visible()
+    expect(get("#room-info")).to_be_hidden()
     swipe(mine)  # Close the exposed action, don't leave the room.
     expect(get(".swipe-delete")).to_have_count(0)
     still_here()
@@ -134,10 +149,25 @@ def exercise(page, session):
     if cdp:
         assert get("#feed").evaluate("el => el.scrollTop") < before
 
-    # Check other sheets don't activate the drawer. Use clicks for those
-    # controls since Chromium can consume a tap after an inertial scroll.
+    # A left swipe rotates to information; a reversal or a cancelled contact
+    # must leave the same conversation and draft in place.
+    # The title is pointer-transparent. Move deletable rows away from the
+    # start coordinate before exercising the bare conversation surface.
+    get("#feed").evaluate("n => {n.scrollTop = 0}")
+    page.wait_for_function("() => $('feed').scrollTop === 0")
+    swipe(get("#title"), dx=-127, turn=True, retract=True)
+    still_here()
+    swipe(get("#title"), dx=-118, turn=True, cancel=True)
+    still_here()
+    swipe(get("#title"), dx=-134, turn=True)
+    expect(get("#room-info")).to_be_visible()
+    expect(get("#context-name")).to_have_text("談話室")
+    expect(drawer).to_be_hidden()
+    swipe(get("#info-header"), turn=True, retract=True)
+    expect(get("#room-info")).to_be_visible()
+    swipe(get("#info-header"), turn=True)
+    still_here()
     page.click("#peek-mobile")
-    swipe(get("#info-grip"))
     expect(get("#room-info")).to_be_visible()
     page.click("#close-info")
     expect(get("#room-info")).to_be_hidden()
@@ -191,6 +221,12 @@ def exercise(page, session):
     expect(get("#title")).to_have_text("別室")
     expect(get("#title")).to_have_css("opacity", "1")
     expect(get("#body")).to_have_value("")
+    swipe(get("#feed"), dx=-123)
+    expect(get("#room-info")).to_be_visible()
+    expect(get("#context-name")).to_have_text("別室")
+    assert get("#room-info").evaluate("n => !n.getAnimations().length")
+    swipe(get("#info-header"))
+    expect(get("#room-info")).to_be_hidden()
     swipe(get("#feed"))
     home.tap()
     still_here()

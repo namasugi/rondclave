@@ -78,6 +78,20 @@ impl Call<'_> {
     pub(super) fn access(&self, op: &str, a: &V) -> Result<V> {
         self.expire_enrollments()?;
         match op {
+            // A room editor needs eligible people and their effective seat in
+            // this room, not invitation links, other grants or Hub defaults.
+            "admin_access" if a.get("room_id").is_some() => {
+                let room = text(a, "room_id", 64)?;
+                self.room_access(OWNER, room, false)?;
+                let seats = self.db.query(
+                    "SELECT i.id,i.handle,i.display_name,h.role,COALESCE(r.permission,'none') AS permission
+                     FROM public_profiles i JOIN membership h ON h.id=i.id
+                     LEFT JOIN room_access r ON r.viewer=i.id AND r.room_id=?
+                     WHERE h.role IN ('member','agent') AND i.disabled=0 ORDER BY h.role DESC,i.id",
+                    json!([room]),
+                )?;
+                return Ok(json!({"room_id":room,"seats":seats}));
+            }
             "admin_access" if a["pending_only"] == true => {
                 return Ok(json!({"invites":self.pending_requests()?}))
             }
@@ -156,9 +170,18 @@ impl Call<'_> {
                 self.room_access(OWNER, room, false)?;
                 // read<->write keeps the visible period. A gap always starts a new one.
                 let existing = self.db.query(
-                    "SELECT since_seq FROM room_access WHERE viewer=? AND room_id=?",
+                    "SELECT permission,since_seq FROM room_access WHERE viewer=? AND room_id=?",
                     json!([id, room]),
                 )?;
+                // Do not silently re-invite a removed participant from a stale editor.
+                if let Some(expected) = a.get("expected_permission") {
+                    let current = existing
+                        .first()
+                        .map_or("none", |row| row["permission"].as_str().unwrap_or_default());
+                    if expected != current {
+                        return Err(CONFLICT);
+                    }
+                }
                 let since = match existing.first() {
                     Some(row) if p != "none" => number(&row["since_seq"])?,
                     _ => self.head()?,
