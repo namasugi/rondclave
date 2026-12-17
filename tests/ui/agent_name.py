@@ -6,7 +6,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, run  # noqa: E402
-from ui.passkey_fixture import manage_people, sidebar_tap  # noqa: E402
+from ui.passkey_fixture import manage_people, participant_page, sidebar_tap  # noqa: E402
 
 
 def exercise(page, session):
@@ -32,7 +32,8 @@ def exercise(page, session):
     page.set_viewport_size({"width": 320, "height": 620})
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
     manage_people(page)
-    line = get('#roster [data-agent-id="pilot"]')
+    participant_page(page, "pilot")
+    line = get('#people-profile [data-agent-id="pilot"]')
     edit = line.get_by_role("button", name="@pilot の名前を編集")
     save = line.get_by_role("button", name="保存")
     field = line.get_by_role("textbox", name="@pilot の表示名")
@@ -51,7 +52,7 @@ def exercise(page, session):
     edit.tap()
     field.fill("下書き")
     post("admin_add", {"id": "companion", "display_name": "Pilot"})
-    expect(get('#roster [data-agent-id="companion"] strong')).to_have_text("Pilot")
+    expect(get('#roster [data-person-id="companion"] strong')).to_have_text("Pilot")
     # Live changes must not detach a focused editor or silently overwrite
     # a name saved by another client between opening and submitting.
     post("chat_set_name", {"display_name": "先に変更", "epoch": 0}, token)
@@ -72,7 +73,7 @@ def exercise(page, session):
         save.tap()
     assert confirm.value.json() == {"id": "pilot", "display_name": name}
     expect(line.locator("strong")).to_have_text(name)
-    expect(get('#roster [data-agent-id="companion"] strong')).to_have_text("Pilot")
+    expect(get('#roster [data-person-id="companion"] strong')).to_have_text("Pilot")
     expect(line.locator("em")).to_have_count(0)
     expect(get("#issued")).to_be_hidden()
     expect(get('#grant-person option[value="pilot"]')).to_contain_text(name)
@@ -102,6 +103,7 @@ def exercise(page, session):
     page.tap("#close-info")
     page.set_viewport_size({"width": 1320, "height": 820})
     manage_people(page)
+    participant_page(page, "pilot")
     edit.tap()
     field.fill("再編集")
     field.press("Enter")

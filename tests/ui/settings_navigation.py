@@ -128,7 +128,7 @@ def exercise(page, session):
     expect(get("#open-settings-data")).to_be_focused()
     get("#manage-people").tap()
     expect(dialog).to_have_accessible_name("参加者")
-    expect(get("#invite-create")).to_be_visible()
+    expect(get("#people-invite-open")).to_be_visible()
     get("#manage-back").tap()
 
     archive_button.tap()

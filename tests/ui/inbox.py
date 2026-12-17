@@ -12,7 +12,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import e2e  # noqa: E402
 from e2e import post  # noqa: E402
-from ui.passkey_fixture import login_owner, owner_page, setup_owner, open_sidebar, manage_people  # noqa: E402
+from ui.passkey_fixture import login_owner, owner_page, setup_owner, open_sidebar, manage_people, participant_page  # noqa: E402
 
 
 def create_room(name, visibility="open"):
@@ -31,8 +31,8 @@ def configure(page, room, private):
     post("admin_inbox", {"id": "bot", "enabled": True, "rooms": [room], "mode": "notify"}, want=400)
     page.goto(e2e.origin + "/ui")
     manage_people(page)
+    participant_page(page, "bot", "inbox")
     expect(page.locator("#agent-inbox")).to_be_visible()
-    page.select_option("#inbox-agent", "bot")
     expect(page.locator("#inbox-form")).to_be_visible()
     expect(page.locator("#inbox-mode")).to_have_value("off")
     expect(page.locator('#inbox-mode option[value="notify"]')).to_have_count(0)

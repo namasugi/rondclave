@@ -18,7 +18,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import e2e  # noqa: E402
 from ui.passkey_fixture import (  # noqa: E402
-    add_authenticator, chromium, close_sidebar, manage_people, open_sidebar, sidebar_tap,
+    add_authenticator, approve_participant_change, chromium, close_sidebar, manage_people, open_sidebar,
+    participant_page, sidebar_tap,
 )
 
 
@@ -60,11 +61,13 @@ def post(page, operation, *, status=200, **data):
     return result.json()
 
 
-def tap(page, selector, operation, status=200, *, sidebar=False):
+def tap(page, selector, operation, status=200, *, sidebar=False, participant_confirm=False):
     if sidebar:
         open_sidebar(page)
     with page.expect_response(e2e.origin + "/api/" + operation) as event:
         page.locator(selector).tap()
+        if participant_confirm:
+            approve_participant_change(page)
     assert event.value.status == status, (operation, event.value.status)
     return event.value.json()
 
@@ -178,9 +181,10 @@ def invite(owner, guest, declined, lobby):
     expect(owner.locator("#bell")).to_be_visible()
     expect(badge).to_be_hidden()
     manage_people(owner)
+    owner.tap("#people-invite-open")
     expect(owner.locator("#invite-permission")).to_have_value("read")
     canceled = tap(owner, "#invite-create", "admin_invite")
-    tap(owner, ".cancel-invite", "admin_cancel_invite")
+    tap(owner, ".cancel-invite", "admin_cancel_invite", participant_confirm=True)
     expect(owner.locator("#invite-issued")).to_be_hidden()
     post(guest, "begin", mode="invite", display_name="参加者", token=canceled["token"], status=401)
     issued = tap(owner, "#invite-create", "admin_invite")
@@ -261,6 +265,7 @@ def invite(owner, guest, declined, lobby):
     expect(badge).to_have_text("1")
     sidebar_tap(owner, "#sidebar-manage")
     tap(owner, "#manage-people", "admin_access")
+    owner.tap("#people-invite-open")
     expect(owner.locator("#review-invites")).to_be_visible()
     expect(owner.locator("#agents .approve-member, #agents .reject-member, #agents .cancel-invite")).to_have_count(0)
     tap(owner, "#review-invites", "admin_access")
@@ -289,8 +294,9 @@ def invite(owner, guest, declined, lobby):
     expect(owner.locator("#notifications")).to_be_hidden()
     expect(owner.locator("#bell")).to_have_attribute("aria-label", "お知らせ")
     expect(owner.locator("#close-manage")).to_be_focused()
-    expect(owner.locator(".member-permission")).to_be_visible()
     expect(owner.locator("#review-invites")).to_be_hidden()
+    owner.tap("#manage-back")
+    expect(owner.locator(f'#members button[data-person-id="{member["id"]}"]')).to_be_visible()
     authenticate(guest, "#pending-login", "login")
     signed_in(guest, "member")
     assert post(guest, "chat_whoami")["id"] == member["id"]
@@ -299,12 +305,13 @@ def invite(owner, guest, declined, lobby):
 
 
 def grant(owner, room, person, permission):
+    participant_page(owner, person, "permissions")
+    expect(owner.locator("#grant-person")).to_have_value(person)
     owner.select_option("#grant-room", room)
-    owner.select_option("#grant-person", person)
     owner.select_option("#grant-permission", permission)
     fits(owner)
     with owner.expect_response("**/api/admin_access"):
-        tap(owner, "#save-grant", "admin_grant")
+        tap(owner, "#save-grant", "admin_grant", participant_confirm=True)
     expect(owner.locator("#save-grant")).to_be_disabled()
 
 
@@ -353,8 +360,9 @@ def history(owner, guest, lobby, private, old):
 def member_rooms(owner, guest, member, lobby, token):
     # A read-only default applies to others' open rooms, not new rooms of one's own.
     sidebar_tap(guest, "#home")
+    participant_page(owner, member, "permissions")
     owner.select_option(".member-permission", "read")
-    tap(owner, ".save-member", "admin_member")
+    tap(owner, ".save-member", "admin_member", participant_confirm=True)
     tap(guest, "#refresh", "chat_list_rooms", sidebar=True)
     close_sidebar(guest)
     assert post(guest, "chat_whoami")["permission"] == "read"
@@ -388,8 +396,9 @@ def member_rooms(owner, guest, member, lobby, token):
 def exercise(owner, guest, lobby, private, member, token):
     # A membership change and a room-specific exception are independent.
     open_sidebar(guest)
+    participant_page(owner, member, "permissions")
     owner.select_option(".member-permission", "write")
-    tap(owner, ".save-member", "admin_member")
+    tap(owner, ".save-member", "admin_member", participant_confirm=True)
     # The role update creates a fresh visibility generation. Close over old
     # window state before reopening the same room with the new permissions.
     expect(guest.locator("#room-drawer")).to_be_hidden()
@@ -489,7 +498,8 @@ def exercise(owner, guest, lobby, private, member, token):
     expect(guest.locator("#messages article")).to_have_count(1)
     expect(guest.locator("#body")).to_have_value("")
     open_sidebar(guest)
-    tap(owner, ".revoke-member", "admin_member")
+    participant_page(owner, member)
+    tap(owner, ".revoke-member", "admin_member", participant_confirm=True)
     if guest.locator("#refresh").is_visible():
         guest.tap("#refresh")
     expect(guest.locator("#gate")).to_be_visible()
@@ -531,6 +541,10 @@ def run(cloud):
         exercise(owner, guest, lobby, private, member, agent)
         export = str(post(owner, "admin_export"))
         assert not any(secret in export for secret in (agent, token, recovery))
+        # Leave the completed owner task before revoking this session below.
+        # A passive poll can lock it while the new device is recovering.
+        owner.tap("#close-manage")
+        expect(owner.locator("#management")).to_be_hidden()
         recover(owner, device(browser, errors), recovery)
         assert not errors, errors
         print(("workerd" if cloud else "native") + ": passkeys and room access PASS · Chromium", browser.version)

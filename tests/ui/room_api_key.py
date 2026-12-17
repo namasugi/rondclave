@@ -15,7 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import e2e  # noqa: E402
-from ui.passkey_fixture import manage_people, owner_page, setup_owner  # noqa: E402
+from ui.passkey_fixture import approve_participant_change, manage_people, participant_page, owner_page, setup_owner  # noqa: E402
 
 
 def own(page, op, data=None):
@@ -84,8 +84,8 @@ def run(cloud):
         own(page,"admin_set_agent_management",{"id":"scope-fixture","enabled":True})
         old=own(page,"chat_send",{"room_id":room,"body":"Old content","client_msg_id":"old-content"})
         manage_people(page)
-        page.locator("#room-api-keys summary").tap()
-        choose(page,"#room-key-agent","Scoped AI (@scope-fixture)")
+        participant_page(page, "scope-fixture", "connect", "http")
+        expect(page.locator("#room-key-agent")).to_have_value("scope-fixture")
         expect(page.locator("#room-key-room option",has_text="Scoped room")).to_have_count(1)
         choose(page,"#room-key-room","Scoped room")
         expect(page.locator("#room-key-issue")).to_be_visible()
@@ -121,8 +121,8 @@ def run(cloud):
             time.sleep(0.25)
             assert not wait.done(), "wait should be live before revocation"
             with page.expect_response("**/api/admin_revoke_room_key") as revoked:
-                page.once("dialog",lambda dialog:dialog.accept())
                 page.locator("#room-key-revoke").tap()
+                approve_participant_change(page)
             assert revoked.value.status==200
             assert wait.result(timeout=2)["error"]["code"]=="UNAUTHORIZED"
         assert call("chat_whoami",{},401)["error"]["code"]=="UNAUTHORIZED"

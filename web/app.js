@@ -74,6 +74,7 @@ const settingsPages = RondclaveUi.settingsPages;
 const settingsView = RondclaveUi.mountSettings($('management'), {
   open: next => showManagement(next),
   close: () => closeManagement(),
+  back: () => goBackSettings(),
   openArchive: id => roomManagement.openArchive(id),
   archiveMenu: (id, trigger) => roomManagement.open(id, trigger, true),
   restoreArchive: (id, trigger) => void roomManagement.restoreArchive(id, trigger),
@@ -505,10 +506,10 @@ const inboxMotion = sheetMotion($('inbox-card'), $('inbox-grip'), closeInbox, {
 const manageMotion = sheetMotion($('manage-card'), $('manage-grip'), closeManagement, {
   scroll: $('manage-card'), shade: management.querySelector('.layer-shade'),
   origin: () => $('sidebar-manage'), mark: $('settings-mark'), entryTitle: $('settings-title-label'),
-  canBack: () => !!settingsView.route() && settingsView.route() !== 'settings' && !settingsBack.settling,
+  canBack: () => !!settingsView.route() && settingsView.route() !== 'settings' && !settingsBack.settling && !people.settling,
   back: {
-    preview: distance => settingsBack.reveal(distance),
-    settle: accepted => settingsBack.settle(accepted)
+    preview: distance => people.canBack() ? people.preview(distance) : settingsBack.reveal(distance),
+    settle: accepted => people.canBack() ? people.settle(accepted) : settingsBack.settle(accepted)
   }
 });
 
@@ -613,7 +614,13 @@ function installSettingsHeading() {
   }
   reducedInkMotion.addEventListener('change', reset);
   document.addEventListener('visibilitychange', () => { if (document.hidden) reset(); });
-  return { set, stage, reset, cancelPreview() { if (layers && layers.next !== label.textContent) reset(); } };
+  function setPeople(key, animate) {
+    const next = t(key);
+    if (animate) stage(next, 196);
+    settingsView.peopleHeading(key);
+    if (layers && (layers.next !== next || layers.incoming.playState === "finished")) reset();
+  }
+  return { set, setPeople, stage, reset, cancelPreview() { if (layers && layers.next !== label.textContent) reset(); } };
 }
 // Keep the outgoing child mounted and interactive until the swipe owns
 // the gesture. Then show the inert parent underneath it, without changing
@@ -688,9 +695,12 @@ function installSettingsBack() {
   return { reveal, settle, reset: cleanup, get settling() { return !!outgoing; } };
 }
 function leaveManagementPage() {
-  if (settingsView.route() === 'agents') { clearToken(); clearInvite(); clearAccess(); resetRoomKeys(); }
+  if (settingsView.route() === 'agents') { peopleConfirm.reset(); people.reset(); clearToken(); clearAccess(); resetRoomKeys(); }
   else if (settingsView.route() === 'settings') { resetProfileForm(); closeProfileEditor(); }
   else if (settingsView.route() === 'settings-archive') roomManagement.leaveArchive();
+}
+function goBackSettings() {
+  if (!people.back()) showManagement("settings");
 }
 function showManagement(next, toolbarSource, animateEntry = true) {
   const page = settingsPages[next];
@@ -745,7 +755,7 @@ function closeManagement() {
 bindLayer(management, closeManagement);
 management.oncancel = e => {
   e.preventDefault();
-  if (settingsView.route() && settingsView.route() !== 'settings') showManagement('settings');
+  if (settingsView.route() && settingsView.route() !== 'settings') goBackSettings();
   else closeManagement();
 };
 bindLayer(createDialog, dismissCreate);
@@ -1023,6 +1033,8 @@ function endSession(message) {
   rooms = [];
   clearNotice();
   controlNote('');
+  peopleConfirm.reset();
+  people.reset();
   clearToken();
   resetRoomKeys();
   clearAccess();
@@ -5214,6 +5226,242 @@ const permissionLabels = {
   get none() { return t("permission.none"); }, get read() { return t("permission.read"); },
   get write() { return t("permission.write"); }
 };
+const people = installPeople();
+function installPeople() {
+  const deck = $('people-deck'), scroll = $('agents').querySelector('.content');
+  const title = $('settings-title');
+  const views = {
+    list: ['settings.participants', null],
+    invite: ['participants.invite', 'list', 'people-invite-open'],
+    add: ['participants.addAi', 'list', 'people-add-open'],
+    detail: ['people.person', 'list'],
+    connect: ['people.connect', 'detail', 'people-connect-open'],
+    remote: ['remoteMcp.title', 'connect', 'people-remote-open'],
+    http: ['roomKey.title', 'connect', 'people-http-open'],
+    local: ['people.localToken', 'connect', 'people-local-open'],
+    permissions: ['people.access', 'detail', 'people-permissions-open'],
+    inbox: ['people.notifications', 'detail', 'people-inbox-open'],
+    audit: ['aiManagement.audit', 'list', 'people-audit-open']
+  };
+  const pane = key => $('people-' + key);
+  let view = 'list', selected, records = new Map(), order = [], ready = false;
+  let activeViewMotion, swipe, restored;
+  const scrolls = new Map();
+  const person = () => records.get(selected);
+  const current = () => settingsView.route() === 'agents';
+  const listRow = id => deck.querySelector('.people-row[data-person-id="' + CSS.escape(id) + '"]');
+  function able(key) {
+    if (key === 'list' || key === 'invite' || key === 'add' || key === 'audit') return true;
+    const p = person();
+    if (!p || p.role === 'owner') return false;
+    if (key === 'detail') return true;
+    if (p.disabled) return false;
+    if (key === 'permissions') return true;
+    return p.role === 'agent' && (key !== 'remote' || me?.remote_mcp_supported === true) &&
+      (key !== 'inbox' || me?.inbox_supported === true);
+  }
+  function cleanView(from) {
+    clearToken();
+    if (from === 'invite') clearInvite();
+    else if (from === 'add') $('add-agent').reset();
+    else if (from === 'detail') {
+      pane('detail').querySelector('.agent-name-form')?.remove();
+      const actions = pane('detail').querySelector('.agent-actions');
+      if (actions) actions.hidden = false;
+    } else if (from === 'remote' || from === 'http') resetRoomKeys();
+    else if (from === 'inbox') {
+      clearAgentInbox();
+      $('inbox-agent').value = '';
+    } else if (from === 'permissions') {
+      $('grant-room').value = '';
+      $('grant-person').value = '';
+      updateGrant();
+    }
+  }
+  function prep(key) {
+    const p = person();
+    if (!p) return;
+    if (key === 'detail') detail(p);
+    for (const node of pane(key).querySelectorAll('[data-person-context]')) {
+      node.textContent = p.display_name + ' · @' + publicID(p);
+    }
+    if (key === 'remote') remoteMcpKeys.openFor(p.id);
+    else if (key === 'http') {
+      $('room-key-agent').value = p.id;
+      void run(loadRoomKeyRooms);
+    } else if (key === 'inbox') {
+      $('inbox-agent').value = p.id;
+      void requestAgentInbox();
+    } else if (key === 'permissions') {
+      defaultPermission(p);
+      delegatedPermission(p);
+      $('grant-person').value = p.id;
+      updateGrant();
+    } else if (key === 'local') localTokenAction(p);
+  }
+  function change(next, { back = false, animate = true, id } = {}) {
+    if (!current() || !isOwner() || !views[next]) return false;
+    const previous = view, previousSelected = selected;
+    if (id != null) selected = id;
+    if (next === previous || !able(next)) { selected = previousSelected; return false; }
+    const scrolled = scroll.scrollTop;
+    cleanView(previous);
+    resetSwipe();
+    activeViewMotion?.cancel();
+    scrolls.set(previous, scrolled);
+    if (!back) scrolls.delete(next);
+    // A result that arrives after a nested navigation must not expose a
+    // one-time credential on another participant's page.
+    ++pageVersion;
+    settingsHeading.setPeople(views[next][0], animate);
+    view = next;
+    pane(previous).hidden = true;
+    pane(next).hidden = false;
+    prep(next);
+    scroll.scrollTop = scrolls.get(next) || 0;
+    const opener = back ? (previous === 'detail' ? listRow(previousSelected) : $(views[previous][2])) : null;
+    (opener?.getClientRects().length ? opener : title).focus({ preventScroll: true });
+    if (animate) activeViewMotion = inkMotion(pane(next),
+      [{ translate: back ? '-18px 0' : '18px 0', opacity: .48 }, { translate: '0 0', opacity: 1 }], 190);
+    if (next === 'list') selected = undefined;
+    return true;
+  }
+  function back(animate = true) { return change(views[view][1], {back:true, animate}); }
+  function resetSwipe({ keepHeading = false } = {}) {
+    if (!swipe) return;
+    const { front, under, motion, underMotion, top } = swipe;
+    if (motion) motion.onfinish = null;
+    motion?.cancel(); underMotion?.cancel();
+    for (const node of [front, under]) {
+      node.style.removeProperty('translate'); node.style.removeProperty('opacity');
+    }
+    under.style.removeProperty('top');
+    under.hidden = true;
+    under.inert = false;
+    under.removeAttribute('aria-hidden');
+    deck.removeAttribute('data-people-sliding');
+    deck.removeAttribute('data-people-settling');
+    scroll.scrollTop = top;
+    swipe = undefined;
+    if (!keepHeading) settingsHeading.cancelPreview();
+  }
+  const canBack = () => current() && !!views[view][1];
+  function preview(distance) {
+    if (!canBack() || reducedInkMotion.matches || !deck.animate || !deck.clientWidth || swipe?.motion) return;
+    if (!swipe) {
+      activeViewMotion?.cancel();
+      const front = pane(view), under = pane(views[view][1]), top = scroll.scrollTop;
+      under.style.top = top + 'px';
+      under.inert = true;
+      under.setAttribute('aria-hidden', 'true');
+      deck.setAttribute('data-people-sliding', '');
+      under.hidden = false;
+      swipe = { front, under, top, progress: 0 };
+    }
+    const progress = swipe.progress = Math.min(1, Math.max(0, distance / deck.clientWidth));
+    swipe.front.style.translate = (progress * 100) + '% 0';
+    swipe.under.style.translate = ((progress - 1) * 17) + '% 0';
+    swipe.under.style.opacity = .82 + .18 * progress;
+  }
+  function settle(accepted) {
+    const end = accepted ? 1 : 0;
+    function done() {
+      resetSwipe({ keepHeading: accepted });
+      if (accepted) back(false);
+    }
+    if (!swipe || reducedInkMotion.matches || document.hidden || end === swipe.progress) return done();
+    const { front, under, progress } = swipe;
+    deck.setAttribute('data-people-settling','');
+    const timing = {duration:110 + 170 * Math.abs(end - progress), easing:'cubic-bezier(.2,.78,.26,1)', fill:'forwards'};
+    if (accepted) settingsHeading.stage(t(views[views[view][1]][0]), timing.duration);
+    swipe.motion = front.animate([{translate:(progress*100)+'% 0'}, {translate:(end*100)+'% 0'}],timing);
+    swipe.underMotion = under.animate([{translate:((progress-1)*17)+'% 0', opacity:.82+.18*progress},
+      {translate:((end-1)*17)+'% 0', opacity:.82+.18*end}],timing);
+    swipe.motion.onfinish = done;
+  }
+  function reset() {
+    resetSwipe();
+    activeViewMotion?.cancel();
+    activeViewMotion = undefined;
+    pane(view).hidden = true;
+    view = 'list';
+    pane(view).hidden = false;
+    records = new Map(); order = []; selected = undefined; ready = false;
+    scrolls.clear();
+    settingsView.peopleHeading("settings.participants");
+    for (const node of all('#people-profile,#people-local-actions,#people-default-permission,#people-management-toggle')) node.replaceChildren();
+    for (const node of all('[data-person-context]')) node.textContent = '';
+    $('people-ai').hidden = $('people-audit-open').hidden = $('people-reload').hidden = true;
+    setUiLabel($('people-status'));
+  }
+  function status(key) {
+    setUiLabel($('people-status'), key && (() => t(key)));
+    $('people-reload').hidden = key !== "people.loadFailed";
+  }
+  function labelRow(row, p) {
+    const id = publicID(p), key = JSON.stringify([p.display_name, id, p.role, p.disabled]);
+    if (row.dataset.label === key) return;
+    row.dataset.label = key;
+    const who = el('span', 'people-name');
+    const name = el('strong', '', p.display_name);
+    const address = el('bdi', '', '@' + id);
+    name.dir = 'auto';
+    who.append(name, address);
+    let status;
+    if (p.role === 'owner' || p.disabled) {
+      status = el('span','people-pill');
+      setUiLabel(status, () => t(p.disabled ? "participants.disabled" : "common.owner"));
+    }
+    if (p.role !== 'owner') {
+      const arrow = icon('back-icon'); arrow.classList.add('people-next');
+      if (status) {
+        const state = el('span','people-row-state'); state.append(status,arrow); status = state;
+      } else status = arrow;
+    }
+    row.replaceChildren(portrait(p.id), who, status);
+  }
+  function list(root, rows) {
+    const remaining = new Map([...root.children].map(node => [node.dataset.personId, node]));
+    rows.forEach((p,i) => {
+      let node = remaining.get(p.id);
+      if (!node) {
+        node = p.role === 'owner' ? el('div','people-row owner-row') :
+          button('', 'people-row', () => change('detail', {id:p.id}));
+        node.dataset.personId = p.id;
+        if (p.role !== 'owner') node.setAttribute('aria-controls','people-detail');
+      }
+      if (node !== root.children[i]) root.insertBefore(node, root.children[i] || null);
+      remaining.delete(p.id);
+      labelRow(node,p);
+    });
+    for (const node of remaining.values()) node.remove();
+  }
+  function draw(members, agents) {
+    const owner = { ...me, role:'owner' };
+    const human = members.map(x => ({...x, role:'member'}));
+    const bots = agents.map(x => ({...x, role:'agent'})).sort((a,b) => Number(!!a.disabled)-Number(!!b.disabled));
+    order = [owner,...human,...bots];
+    records = new Map(order.map(x=>[x.id,x]));
+    list($('members'), [owner,...human]);
+    list($('roster'), bots);
+    $('membership').hidden = $('people-ai').hidden = $('people-audit-open').hidden = false;
+    $('people-no-ai').hidden = !!bots.length;
+    ready = true;
+    status();
+    if (selected && !able(view)) { change('list', {back:true, animate:false}); return; }
+    if (view === 'detail') detail(person());
+    if (view === 'permissions') { defaultPermission(person()); delegatedPermission(person()); }
+  }
+  Object.keys(views).forEach(key => {
+    const b = $(views[key][2]); if (b) b.onclick = () => change(key);
+  });
+  $('people-reload').onclick = () => run(loadAgents, $('people-reload'));
+  phone.addEventListener('change', resetSwipe);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) resetSwipe(); });
+  return { draw, reset, status, preview, settle, resetSwipe, back, canBack,
+    person, selectedView: () => view, get settling() { return !!swipe?.motion; }, get ready() { return ready; } };
+}
+
 let grants, grantRoster = [], accessSnapshot = '', inviteId;
 function clearInvite() {
   inviteId = undefined;
@@ -5287,7 +5535,8 @@ function issuedLink(invite) {
   const row = el('div', 'access-row invite-row');
   const title = t("participants.inviteIssued", { id: invite.id.slice(0, 6) });
   row.append(inviteInfo(invite, title), button(t("participants.inviteRevoke"), 'mini danger cancel-invite', async () => {
-    if (!isOwner() || !confirm(t("participants.inviteRevokePrompt", { name: title }))) return;
+    if (!isOwner() || !await peopleConfirm.ask(row.querySelector('button'),
+      t("participants.inviteRevoke"), title, t("participants.inviteRevokePrompt", {name:title}), true)) return;
     try {
       const result = await api('admin_cancel_invite', { id: invite.id, status: 'issued' });
       if (result?.ok !== true) throw new Error('cancel');
@@ -5575,9 +5824,14 @@ async function decideManagementRequest(request, approve) {
 }
 
 function managementToggle(id, enabled) {
+  const action = () => t(enabled ? "people.removeManagement" : "people.allowManagement");
   const toggle = button('', 'mini agent-management-toggle', async () => {
     if (!isOwner() || !toggle.isConnected || toggle.getAttribute('aria-pressed') !== String(enabled)) return;
-    if (!enabled && !confirm(t("aiManagement.enablePrompt", {id}))) return;
+    if (!enabled && !await peopleConfirm.ask(toggle, action(),
+      people.person() ? participantName(people.person()) : '@'+id,
+      t("aiManagement.enablePrompt", {id}))) return;
+    if (!isOwner() || !toggle.isConnected || people.person()?.id !== id ||
+      toggle.getAttribute('aria-pressed') !== String(enabled)) return;
     try {
       const next = await api('admin_set_agent_management', { id, enabled: !enabled });
       if (next.id !== id || next.enabled !== !enabled) throw new Error('management');
@@ -5585,13 +5839,14 @@ function managementToggle(id, enabled) {
       notice(t(next.enabled ? "aiManagement.enabled" : "aiManagement.disabled"));
       await loadAgents();
       if (toggle.isConnected) toggle.focus({ preventScroll: true });
-      else $('roster').querySelector(`[data-agent-id="${CSS.escape(id)}"] .agent-management-toggle`)?.focus({ preventScroll: true });
+      else $('people-profile').querySelector(`[data-agent-id="${CSS.escape(id)}"] .agent-management-toggle`)?.focus({ preventScroll: true });
     } catch (e) {
       if (e.code === 'REAUTH_REQUIRED') return notice(t("aiManagement.reauth"));
       throw e;
     }
   });
-  setUiLabel(toggle, () => t("aiManagement.toggle"));
+  setUiLabel(toggle, action);
+  toggle.setAttribute("aria-describedby", "people-app-description");
   toggle.setAttribute('aria-pressed', String(enabled));
   return toggle;
 }
@@ -5715,37 +5970,167 @@ async function decideRequest(invite, accept, { row, number, approve, reject }) {
   }
 }
 
-function memberRow(person) {
-  const row = el('div', 'access-block member-row');
-  const summary = el('div', 'access-row');
-  const personLabel = person.display_name + ' (@' + publicID(person) + ')';
+function participantName(p) { return p.display_name + ' (@' + publicID(p) + ')'; }
+
+const peopleConfirm = (() => {
+  const box = deletionConfirmation('people-confirm', '');
+  box.dialog.classList.add('people-confirm');
+  const header = $('people-confirm-title').parentElement;
+  header.querySelector('svg').replaceWith(icon('lock-icon'));
+  let current;
+  function finish(answer, restore = true) {
+    const old = current;
+    current = undefined;
+    box.close();
+    if (!old) return;
+    const samePage = () => isOwner() && old.session === sessionVersion && old.page === pageVersion;
+    const focus = document.activeElement;
+    old.resolve(answer && samePage());
+    if (restore && samePage()) requestAnimationFrame(() => {
+      // The caller's busy button is still disabled until its canceled await
+      // unwinds. Wait a frame without stealing focus from a newer action.
+      if (!current && samePage() && document.activeElement === focus &&
+          old.trigger?.getClientRects().length && !old.trigger.disabled) {
+        old.trigger.focus({preventScroll:true});
+      }
+    });
+  }
+  function cancel() { box.dismiss(() => finish(false)); }
+  bindLayer(box.dialog, cancel);
+  return {
+    reset() { finish(false, false); },
+    ask(trigger, label, subject, warning, danger = false) {
+      if (current || !isOwner() || settingsView.route() !== 'agents') return Promise.resolve(false);
+      return new Promise(resolve => {
+        current = {resolve, trigger, session:sessionVersion, page:pageVersion};
+        $('people-confirm-title').textContent = label;
+        box.dialog.classList.toggle('people-risk', danger);
+        const back = button(t("common.cancel"), 'quiet', cancel);
+        const commit = button(label, danger ? 'delete-commit' : 'primary', () => {
+          if (!box.closing) finish(true);
+        });
+        box.panel.replaceChildren(back, commit);
+        const origin = trigger?.getBoundingClientRect();
+        box.show(subject, warning, back, origin);
+      });
+    }
+  };
+})();
+document.addEventListener('visibilitychange', () => { if (document.hidden) peopleConfirm.reset(); });
+
+function detail(p) {
+  if (!p) return;
+  const profile = $('people-profile');
+  let block = profile.firstElementChild;
+  if (!block || block.dataset.agentId !== p.id) {
+    block = el('div', 'people-profile-body');
+    block.dataset.agentId = p.id;
+    const summary = el('div','agent-summary');
+    summary.append(el('strong'), el('bdi'), el('p','muted'));
+    block.append(portrait(p.id), summary, el('div','agent-actions'));
+    profile.replaceChildren(block);
+  }
+  const summary = block.querySelector('.agent-summary');
+  const strong = summary.querySelector('strong');
+  strong.dir = 'auto';
+  if (strong.textContent !== p.display_name) strong.textContent = p.display_name;
+  const id = '@' + publicID(p);
+  summary.querySelector('bdi').textContent = id;
+  const activity = summary.querySelector('p');
+  setUiLabel(activity, () => p.role === 'member' ? t("participants.members") :
+    p.disabled ? t("participants.disabled") :
+    p.last_seen_at ? t("participants.lastSeen", {date:timeLabel(p.last_seen_at)}) : '');
+  const revoke = $('people-revoke-member');
+  const isAgent = p.role === 'agent', available = isAgent && !p.disabled;
+  $('people-connect-open').hidden = !available;
+  $('people-inbox-open').hidden = !available || me?.inbox_supported !== true;
+  $('people-permissions-open').hidden = p.disabled === true || p.disabled === 1;
+  $('people-remote-open').hidden = me?.remote_mcp_supported !== true;
+  revoke.hidden = p.role !== 'member';
+  revoke.onclick = () => run(() => changeMember(p,'none',revoke), revoke);
+  const actions = block.querySelector('.agent-actions');
+  const key = isAgent ? String(!!p.disabled) : '';
+  if (actions.dataset.mode === key) return;
+  actions.dataset.mode = key;
+  actions.replaceChildren();
+  if (!isAgent) return;
+  const edit = button(t("participants.editAgentName"), 'mini edit-agent-name', () => editAgentName(block, p.id));
+  bindUiLabel(edit, () => {
+    edit.textContent = t("participants.editAgentName");
+    edit.setAttribute('aria-label', t("participants.editNamedAgent", {id:p.id}));
+  });
+  actions.append(edit);
+  if (available) {
+    const disable = button(t("participants.disable"), 'mini danger disable-agent', () => changeAgent(p, 'revoke', disable));
+    setUiLabel(disable, () => t("participants.disable"));
+    actions.append(disable);
+  } else actions.append(rotateAgentButton(p));
+}
+function rotateAgentButton(p) {
+  const change = button('', 'mini rotate-agent', () => changeAgent(p,'rotate',change));
+  setUiLabel(change, () => t(p.disabled ? "participants.enable" : "participants.rotateToken"));
+  return change;
+}
+function localTokenAction(p) {
+  $('people-local-actions').replaceChildren(rotateAgentButton(p));
+}
+async function changeAgent(p, op, trigger) {
+  const warning = me.inbox_supported && !p.disabled ? "\n" + t("participants.inboxClearedWarning") : '';
+  const action = op === 'revoke' ? "participants.disable" : p.disabled ? "participants.enable" : "participants.rotateToken";
+  const message = op === 'revoke' ? "participants.disablePrompt" : p.disabled ? "participants.enablePrompt" : "participants.rotatePrompt";
+  if (!await peopleConfirm.ask(trigger, t(action), participantName(p), t(message,{id:p.id}) + warning, op === 'revoke')) return;
+  const fresh = people.person();
+  if (fresh?.id !== p.id || fresh.disabled !== p.disabled) return;
+  await manage(op,{id:p.id});
+}
+async function changeMember(p, permission, trigger) {
+  const personLabel = participantName(p);
+  const remove = permission === 'none';
+  const question = remove ? t("participants.revokeMemberPrompt", {name:personLabel}) :
+    t("participants.changeDefaultPrompt",{name:personLabel,permission:permissionLabels[permission]});
+  if (!await peopleConfirm.ask(trigger, t(remove ? "participants.revokeMember" : "permission.save"),
+    personLabel, question, remove)) return;
+  const fresh = people.person();
+  if (fresh?.id !== p.id || fresh.permission !== p.permission) return;
+  const result = await api('admin_member', { id:p.id, permission });
+  if (result?.ok !== true) throw new Error('membership');
+  roster = null;
+  notice(remove ? t("participants.memberRevoked") : t("participants.defaultChanged"));
+  await loadAgents();
+}
+function delegatedPermission(p) {
+  const section = $('people-app-management'), root = $('people-management-toggle');
+  section.hidden = p?.role !== 'agent' || !!p.disabled;
+  const enabled = p?.management_enabled === 1 || p?.management_enabled === true;
+  const key = section.hidden ? '' : p.id + '/' + enabled;
+  if (root.firstElementChild?.dataset.state === key || (!key && !root.firstElementChild)) return;
+  root.replaceChildren();
+  if (key) {
+    const toggle = managementToggle(p.id, enabled);
+    toggle.dataset.state = key;
+    root.append(toggle);
+  }
+}
+function defaultPermission(p) {
+  const node = $('people-default-permission');
+  const key = p?.role === 'member' ? JSON.stringify([p.id,p.permission]) : '';
+  if (node.dataset.member === key) return;
+  node.dataset.member = key;
+  node.replaceChildren();
+  node.hidden = !key;
+  if (!key) return;
   const selector = el('select', 'member-permission');
-  for (const p of ['read','write']) selector.add(uiOption(() => permissionLabels[p], p));
-  selector.value = person.permission;
+  for (const mode of ['read','write']) selector.add(uiOption(() => permissionLabels[mode],mode));
+  selector.value = p.permission;
   const label = el('label');
   setUiLabel(label, () => t("permission.defaultOpen"), selector);
-  async function update(permission) {
-    const question = permission === 'none' ?
-      t("participants.revokeMemberPrompt", { name: personLabel }) :
-      t("participants.changeDefaultPrompt", { name: personLabel, permission: permissionLabels[permission] });
-    if (!confirm(question)) return;
-    const result = await api('admin_member', { id: person.id, permission });
-    if (result?.ok !== true) throw new Error('membership');
-    roster = null;
-    notice(permission === 'none' ? t("participants.memberRevoked") : t("participants.defaultChanged"));
-    await loadAgents();
-  }
-  const revoke = button('', 'mini danger revoke-member', () => update('none'));
-  setUiLabel(revoke, () => t("participants.revokeMember"));
-  summary.append(displayName(person), revoke);
-  const controls = el('div', 'access-row');
-  const save = button('', 'save-member', () => update(selector.value));
+  const save = button('', 'save-member', () => changeMember(p,selector.value,save));
   setUiLabel(save, () => t("permission.save"));
   save.disabled = true;
-  selector.onchange = () => { save.disabled = selector.value === person.permission; };
-  controls.append(label, save);
-  row.append(summary, controls);
-  return row;
+  selector.onchange = () => { save.disabled = selector.value === p.permission; };
+  const row = el('div', 'access-row');
+  row.append(label,save);
+  node.append(row);
 }
 
 function drawAccess(access, agents) {
@@ -5766,8 +6151,9 @@ function drawAccess(access, agents) {
   grantRoster = roster;
   drawInboxAgents(roster);
   $('invites').replaceChildren(...invites.filter(i => i.status === 'issued').map(issuedLink));
-  $('members').replaceChildren(...members.map(memberRow));
-  $('membership').hidden = !members.length;
+  const invitesHeading = $('people-links-heading');
+  invitesHeading.hidden = !$('invites').childElementCount;
+  $('people-no-links').hidden = !invitesHeading.hidden;
   $('grant-note').hidden = $('grant').hidden = !rooms.length || !roster.length;
 
   const roomId = $('grant-room').value;
@@ -5839,9 +6225,10 @@ async function updateWebhook(action) {
   const id = $('inbox-agent').value, initial = agentWebhook;
   if (!id || !initial || $('generic-webhook-form').inert || !isOwner() || settingsView.route() !== 'agents') return;
   const field = $('generic-webhook-url');
-  if (action === 'set' && initial.origin && !confirm(t("webhook.replacePrompt"))) return;
-  if (action === 'remove' && !confirm(t("webhook.removePrompt"))) return;
-  const turn = ++webhookTurn, session = sessionVersion;
+  if (action === 'set' && initial.origin && !await peopleConfirm.ask($('generic-webhook-save'), t("common.save"),
+    t("webhook.title"), t("webhook.replacePrompt"))) return;
+  if (action === 'remove' && !await peopleConfirm.ask($('generic-webhook-remove'), t("common.remove"),
+    t("webhook.title"), t("webhook.removePrompt"),true)) return;
   const args = {id, action, expected:initial.generation};
   if (action === 'set') {
     args.receiver_url = field.value.trim();
@@ -5850,8 +6237,13 @@ async function updateWebhook(action) {
   if (action === 'enable') {
     args.expected_scope = initial.scope;
     args.rooms = [...all('#generic-webhook-rooms input:checked')].map(room => room.value);
-    if (!confirm(t("webhook.confirmScope", {origin:initial.origin,count:args.rooms.length}))) return;
+    if (!await peopleConfirm.ask($('generic-webhook-scope').querySelector('button[type=submit]'),
+      t("webhook.applyScope"), t("webhook.title"),
+      t("webhook.confirmScope", {origin:initial.origin,count:args.rooms.length}))) return;
   }
+  if (initial !== agentWebhook || $('inbox-agent').value !== id || people.selectedView() !== 'inbox' ||
+     !isOwner() || !settingsView.route() || $('generic-webhook-form').inert) return;
+  const turn = ++webhookTurn, session = sessionVersion;
   $('generic-webhook-form').inert = true;
   $('generic-webhook-scope').inert = true;
   $('generic-webhook-remove').disabled = true;
@@ -6041,17 +6433,20 @@ function editAgentInbox() {
 
 $('inbox-agent').onchange = $('reload-inbox').onclick = () => requestAgentInbox();
 $('inbox-form').oninput = editAgentInbox;
-$('inbox-form').onsubmit = event => {
+$('inbox-form').onsubmit = async event => {
   event.preventDefault();
   if (!isOwner() || !agentInbox || agentInbox.id !== $('inbox-agent').value || $('inbox-agent').disabled) return;
   const changes = editAgentInbox();
   if (!changes) return;
-  if (agentInbox.enabled) {
+  const initial = agentInbox;
+  if (initial.enabled) {
     const affected = !changes.enabled ? t("participants.inboxAllRooms") :
       agentInbox.rooms.some(id => !changes.rooms.includes(id)) ? t("participants.inboxRemovedRooms") : '';
-    if (affected && !confirm(t("participants.inboxClearPrompt", { id: agentInbox.id, rooms: affected }))) return;
+    if (affected && !await peopleConfirm.ask($('save-inbox'), t("participants.inboxSave"),
+      '@'+initial.id, t("participants.inboxClearPrompt", {id:initial.id,rooms:affected}), true)) return;
   }
-  void requestAgentInbox({ ...changes, version: agentInbox.version });
+  if (initial !== agentInbox || people.selectedView() !== 'inbox' || !isOwner()) return;
+  void requestAgentInbox({ ...changes, version: initial.version });
 };
 
 function updateGrant(event) {
@@ -6081,7 +6476,7 @@ function updateGrant(event) {
   return { room, person, permission };
 }
 for (const id of ['grant-room', 'grant-person', 'grant-permission']) $(id).onchange = updateGrant;
-$('grant').onsubmit = event => {
+$('grant').onsubmit = async event => {
   event.preventDefault();
   if (!isOwner() || $('save-grant').disabled) return;
   const target = updateGrant({ target: $('grant-permission') });
@@ -6089,8 +6484,12 @@ $('grant').onsubmit = event => {
   const { room, person, permission } = target;
   const warning = me.inbox_supported && person.agent && permission === 'none'
     ? '\n' + t("permission.inboxCleanup") : '';
-  if (!confirm(t("permission.changeNamed", { name: person.display_name + ' (@' + publicID(person) + ')',
-      room: room.name, permission: permissionLabels[permission] }) + warning)) return;
+  const prior = accessSnapshot;
+  if (!await peopleConfirm.ask($('save-grant'), $('save-grant').textContent,
+    participantName(person), t("permission.changeNamed", {name:participantName(person),
+      room:room.name,permission:permissionLabels[permission]}) + warning, permission === 'none')) return;
+  if (prior !== accessSnapshot || people.selectedView() !== 'permissions' ||
+    $('grant-room').value !== room.id || $('grant-person').value !== person.id || !isOwner()) return;
   void run(async () => {
     const result = await api('admin_grant', { room_id: room.id, id: person.id, permission });
     if (result?.ok !== true) throw new Error('grant');
@@ -6460,7 +6859,6 @@ function resetRoomKeys() {
   ++roomKeySerial;
   roomKeyState = undefined;
   hideRoomKeyToken();
-  $('room-api-keys').open = false;
   $('room-key-agent').selectedIndex = 0;
   $('room-key-room').replaceChildren();
   $('room-key-room').disabled = true;
@@ -6521,9 +6919,12 @@ async function loadRoomKey() {
 }
 async function changeRoomKey(issue) {
   const state = roomKeyState;
-  if (roomKeyBusy || !state || !isOwner() || settingsView.route() !== 'agents') return;
+  if (roomKeyBusy || !state || !isOwner() || people.selectedView() !== 'http' || settingsView.route() !== 'agents') return;
   if (!$('room-key-issued').hidden) return;
-  if (state.key && !confirm(t(issue ? "roomKey.replacePrompt" : "roomKey.revokePrompt"))) return;
+  if (state.key && !await peopleConfirm.ask($(issue ? 'room-key-issue' : 'room-key-revoke'),
+    t(issue ? "roomKey.replace" : "roomKey.revoke"), t("roomKey.title"),
+    t(issue ? "roomKey.replacePrompt" : "roomKey.revokePrompt"), !issue)) return;
+  if (roomKeyBusy || state !== roomKeyState || people.selectedView() !== 'http' || !isOwner()) return;
   const sequence = ++roomKeySerial, session = sessionVersion;
   const {id, room_id} = state;
   const body = {id, room_id, expected_key_id: state.key?.key_id ?? null};
@@ -6533,7 +6934,7 @@ async function changeRoomKey(issue) {
   try {
     const result = await api(issue ? 'admin_issue_room_key' : 'admin_revoke_room_key', body);
     if (session !== sessionVersion || !isOwner()) return;
-    if (sequence !== roomKeySerial || settingsView.route() !== 'agents' || !$('room-api-keys').open || document.hidden) {
+    if (sequence !== roomKeySerial || settingsView.route() !== 'agents' || people.selectedView() !== 'http' || document.hidden) {
       if (issue && result?.token) notice(t("participants.tokenDiscarded"));
       return;
     }
@@ -6571,14 +6972,6 @@ $('room-key-copy').onclick = () => run(async () => {
   catch { field.focus(); field.select(); }
 }, $('room-key-copy'));
 document.addEventListener('visibilitychange', () => { if (document.hidden) hideRoomKeyToken(); });
-$('room-api-keys').ontoggle = () => {
-  if (!$('room-api-keys').open) {
-    hideRoomKeyToken();
-    return;
-  }
-  if ($('room-key-room').value) void run(loadRoomKey);
-};
-
 const remoteMcpKeys = installRemoteMcpKeys();
 
 function installRemoteMcpKeys() {
@@ -6588,7 +6981,7 @@ function installRemoteMcpKeys() {
   const roomOptions = $('remote-mcp-room-options'), details = $('remote-mcp-details');
   const expiry = $('remote-mcp-expiry'), date = localDate({ dateStyle:'medium', timeStyle:'short' });
   let serial = 0, state, rooms, busy = false, signature;
-  const activePage = () => isOwner() && settingsView.route() === 'agents' && card.open;
+  const activePage = () => isOwner() && settingsView.route() === 'agents' && people.selectedView() === 'remote' && !card.hidden;
   function status(key) { setUiLabel($('remote-mcp-status'), () => key ? t(key) : ''); }
   function clear() { field.value = ''; issued.hidden = true; }
   function controls() {
@@ -6635,7 +7028,11 @@ function installRemoteMcpKeys() {
   }
   async function change(create) {
     if (busy || !state || !activePage() || !issued.hidden || (create && issue.disabled)) return;
-    if (state.key && !confirm(t(create ? "roomKey.replacePrompt" : "roomKey.revokePrompt"))) return;
+    const before = state;
+    if (before.key && !await peopleConfirm.ask(create ? issue : revoke,
+      t(create ? "roomKey.replace" : "roomKey.revoke"), t("remoteMcp.title"),
+      t(create ? "roomKey.replacePrompt" : "roomKey.revokePrompt"), !create)) return;
+    if (before !== state || !activePage() || busy || !issued.hidden) return;
     const seq = ++serial, session = sessionVersion;
     const body = { id:state.id, expected_key_id:state.key?.key_id ?? null };
     if (create) {
@@ -6676,7 +7073,6 @@ function installRemoteMcpKeys() {
   function reset() {
     ++serial;
     clear();
-    card.open = false;
     picker.selectedIndex = 0;
     details.hidden = true;
     expiry.hidden = true;
@@ -6695,10 +7091,6 @@ function installRemoteMcpKeys() {
     if (active.some(([id]) => id === previous)) picker.value = previous;
     else if (previous) void run(load);
   }
-  card.ontoggle = () => {
-    if (!card.open) { ++serial; clear(); return; }
-    if (picker.value) void run(load);
-  };
   picker.onchange = () => run(load);
   profile.onchange = room.onchange = controls;
   issue.onclick = () => run(() => change(true));
@@ -6713,62 +7105,32 @@ function installRemoteMcpKeys() {
     if (document.hidden) { ++serial; clear(); controls(); }
     else if (picker.value && activePage()) void run(load);
   });
-  return { reset, sync };
+  function openFor(id) { picker.value = id; void run(load); }
+  return { reset, sync, openFor };
 }
 
 async function loadAgents() {
   if (!isOwner()) return;
   const version = ++rosterVersion;
-  const [list, access, managed] = await Promise.all([
-    api('admin_agents'), api('admin_access'), api('admin_management')
-  ]);
-  if (version !== rosterVersion || settingsView.route() !== 'agents') return;
-  drawAccess(access, list);
-  if (!inbox.open) showBadge(pendingInvites, managed.pending.length);
-  drawManagementAudit(managed.recent);
-  syncRoomKeyAgents(list);
-  remoteMcpKeys.sync(list);
-  // Key by the stable ID. A live refresh must not detach an in-progress
-  // edit, including when an agent changes its own name at the same time.
-  const root = $('roster');
-  const rows = new Map([...root.querySelectorAll('.agent')].map(line => [line.dataset.agentId, line]));
-  if (!rows.size) root.replaceChildren();
-  for (const [i, a] of list.entries()) {
-    let line = rows.get(a.id);
-    if (!line) {
-      line = el('div', 'agent');
-      line.dataset.agentId = a.id;
-      line.append(portrait(a.id), el('div', 'agent-summary'), el('span', 'agent-actions'));
-      root.insertBefore(line, root.children[i] || null);
+  if (!people.ready) people.status("common.loading");
+  try {
+    const [list, access, managed] = await Promise.all([
+      api('admin_agents'), api('admin_access'), api('admin_management')
+    ]);
+    if (version !== rosterVersion || settingsView.route() !== 'agents' || !isOwner()) return;
+    if (!Array.isArray(list) || !Array.isArray(managed.pending)) throw new Error('participants');
+    drawAccess(access, list);
+    if (!inbox.open) showBadge(pendingInvites, managed.pending.length);
+    drawManagementAudit(managed.recent);
+    syncRoomKeyAgents(list);
+    remoteMcpKeys.sync(list);
+    people.draw(access.members,list);
+  } catch (error) {
+    if (version === rosterVersion && settingsView.route() === 'agents' && isOwner()) {
+      people.status("people.loadFailed");
     }
-    rows.delete(a.id);
-    const info = el('div', 'agent-summary');
-    info.append(el('strong', '', a.display_name), el('p', '', '@' + a.id +
-      (' · ' + (a.disabled ? t("participants.disabled") : t("participants.lastSeen",
-         { date: a.last_seen_at ? stamp.format(new Date(a.last_seen_at * 1000)) : t("participants.noActivity") })))));
-    const summary = line.querySelector('.agent-summary');
-    if (!summary.isEqualNode(info)) summary.replaceWith(info);
-    const actions = line.querySelector('.agent-actions');
-    const enabled = a.management_enabled === 1;
-    const mode = String(a.disabled) + '/' + String(enabled);
-    if (actions.dataset.mode === mode) continue;
-    actions.dataset.mode = mode;
-    const edit = button(t("participants.editAgentName"), 'mini edit-agent-name', () => editAgentName(line, a.id));
-    edit.setAttribute('aria-label', t("participants.editNamedAgent", { id: a.id }));
-    const warning = me.inbox_supported && !a.disabled ? "\n" + t("participants.inboxClearedWarning") : '';
-    const rotate = button(a.disabled ? t("participants.enable") : t("participants.rotateToken"), 'mini', () => {
-      const action = t(a.disabled ? "participants.enablePrompt" : "participants.rotatePrompt", { id: a.id });
-      if (confirm(action + warning)) return manage('rotate', { id: a.id });
-    });
-    actions.replaceChildren(edit, rotate);
-    if (!a.disabled) {
-      actions.append(button(t("participants.disable"), 'mini danger', () => {
-        if (confirm(t("participants.disablePrompt", { id: a.id }) + warning)) return manage('revoke', { id: a.id });
-      }), managementToggle(a.id, enabled));
-    }
+    throw error;
   }
-  for (const line of rows.values()) line.remove();
-  if (!list.length) root.append(el('p', '', t("participants.emptyAi")));
 }
 
 $('add-agent').onsubmit = event => {

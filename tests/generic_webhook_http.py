@@ -15,7 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 
 sys.dont_write_bytecode = True
 import e2e  # noqa: E402
-from ui.passkey_fixture import manage_people, owner_page, setup_owner  # noqa: E402
+from ui.passkey_fixture import approve_participant_change, manage_people, participant_page, owner_page, setup_owner  # noqa: E402
 
 SINK = """
 import { WorkerEntrypoint } from "cloudflare:workers";
@@ -140,8 +140,8 @@ def run():
                 admin = lambda args=None, **params: e2e.post("admin_webhook", {"id": "bot", **(args or {})}, **params)
                 assert admin({"action": "get"}, agent=agent, want=403)["error"]["code"] == "FORBIDDEN"
                 manage_people(page)
+                participant_page(page, "bot", "inbox", method="click")
                 expect(page.locator("#agent-inbox")).to_be_visible()
-                page.select_option("#inbox-agent", "bot")
                 wait, rate = page.locator("#inbox-delay"), page.locator("#inbox-rate")
                 expect(wait).to_have_value("20")
                 expect(rate).to_have_value("3")
@@ -179,9 +179,9 @@ def run():
                 assert event["agent_id"]=="bot" and event["agent_kind"]=="codex"
                 send(room,"must not send before scope consent",["bot"])
                 page.locator(f'#generic-webhook-rooms input[value="{room}"]').check()
-                page.once("dialog",lambda d: d.accept())
                 with page.expect_response(e2e.origin + "/api/admin_webhook") as done:
                     page.locator("#generic-webhook-scope button").click()
+                    approve_participant_change(page, method="click")
                 assert done.value.status == 200
                 e2e.post("admin_add", {"id": "legacy", "display_name": "Legacy AI"})
                 e2e.post("admin_grant", {"id": "legacy", "room_id": outside, "permission": "read"})

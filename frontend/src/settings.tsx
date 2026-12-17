@@ -16,6 +16,7 @@ const links: readonly SettingsChild[] = ["settings-security", "agents", "setting
 interface SettingsActions {
   open(page: SettingsPage): void;
   close(): void;
+  back(): void;
   openArchive(id: string): void;
   archiveMenu(id: string, trigger: HTMLButtonElement): void;
   restoreArchive(id: string, trigger: HTMLButtonElement): void;
@@ -117,6 +118,7 @@ function Settings(props: SettingsActions & {
   keyStatus(): (() => string) | undefined;
   releaseLabel(): MessageKey;
   archiveState(): ArchiveState;
+  peopleHeading(): MessageKey;
 }) {
   return (
     <>
@@ -124,15 +126,51 @@ function Settings(props: SettingsActions & {
       <div id="manage-card" class="layer-card">
         <div class="grip" id="manage-grip">
           <svg id="settings-mark" class="icon surface-header-mark" aria-hidden="true" data-settings-root={props.route() === "settings" ? "" : undefined}><use href="#options"/></svg>
-          <button class="plain" id="manage-back" aria-label={t("settings.back")} hidden={props.route() == null || props.route() === "settings"} ref={button => { button.onclick = () => props.open("settings"); }}><svg class="icon"><use href="#back-icon"/></svg></button>
-          <h1 id="settings-title" tabindex={-1}><span id="settings-title-label">{t(settingsPages[props.route() ?? "settings"].title)}</span></h1>
+          <button class="plain" id="manage-back" aria-label={t("settings.back")} hidden={props.route() == null || props.route() === "settings"} ref={button => { button.onclick = props.back; }}><svg class="icon"><use href="#back-icon"/></svg></button>
+          <h1 id="settings-title" tabindex={-1}><span id="settings-title-label">{t(props.route() === "agents" ? props.peopleHeading() : settingsPages[props.route() ?? "settings"].title)}</span></h1>
           <button class="plain" id="close-manage" aria-label={t("settings.close")} autofocus ref={button => { button.onclick = props.close; }}><svg class="icon"><use href="#close-icon"/></svg></button>
         </div>
         <div id="settings-pages">
         <section id="agents" class="pane" hidden={props.route() !== "agents"}>
           <div class="content">
-            <section class="access-block">
-              <h2>{t("participants.invite")}</h2>
+            <div id="issued" class="card" hidden>
+              <h2 id="token-heading"></h2>
+              <p>{t("participants.tokenHint")}</p>
+              <textarea id="token" aria-label={t("participants.issuedToken")} readonly rows={3} spellcheck="false" autocomplete="off"></textarea>
+              <div class="row"><button id="copy">{t("common.copy")}</button><button class="primary" id="dismiss">{t("common.close")}</button></div>
+              <details>
+                <summary>{t("participants.mcpExample")}</summary>
+                <p>{t("participants.mcpTokenFile")}</p>
+                <code id="command"></code>
+              </details>
+            </div>
+            <div id="people-deck">
+              <section id="people-list" class="people-pane">
+                <div class="people-primary">
+                  <button id="people-invite-open" class="people-action" type="button" aria-controls="people-invite">
+                    <svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg><span>{t("participants.invite")}</span>
+                  </button>
+                  <button id="people-add-open" class="people-action" type="button" aria-controls="people-add">
+                    <svg class="icon" aria-hidden="true"><use href="#plus"/></svg><span>{t("participants.addAi")}</span>
+                  </button>
+                </div>
+                <p id="people-status" role="status"></p>
+                <button id="people-reload" type="button" class="quiet" hidden>{t("common.refresh")}</button>
+                <section id="membership" class="people-group" hidden aria-labelledby="people-human-heading">
+                  <h2 id="people-human-heading">{t("participants.members")}</h2>
+                  <div id="members" class="people-rows"></div>
+                </section>
+                <section id="people-ai" class="people-group" hidden aria-labelledby="people-ai-heading">
+                  <h2 id="people-ai-heading">{t("common.agent")}</h2>
+                  <div id="roster" class="people-rows"></div>
+                  <p id="people-no-ai" class="muted" hidden>{t("participants.emptyAi")}</p>
+                </section>
+                <button id="people-audit-open" class="people-nav" type="button" aria-controls="people-audit" hidden>
+                  <svg class="icon" aria-hidden="true"><use href="#options"/></svg><span>{t("aiManagement.audit")}</span>
+                  <svg class="icon people-next" aria-hidden="true"><use href="#back-icon"/></svg>
+                </button>
+              </section>
+            <section id="people-invite" class="people-pane access-block" hidden>
               <p>{t("participants.inviteHint")}</p>
               <form id="invite" class="access-row">
                 <label>{t("permission.defaultOpen")}<select id="invite-permission">
@@ -146,79 +184,62 @@ function Settings(props: SettingsActions & {
                 <textarea id="invite-url" readonly rows={3} spellcheck="false" autocomplete="off" aria-label={t("participants.inviteLink")}></textarea>
                 <div class="row"><button id="copy-invite">{t("common.copy")}</button><button id="dismiss-invite">{t("common.close")}</button></div>
               </div>
+              <h3 id="people-links-heading">{t("people.pendingLinks")}</h3>
               <div id="invites"></div>
+              <p id="people-no-links" hidden>{t("people.emptyInvites")}</p>
               <button id="review-invites" class="mini" aria-haspopup="dialog" aria-controls="notifications" hidden><svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg>{t("participants.reviewApplications")}</button>
             </section>
-            <section id="membership" class="access-block" hidden>
-              <h2>{t("participants.members")}</h2>
-              <div id="members"></div>
-            </section>
-            <section id="room-access" class="access-block">
-              <h2>{t("participants.roomPermissions")}</h2>
-              <p id="grant-note" hidden>{t("permission.roomOverrides")}</p>
-              <form id="grant" class="access-block" hidden>
-                <label>{t("common.room")}<select id="grant-room" required></select></label>
-                <label>{t("participants.memberOrAi")}<select id="grant-person" required></select></label>
-                <div class="access-row">
-                  <label>{t("permission.room")}<select id="grant-permission">
-                    <option value="none">{t("permission.none")}</option>
-                    <option value="read">{t("permission.read")}</option>
-                    <option value="write">{t("permission.write")}</option>
-                  </select></label>
-                  <button id="save-grant" disabled></button>
-                </div>
-              </form>
-              <p id="grant-info" role="status"></p>
-            </section>
+              <section id="people-add" class="people-pane" hidden>
             <form id="add-agent" class="card">
-              <h2>{t("participants.addAi")}</h2>
               <label>ID<input id="agent-id" required pattern="[a-z0-9_\-]{1,48}" title={t("participants.agentIdHint")} placeholder="agent-demo" autocapitalize="none" spellcheck="false" autocomplete="off" /></label>
               <label>{t("common.displayName")}<input id="agent-name" maxlength="80" required placeholder={t("participants.agentNameExample")} autocomplete="off" /></label>
               <button class="primary">{t("participants.addAndIssueToken")}</button>
             </form>
-            <div id="issued" class="card" hidden>
-              <h2 id="token-heading"></h2>
-              <p>{t("participants.tokenHint")}</p>
-              <textarea id="token" aria-label={t("participants.issuedToken")} readonly rows={3} spellcheck="false" autocomplete="off"></textarea>
-              <div class="row"><button id="copy">{t("common.copy")}</button><button class="primary" id="dismiss">{t("common.close")}</button></div>
-              <details>
-                <summary>{t("participants.mcpExample")}</summary>
-                <p>{t("participants.mcpTokenFile")}</p>
-                <code id="command"></code>
-              </details>
-            </div>
-            <h2>{t("participants.registeredAi")}</h2>
-            <div id="roster"></div>
-            <details id="management-audit" class="access-block">
-              <summary>{t("aiManagement.audit")}</summary>
-              <div id="management-audit-list"></div>
-            </details>
-            <details id="room-api-keys" class="access-block">
-              <summary>{t("roomKey.title")}</summary>
-              <label>{t("common.agent")}<select id="room-key-agent" autocomplete="off"></select></label>
-              <label>{t("common.room")}<select id="room-key-room" autocomplete="off" disabled></select></label>
-              <div id="room-key-details" hidden>
-                <label>{t("permission.room")}<select id="room-key-permission" autocomplete="off">
-                  <option value="read">{t("permission.read")}</option>
-                  <option value="write">{t("permission.write")}</option>
-                </select></label>
-                <div class="row">
-                  <button id="room-key-issue" type="button">{t("roomKey.issue")}</button>
-                  <button id="room-key-revoke" class="mini danger" type="button" hidden>{t("roomKey.revoke")}</button>
-                </div>
-              </div>
-              <p id="room-key-status" role="status"></p>
-              <div id="room-key-issued" class="card" hidden>
-                <p>{t("roomKey.oneTime")}</p>
-                <textarea id="room-key-token" aria-label={t("roomKey.title")} readonly rows={3} spellcheck="false" autocomplete="off"></textarea>
-                <div class="row"><button id="room-key-copy" type="button">{t("common.copy")}</button>
-                  <button id="room-key-dismiss" type="button">{t("common.close")}</button></div>
-              </div>
-            </details>
-            <details id="remote-mcp-keys" class="access-block" hidden>
-              <summary>{t("remoteMcp.title")}</summary>
+              </section>
+              <section id="people-detail" class="people-pane" hidden>
+                <div id="people-profile"></div>
+                <nav id="people-detail-nav" class="people-rows" aria-label={t("settings.participants")}>
+                  <button id="people-connect-open" class="people-nav" type="button" aria-controls="people-connect">
+                    <svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg><span class="people-nav-text"><strong>{t("people.connect")}</strong><small>{t("people.connectSummary")}</small></span>
+                    <svg class="icon people-next" aria-hidden="true"><use href="#back-icon"/></svg>
+                  </button>
+                  <button id="people-permissions-open" class="people-nav" type="button" aria-controls="people-permissions">
+                    <svg class="icon" aria-hidden="true"><use href="#lock-icon"/></svg><span class="people-nav-text"><strong>{t("people.access")}</strong><small>{t("people.permSummary")}</small></span>
+                    <svg class="icon people-next" aria-hidden="true"><use href="#back-icon"/></svg>
+                  </button>
+                  <button id="people-inbox-open" class="people-nav" type="button" aria-controls="people-inbox">
+                    <svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg><span class="people-nav-text"><strong>{t("people.notifications")}</strong><small>{t("people.notificationSummary")}</small></span>
+                    <svg class="icon people-next" aria-hidden="true"><use href="#back-icon"/></svg>
+                  </button>
+                </nav>
+                <button id="people-revoke-member" type="button" class="quiet danger revoke-member" hidden>{t("participants.revokeMember")}</button>
+              </section>
+              <section id="people-connect" class="people-pane" hidden>
+                <p class="people-context muted" data-person-context></p>
+                <nav class="people-rows" aria-label={t("people.connect")}>
+                  <button id="people-remote-open" class="people-nav" type="button" aria-controls="people-remote" hidden>
+                    <svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg>
+                    <span class="people-nav-text"><strong>{t("remoteMcp.title")}</strong><small>{t("people.remoteSummary")}</small></span>
+                    <svg class="icon people-next" aria-hidden="true"><use href="#back-icon"/></svg>
+                  </button>
+                  <button id="people-http-open" class="people-nav" type="button" aria-controls="people-http">
+                    <svg class="icon" aria-hidden="true"><use href="#lock-icon"/></svg>
+                    <span class="people-nav-text"><strong>{t("roomKey.title")}</strong><small>{t("people.httpSummary")}</small></span>
+                    <svg class="icon people-next" aria-hidden="true"><use href="#back-icon"/></svg>
+                  </button>
+                  <button id="people-local-open" class="people-nav" type="button" aria-controls="people-local">
+                    <svg class="icon" aria-hidden="true"><use href="#options"/></svg>
+                    <span>{t("people.localToken")}</span>
+                    <svg class="icon people-next" aria-hidden="true"><use href="#back-icon"/></svg>
+                  </button>
+                </nav>
+              </section>
+              <section id="people-remote" class="people-pane" hidden>
+                <p class="people-context muted" data-person-context></p>
+                <div id="remote-mcp-keys" class="access-block" hidden>
+              <p>{t("people.remoteHint")}</p>
               <label>{t("remoteMcp.endpoint")}<input id="remote-mcp-url" readonly spellcheck="false" autocomplete="off" /></label>
-              <label>{t("common.agent")}<select id="remote-mcp-agent" autocomplete="off"></select></label>
+              <select id="remote-mcp-agent" aria-label={t("common.agent")} autocomplete="off" hidden></select>
               <div id="remote-mcp-details" class="access-block" hidden>
                 <label>{t("remoteMcp.scope")}<select id="remote-mcp-profile">
                   <option value="room">{t("remoteMcp.oneRoom")}</option>
@@ -247,10 +268,67 @@ function Settings(props: SettingsActions & {
                   <button id="remote-mcp-dismiss" type="button">{t("common.close")}</button>
                 </div>
               </div>
-            </details>
+            </div>
+              </section>
+              <section id="people-http" class="people-pane" hidden>
+                <p class="people-context muted" data-person-context></p>
+                <div id="room-api-keys" class="access-block">
+              <p>{t("people.httpHint")}</p>
+              <select id="room-key-agent" aria-label={t("common.agent")} autocomplete="off" hidden></select>
+              <label>{t("common.room")}<select id="room-key-room" autocomplete="off" disabled></select></label>
+              <div id="room-key-details" hidden>
+                <label>{t("permission.room")}<select id="room-key-permission" autocomplete="off">
+                  <option value="read">{t("permission.read")}</option>
+                  <option value="write">{t("permission.write")}</option>
+                </select></label>
+                <div class="row">
+                  <button id="room-key-issue" type="button">{t("roomKey.issue")}</button>
+                  <button id="room-key-revoke" class="mini danger" type="button" hidden>{t("roomKey.revoke")}</button>
+                </div>
+              </div>
+              <p id="room-key-status" role="status"></p>
+              <div id="room-key-issued" class="card" hidden>
+                <p>{t("roomKey.oneTime")}</p>
+                <textarea id="room-key-token" aria-label={t("roomKey.title")} readonly rows={3} spellcheck="false" autocomplete="off"></textarea>
+                <div class="row"><button id="room-key-copy" type="button">{t("common.copy")}</button>
+                  <button id="room-key-dismiss" type="button">{t("common.close")}</button></div>
+              </div>
+            </div>
+              </section>
+              <section id="people-local" class="people-pane" hidden>
+                <p class="people-context muted" data-person-context></p>
+                <div id="people-local-actions" class="row"></div>
+              </section>
+              <section id="people-permissions" class="people-pane" hidden>
+                <p class="people-context muted" data-person-context></p>
+                <div id="people-default-permission"></div>
+            <section id="room-access" class="access-block">
+              <h2>{t("participants.roomPermissions")}</h2>
+              <p id="grant-note" hidden>{t("permission.roomOverrides")}</p>
+              <form id="grant" class="access-block" hidden>
+                <label>{t("common.room")}<select id="grant-room" required></select></label>
+                <select id="grant-person" aria-label={t("participants.memberOrAi")} required hidden></select>
+                <div class="access-row">
+                  <label>{t("permission.room")}<select id="grant-permission">
+                    <option value="none">{t("permission.none")}</option>
+                    <option value="read">{t("permission.read")}</option>
+                    <option value="write">{t("permission.write")}</option>
+                  </select></label>
+                  <button id="save-grant" disabled></button>
+                </div>
+              </form>
+              <p id="grant-info" role="status"></p>
+            </section>
+                <section id="people-app-management" class="access-block" aria-labelledby="people-app-heading" hidden>
+                  <h3 id="people-app-heading">{t("people.appAccess")}</h3>
+                  <p id="people-app-description">{t("people.appAccessSummary")}</p>
+                  <div id="people-management-toggle"></div>
+                </section>
+              </section>
+              <section id="people-inbox" class="people-pane" hidden>
+                <p class="people-context muted" data-person-context></p>
             <section id="agent-inbox" class="access-block" hidden>
-              <h2>{t("participants.aiInbox")}</h2>
-              <select id="inbox-agent" aria-label={t("participants.inboxWhichAgent")} autocomplete="off"></select>
+              <select id="inbox-agent" aria-label={t("participants.inboxWhichAgent")} autocomplete="off" hidden></select>
               <form id="inbox-form" class="access-block" autocomplete="off" hidden>
                 <label>{t("participants.inboxMode")}<select id="inbox-mode" aria-describedby="inbox-method"></select></label>
                 <p id="inbox-method"></p>
@@ -310,6 +388,11 @@ function Settings(props: SettingsActions & {
                 </div>
               </details>
             </section>
+              </section>
+              <section id="people-audit" class="people-pane" hidden>
+                <div id="management-audit-list"></div>
+              </section>
+            </div>
           </div>
         </section>
         <section id="settings" class="pane" hidden={props.route() !== "settings"}>
@@ -434,13 +517,15 @@ export function mountSettings(host: HTMLDialogElement, actions: SettingsActions)
   const [passkeyAddLabel, setPasskeyAddLabel] = createSignal<MessageKey>("security.addPasskey");
   const [keyStatus, setKeyStatus] = createSignal<() => string>();
   const [releaseLabel, setReleaseLabel] = createSignal<MessageKey>("release.check");
+  const [peopleHeading, setPeopleHeading] = createSignal<MessageKey>("settings.participants");
   const [archiveState, setArchiveState] = createSignal<ArchiveState>({ rows: [], load: "loading" });
   const dispose = render(() =>
     <Settings {...actions} route={route} passkeyAddLabel={passkeyAddLabel} keyStatus={keyStatus} releaseLabel={releaseLabel}
-      archiveState={archiveState} />, host);
+      archiveState={archiveState} peopleHeading={peopleHeading} />, host);
   return {
     route,
     archiveState,
+    peopleHeading(key: MessageKey) { flush(() => setPeopleHeading(key)); },
     updateArchive(next: Partial<ArchiveState>) { flush(() => setArchiveState(current => ({ ...current, ...next }))); },
     keyStatus(next?: () => string) { flush(() => setKeyStatus(() => next)); },
     passkeyLabel(key: MessageKey) { flush(() => setPasskeyAddLabel(key)); },

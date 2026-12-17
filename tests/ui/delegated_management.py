@@ -12,7 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import e2e  # noqa: E402
-from ui.passkey_fixture import manage_people, owner_page, setup_owner, sidebar_tap  # noqa: E402
+from ui.passkey_fixture import approve_participant_change, manage_people, participant_page, owner_page, setup_owner, sidebar_tap  # noqa: E402
 
 def rpc(process, method, params=None):
     process.stdin.write(json.dumps({"jsonrpc":"2.0","method":method,"id":1,"params":params or {}}) + "\n")
@@ -73,9 +73,11 @@ def run(cloud):
         agent("manage_overview",want=403)
         page.on("dialog", lambda d: d.accept())
         manage_people(page)
-        toggle=page.locator('[data-agent-id="manager-fixture"] .agent-management-toggle')
+        participant_page(page, "manager-fixture", "permissions")
+        toggle=page.locator('#people-management-toggle .agent-management-toggle')
         expect(toggle).to_have_attribute("aria-pressed","false")
         toggle.tap()
+        approve_participant_change(page)
         expect(toggle).to_have_attribute("aria-pressed","true")
         assert agent("chat_whoami")["role"] == "agent"
         if not cloud:

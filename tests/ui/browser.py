@@ -182,6 +182,7 @@ def exercise(page, setup_token):
     click("#refresh")
     expect(get("#send")).to_be_enabled()
     manage_people(page, method="click")
+    click("#people-add-open")
     page.fill("#agent-id", "ui-demo")
     page.fill("#agent-name", "<em>テスト</em>")
     click("#add-agent .primary")
@@ -190,6 +191,8 @@ def exercise(page, setup_token):
     assert len(token) == 64
     click("#dismiss")
     assert not get("#token").input_value()
+    click("#manage-back")
+    expect(get('#roster [data-person-id="ui-demo"]')).to_contain_text("<em>テスト</em>")
     expect(get("#roster em")).to_have_count(0)
 
     def agent_call(op, **args):

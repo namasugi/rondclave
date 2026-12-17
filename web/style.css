@@ -1476,3 +1476,74 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
   overflow-wrap: anywhere;
 }
 #management-notices[hidden], #management-issued[hidden] { display: none; }
+
+/* Participants navigates from people to the action. No credentials or
+   unrelated forms are visible on the roster. The same settings sheet
+   owns scroll, focus, and history for each nested page. */
+#agents .content { display:block; min-width:0 }
+#people-deck { position:relative; min-width:0; overflow-x:clip }
+.people-pane, .people-group, .people-rows {
+  display:grid; grid-template-columns:minmax(0,1fr); min-width:0;
+}
+.people-pane { gap:18px }
+.people-group { gap:6px }
+.people-group h2 { font-size:13px !important; font-weight:650; color:var(--muted); margin:0 0 2px 2px }
+.people-primary { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+#agents .people-action {
+  min-width:0; min-height:49px; padding:9px; gap:7px; border:0;
+  border-radius:10px; background:var(--tile); color:var(--accent); text-align:start;
+  white-space:normal; overflow-wrap:anywhere;
+}
+#agents .people-action .icon { width:18px; height:18px; flex:none }
+#agents .people-row, #agents .people-nav {
+  display:grid; grid-template-columns:34px minmax(0,1fr) auto; align-items:center; gap:10px;
+  min-width:0; min-height:58px; width:100%; padding:8px; color:var(--text);
+  background:transparent; border:0; border-radius:0; text-align:start; white-space:normal;
+}
+.people-row + .people-row, .people-nav + .people-nav { border-top:1px solid var(--line) !important }
+#agents .people-nav {
+  grid-template-columns:24px minmax(0,1fr) 19px; min-height:49px; padding-inline:8px;
+}
+#agents :is(button.people-row,.people-nav,.people-action):is(:hover,:focus-visible) { background:var(--paper) }
+#agents :is(button.people-row,.people-nav,.people-action):focus-visible {
+  outline:var(--toolbar-outline,2px solid var(--accent)); outline-offset:-1px;
+}
+#agents .people-next { width:15px; height:15px; color:var(--subtle); transform:scaleX(-1) }
+.people-name, .people-nav-text { display:grid; gap:1px; min-width:0; overflow-wrap:anywhere }
+.people-name :is(strong,bdi), .people-profile-body :is(strong,bdi) { min-width:0; overflow-wrap:anywhere }
+.people-name strong { font-size:15px; line-height:1.4 }
+.people-name bdi, .people-profile-body bdi, .people-nav-text small { color:var(--muted); font-size:12px }
+.people-row-state { display:flex; align-items:center; gap:8px }
+.people-pill { padding:3px 7px; border-radius:6px; background:var(--paper); color:var(--muted); font-size:11px }
+#agents .people-row .avatar { width:32px; height:32px }
+.people-profile-body {
+  display:grid; grid-template-columns:42px minmax(0,1fr); align-items:center;
+  gap:10px 12px; padding:4px 0;
+}
+.people-profile-body .avatar { width:40px; height:40px }
+.people-profile-body .agent-summary { min-width:0; display:grid; gap:2px }
+.people-profile-body .agent-summary strong { font-size:clamp(19px,4.5vw,24px); line-height:1.35 }
+.people-profile-body .agent-summary p { font-size:12px; margin:0; color:var(--muted) }
+.people-profile-body .agent-summary p:empty, .people-context:empty, #people-status:empty { display:none }
+.people-profile-body :is(.agent-name-form,.agent-actions) { grid-column:1 / -1 }
+#agents .people-profile-body .agent-actions .mini { border:0; background:transparent; padding-inline:8px }
+#agents .agent-management-toggle[aria-pressed="true"] { background:var(--paper); color:var(--accent) }
+.people-context { font-size:13px; overflow-wrap:anywhere }
+.people-pane h3 { font-size:14px; line-height:1.45; margin:0 }
+.people-pane p { overflow-wrap:anywhere }
+#agents #people-revoke-member { min-height:44px; justify-self:start; border:0; margin-top:4px }
+#agents #people-audit-open { color:var(--muted) }
+#people-deck[data-people-sliding] { isolation:isolate; overflow:hidden }
+#people-deck[data-people-sliding] > .people-pane[inert] {
+  position:absolute; inset-inline:0; background:var(--ink); pointer-events:none; z-index:-1;
+}
+#people-deck[data-people-sliding] > .people-pane:not([inert]) { background:var(--ink); min-height:100%; position:relative }
+#people-deck[data-people-settling] { pointer-events:none }
+#people-confirm .delete-warning { white-space:pre-line; font-size:14px; line-height:1.6 }
+#people-confirm:not(.people-risk) .delete-heading .icon { color:var(--accent); transform:none }
+#people-confirm .delete-subject { overflow-wrap:anywhere }
+#people-confirm .primary { min-height:46px }
+@media (max-width:360px) {
+  #agents .people-action { padding:7px 5px; font-size:13px }
+  #agents .people-action .icon { width:16px; height:16px }
+}

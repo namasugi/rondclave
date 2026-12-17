@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Owner settings: real passkey, nested roster workflows, no browser dialogs."""
+import sys
+import time
+
+from playwright.sync_api import expect
+
+sys.dont_write_bytecode = True
+from chat_features import e2e, run  # noqa: E402
+from ui.passkey_fixture import approve_participant_change, manage_people, participant_page  # noqa: E402
+
+
+def swipe_right(page, points):
+    grip = page.locator("#manage-grip")
+    x, y = grip.evaluate("""node => {
+        const r = node.getBoundingClientRect(); return [r.left + r.width * .35, r.top + r.height / 2];
+    }""")
+    if "--webkit" not in sys.argv:
+        cdp = page.context.new_cdp_session(page)
+        stamp = time.time()
+        for kind, path in [("Start", [(0, 0)]), *[("Move", [p]) for p in points], ("End", [])]:
+            cdp.send("Input.dispatchTouchEvent", {"type": "touch" + kind, "timestamp": stamp,
+                    "touchPoints": [{"x": x+dx, "y": y+dy} for dx, dy in path]})
+            stamp += .04
+        cdp.detach()
+    else:
+        # WebKit Playwright sends taps, not native multi-point touch gestures.
+        page.evaluate("""([x,y,points]) => {
+          const t = document.elementFromPoint(x,y);
+          const send = (type,x,y,release = false) => {
+            const p = {clientX:x,clientY:y},e = new Event(type,{bubbles:true,cancelable:true});
+            Object.defineProperties(e,{touches:{value:release?[]:[p]},changedTouches:{value:[p]}});
+            t.dispatchEvent(e);
+          };
+          send('touchstart',x,y);
+          for(const [dx,dy] of points) send('touchmove',x+dx,y+dy);
+          const [dx,dy] = points.at(-1);
+          send('touchend',x+dx,y+dy,true);
+        }""", [x, y, points])
+
+
+def exercise(page, session):
+    post, get = e2e.post, page.locator
+    cloud = "--cloud" in sys.argv
+    page.set_default_timeout(8000)
+    post("admin_add", {"id": "muse-fixture", "display_name": "実験用の長い名前" * 7})
+    post("admin_add", {"id": "dots-fixture", "display_name": "Sample Dots"})
+    retired = post("admin_add", {"id": "gone-fixture", "display_name": "Disabled demo"})["token"]
+    post("admin_revoke", {"id": "gone-fixture"})
+    post("chat_whoami", agent=retired, want=401)
+    room = post("chat_create_room", {"name": "検証", "client_room_id": "sample-ui"})["id"]
+    post("admin_grant", {"room_id": room, "id": "muse-fixture", "permission": "write"})
+    dialogs, failures, writes = [], [], []
+    page.on("dialog", lambda d: (dialogs.append(d.type), d.dismiss()))
+    page.on("pageerror", lambda e: failures.append(str(e)))
+    page.on("request", lambda r: writes.append(r.url.rsplit("/", 1)[-1]) if r.url.rsplit("/", 1)[-1] in {
+        "admin_set_agent_management", "admin_room_key_issue", "admin_issue_room_key", "admin_revoke", "admin_rotate"
+    } else None)
+    page.context.add_cookies([session])
+    page.goto(e2e.origin + "/ui", wait_until="networkidle")
+    history = page.evaluate("[history.state,history.length]")
+    manage_people(page)
+    expect(get("#management")).to_have_accessible_name("参加者")
+    roster = get("#people-list")
+    expect(roster.locator("#members .owner-row")).to_be_visible()
+    expect(roster.locator("#roster button").last).to_have_attribute("data-person-id", "gone-fixture")
+    expect(get("#people-list")).to_be_visible()
+    for id in ("invite", "add", "audit", "connect", "http", "remote", "permissions", "inbox"):
+        expect(get("#people-" + id)).to_be_hidden()
+
+    for width in (320, 420, 1180):
+        page.set_viewport_size({"width": width, "height": 690})
+        for theme in ("light", "dark"):
+            page.emulate_media(color_scheme=theme)
+            page.evaluate("theme=>document.documentElement.setAttribute('data-theme',theme)", theme)
+            assert get("#agents .content").evaluate("e=>e.scrollWidth <= e.clientWidth + 1")
+            assert get("#people-invite-open").bounding_box()["height"] >= 44
+            expect(get("#people-add-open")).to_be_visible()
+    page.set_viewport_size({"width": 320, "height": 690})
+
+    get("#people-audit-open").tap()
+    expect(get("#management")).to_have_accessible_name("AI管理の履歴")
+    expect(roster).to_be_hidden()
+    expect(get("#management-audit-list")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(get("#people-audit-open")).to_be_focused()
+
+    get("#people-invite-open").tap()
+    expect(get("#invite-create")).to_be_visible()
+    expect(get("#people-list")).to_be_hidden()
+    expect(get("#manage-back")).to_be_visible()
+    get("#manage-back").tap()
+
+    participant_page(page, "muse-fixture")
+    expect(get("#management")).to_have_accessible_name("参加者の詳細")
+    expect(get("#people-profile")).to_contain_text("@muse-fixture")
+    expect(get("#people-connect-open")).to_be_visible()
+    expect(get("#people-permissions-open")).to_be_visible()
+    if cloud:
+        expect(get("#people-inbox-open")).to_be_visible()
+    else:
+        expect(get("#people-inbox-open")).to_be_hidden()
+    assert get("#agents .content").evaluate("e=>e.scrollWidth <= e.clientWidth + 1")
+    get("#people-connect-open").tap()
+    expect(get("#people-connect")).to_be_visible()
+    swipe_right(page, [(25, 1), (71, 3), (9, 4)])
+    expect(get("#people-deck")).not_to_have_attribute("data-people-settling", "")
+    expect(get("#people-detail")).to_be_hidden()
+    expect(get("#people-connect")).to_be_visible()
+    swipe_right(page, [(20, 1), (60, 3), (113, 3)])
+    expect(get("#management")).to_have_accessible_name("参加者の詳細")
+    expect(get("#people-connect-open")).to_be_focused()
+    get("#people-connect-open").tap()
+
+    if cloud:
+        get("#people-remote-open").tap()
+        expect(get("#people-remote")).to_be_visible()
+        expect(get("#remote-mcp-agent")).to_have_value("muse-fixture")
+        expect(get("#room-api-keys")).to_be_hidden()
+        expect(get("#remote-mcp-token")).to_have_value("")
+        get("#manage-back").tap()
+    else:
+        expect(get("#people-remote-open")).to_be_hidden()
+    get("#people-http-open").tap()
+    expect(get("#management")).to_have_accessible_name("テーブル限定のAPIキー")
+    expect(get("#room-key-agent")).to_have_value("muse-fixture")
+    expect(get("#remote-mcp-keys")).to_be_hidden()
+    expect(get("#room-key-room option")).to_have_count(2)
+    page.select_option("#room-key-room", room)
+    get("#room-key-issue").tap()
+    expect(get("#room-key-token")).to_be_visible()
+    assert get("#room-key-token").input_value().startswith("rclv_room_")
+    get("#manage-back").tap()
+    expect(get("#room-key-token")).to_have_value("")
+    expect(get("#people-http-open")).to_be_focused()
+    get("#manage-back").tap()
+
+    get("#people-permissions-open").tap()
+    expect(get("#grant-person")).to_have_value("muse-fixture")
+    expect(get("#room-access")).to_be_visible()
+    expect(get("#people-app-management")).to_be_visible()
+    toggle = get("#people-management-toggle button")
+    expect(toggle).to_have_attribute("aria-pressed", "false")
+    toggle.tap()
+    confirm = get("#people-confirm")
+    expect(confirm).to_be_visible()
+    expect(confirm.get_by_role("button", name="キャンセル")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(confirm).to_be_hidden()
+    expect(toggle).to_be_focused()
+    assert "admin_set_agent_management" not in writes
+    assert not next(a for a in post("admin_agents") if a["id"] == "muse-fixture")["management_enabled"]
+    toggle.tap()
+    approve_participant_change(page)
+    expect(toggle).to_have_attribute("aria-pressed", "true")
+    assert next(a for a in post("admin_agents") if a["id"] == "muse-fixture")["management_enabled"]
+
+    # A destructive action opens only this secondary layer and cancel returns
+    # to the triggering control, without changing that identity.
+    get("#manage-back").tap()
+    disable = get("#people-profile .disable-agent")
+    disable.tap()
+    expect(confirm).to_be_visible()
+    expect(confirm.locator(".delete-commit")).to_be_visible()
+    confirm.get_by_role("button", name="キャンセル").tap()
+    expect(confirm).to_be_hidden()
+    expect(disable).to_be_focused()
+    assert "admin_revoke" not in writes
+    assert not next(a for a in post("admin_agents") if a["id"] == "muse-fixture")["disabled"]
+
+    # Reduced motion still executes navigation and hands focus back; switching
+    # locale must not replace a selected person's action or expose a stale key.
+    page.emulate_media(reduced_motion="reduce")
+    other = page.context.new_page()
+    other.goto(e2e.origin + "/ui")
+    for lang in ("en", "es", "pt-BR", "zh-Hans", "zh-Hant", "ja"):
+        other.evaluate("tag => localStorage.setItem('rondclave.locale.v1', tag)", lang)
+        expect(get("html")).to_have_attribute("lang", lang)
+        expect(get("#people-profile")).to_contain_text("@muse-fixture")
+        assert get("#agents .content").evaluate("e=>e.scrollWidth <= e.clientWidth + 1")
+    other.close()
+    swipe_right(page, [(22, 1), (53, 3), (104, 3)])
+    expect(roster).to_be_visible()
+    expect(roster.locator('[data-person-id="muse-fixture"]')).to_be_focused()
+    assert page.evaluate("[history.state,history.length]") == history
+    assert not dialogs and not failures, (dialogs, failures)
+
+
+if __name__ == "__main__":
+    run(exercise, "participants settings")

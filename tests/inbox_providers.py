@@ -24,7 +24,7 @@ import muse_web_http  # noqa: E402
 from e2e import post  # noqa: E402
 from inbox_wake import local_binding  # noqa: E402
 from ui.inbox import claim, create_room, lease, read_one, send  # noqa: E402
-from ui.passkey_fixture import login_owner, manage_people, owner_page, setup_owner  # noqa: E402
+from ui.passkey_fixture import login_owner, manage_people, participant_page, owner_page, setup_owner  # noqa: E402
 
 # This lexical binding replaces the outbound network in a disposable copy of the router.
 # Log only synthetic event signatures, never the key, token or a message.
@@ -110,7 +110,7 @@ def inspect_modes(page, muse):
     manage_people(page)
     for agent, allowed in [("ada", True), ("lyra", muse), ("bot", False)]:
         assert post("admin_inbox", {"id": agent})["dispatch_available"] is allowed
-        page.select_option("#inbox-agent", agent)
+        participant_page(page, agent, "inbox")
         expect(page.locator("#inbox-form")).to_be_visible()
         expect(page.locator('#inbox-mode option[value="notify"]')).to_have_count(int(allowed))
     page.goto("about:blank")

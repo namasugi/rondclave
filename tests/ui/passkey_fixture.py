@@ -111,3 +111,24 @@ def sidebar_tap(page, selector, method="tap"):
 def manage_people(page, method="tap"):
     sidebar_tap(page, "#sidebar-manage", method)
     getattr(page.locator("#manage-people"), method)()
+
+
+
+def participant_page(page, person, *destinations, method="tap"):
+    # Route through the same visible participant roster and controls as an owner.
+    for _ in range(3):
+        if page.locator("#people-list").is_visible():
+            break
+        getattr(page.locator("#manage-back"), method)()
+    row = page.locator(f'#people-list button[data-person-id="{person}"]')
+    getattr(row, method)()
+    expect(page.locator("#people-detail")).to_be_visible()
+    for destination in destinations:
+        getattr(page.locator(f"#people-{destination}-open"), method)()
+        expect(page.locator(f"#people-{destination}")).to_be_visible()
+
+
+def approve_participant_change(page, method="tap"):
+    dialog = page.locator("#people-confirm")
+    expect(dialog).to_be_visible()
+    getattr(dialog.locator(".primary, .delete-commit"), method)()

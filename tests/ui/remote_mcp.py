@@ -17,7 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from chat_features import e2e
 from inbox_http import request
-from ui.passkey_fixture import manage_people, owner_page, setup_owner
+from ui.passkey_fixture import manage_people, participant_page, owner_page, setup_owner
 from ui.room_api_key import choose
 
 
@@ -86,17 +86,17 @@ def exercise(page, session, cloud):
         grant(who,target)
 
     manage_people(page)
-    remote = page.locator("#remote-mcp-keys")
+    participant_page(page, "alpha", "connect")
     if not cloud:
-        expect(remote).to_be_hidden()
+        expect(page.locator("#people-remote-open")).to_be_hidden()
         post("admin_remote_mcp_key", {"id":"alpha"}, want=404)
         assert not errors, errors
         return
 
-    expect(remote).to_be_visible()
-    remote.locator("summary").tap()
+    page.locator("#people-remote-open").tap()
+    expect(page.locator("#remote-mcp-keys")).to_be_visible()
     expect(page.locator("#remote-mcp-url")).to_have_value(e2e.origin + "/mcp")
-    choose(page,"#remote-mcp-agent","Alpha (@alpha)")
+    expect(page.locator("#remote-mcp-agent")).to_have_value("alpha")
     expect(page.locator("#remote-mcp-profile")).to_have_value("room")
     expect(page.locator("#remote-mcp-permission")).to_have_value("read")
     expect(page.locator("#remote-mcp-profile option[value=inbox]")).to_be_disabled()
