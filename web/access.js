@@ -98,19 +98,19 @@ const bindPasskeys = (() => {
     return value === origin.origin && (origin.protocol === 'https:' || local);
   }
 
-  return function bind({ $, request, start, invalidate, loadKeys, icon }) {
+  return function bind({ $, request, start, invalidate, loadKeys, icon, labels }) {
     let action, codeOnly = false, addPrepared, confirmAddition = false;
-    const add = $('passkey-add'), addLabel = add.querySelector('span'), addStatus = $('key-status');
+    const add = $('passkey-add');
     function resetAddition() {
       addPrepared = undefined;
       confirmAddition = false;
-      addLabel.textContent = t("security.addPasskey");
+      labels.passkey("security.addPasskey");
     }
     function requestConfirmation() {
       addPrepared = undefined;
       confirmAddition = true;
-      addLabel.textContent = t("security.confirmIdentity");
-      addStatus.textContent = t("security.confirmBeforeAdd");
+      labels.passkey("security.confirmIdentity");
+      labels.passkeyStatus(() => t("security.confirmBeforeAdd"));
     }
     function prepareAddition(result, verified) {
       if (!result?.options || typeof result.ticket !== 'string' || !result.ticket) throw new Error('begin');
@@ -118,9 +118,8 @@ const bindPasskeys = (() => {
         ticket: result.ticket, publicKey: optionsFromJSON(result.options, false),
         until: performance.now() + 120000, verified
       };
-      addLabel.textContent = t("security.continueEnrollment");
-      addStatus.textContent = verified ? t("security.readyVerified") :
-        '準備ができました。「登録を続ける」から保存先を選んでください。';
+      labels.passkey("security.continueEnrollment");
+      labels.passkeyStatus(() => t(verified ? "security.readyVerified" : "security.ready"));
     }
     const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('rondclave-session') : null;
     if (channel) channel.onmessage = invalidate;
@@ -129,8 +128,8 @@ const bindPasskeys = (() => {
     function show(screen, message = '') {
       for (const pane of $('login').querySelectorAll('[id^="entry-"]')) pane.hidden = pane.id !== 'entry-' + screen;
       $('back-login').hidden = screen === 'login' || screen === 'saved';
-      $('back-login').textContent = screen === 'providers' ? t("auth.backToMethod") :
-        screen === 'invite' && canReselect() ? t("auth.chooseMethodAgain") : t("auth.backToSignIn");
+      labels.back(screen === 'providers' ? "auth.backToMethod" :
+        screen === 'invite' && canReselect() ? "auth.chooseMethodAgain" : "auth.backToSignIn");
       $('login-message').textContent = message;
       $('gate').scrollTop = 0;
     }
@@ -150,9 +149,10 @@ const bindPasskeys = (() => {
       $('sso-providers').replaceChildren();
       $('sso-choice').hidden = $('retry-methods').hidden = true;
       $('method-status').textContent = '';
-      $('verification-number').textContent = $('key-status').textContent = '';
+      $('verification-number').textContent = '';
+      labels.passkeyStatus();
       $('recovery-code').value = $('recovery-input').value = $('join-name').value = '';
-      $('copy-recovery').textContent = t("auth.copyRecoveryCode");
+      labels.copy("auth.copyRecoveryCode");
       $('key-list').replaceChildren();
       busy(false);
       show('login', message);
@@ -205,7 +205,7 @@ const bindPasskeys = (() => {
         $('method-status').textContent = t("auth.providerLoadFailed");
         $('retry-methods').hidden = false;
       }
-      if (method === 'code' && !canReselect()) $('back-login').textContent = t("auth.backToSignIn");
+      if (method === 'code' && !canReselect()) labels.back("auth.backToSignIn");
     }
 
     async function beginSSO(provider) {
@@ -233,9 +233,12 @@ const bindPasskeys = (() => {
     async function authenticate(mode) {
       if (action) return;
       const inSettings = mode === 'add' || mode === 'confirm_add';
-      const status = inSettings ? addStatus : $('login-message');
+      const status = read => {
+        if (inSettings) labels.passkeyStatus(read);
+        else $('login-message').textContent = read();
+      };
       if (!isSecureContext || !window.PublicKeyCredential || !navigator.credentials) {
-        status.textContent = t("auth.passkeyRequirements");
+        status(() => t("auth.passkeyRequirements"));
         return;
       }
       const args = { mode };
@@ -244,7 +247,7 @@ const bindPasskeys = (() => {
         if (entry !== 'invite' || !token || !method) return;
         args.method = method;
         args.display_name = $('join-name').value.trim();
-        if (!args.display_name) { status.textContent = t("auth.displayNameRequired"); return; }
+        if (!args.display_name) { status(() => t("auth.displayNameRequired")); return; }
       }
       if (mode === 'recover') args.token = $('recovery-input').value.trim();
       const login = mode === 'login' || mode === 'confirm_add';
@@ -253,7 +256,7 @@ const bindPasskeys = (() => {
         if (prepared.verified) requestConfirmation();
         else {
           resetAddition();
-          status.textContent = t("security.enrollmentExpired");
+          status(() => t("security.enrollmentExpired"));
         }
         return;
       }
@@ -261,7 +264,7 @@ const bindPasskeys = (() => {
       const signal = current.signal;
       let finishing = false;
       busy(true);
-      status.textContent = inSettings ? t("security.preparing") : '';
+      status(() => inSettings ? t("security.preparing") : '');
       try {
         let ticket, publicKey;
         if (prepared) {
@@ -279,8 +282,8 @@ const bindPasskeys = (() => {
           ticket = begin.ticket;
           publicKey = optionsFromJSON(begin.options, login);
         }
-        if (inSettings) status.textContent = mode === 'confirm_add'
-          ? t("security.continueVerification") : t("security.continuePasskeySetup");
+        if (inSettings) status(() => mode === 'confirm_add'
+          ? t("security.continueVerification") : t("security.continuePasskeySetup"));
         const key = await (login ? navigator.credentials.get({ publicKey, signal }) :
           navigator.credentials.create({ publicKey, signal }));
         if (signal.aborted) return;
@@ -288,7 +291,7 @@ const bindPasskeys = (() => {
         const response = credentialJSON(key, login);
         finishing = true;
         if (mode === 'add') resetAddition();
-        if (inSettings) status.textContent = mode === 'confirm_add' ? t("security.verifying") : t("security.savingPasskey");
+        if (inSettings) status(() => mode === 'confirm_add' ? t("security.verifying") : t("security.savingPasskey"));
         const result = await request('finish', { ticket, response }, mode);
         if (signal.aborted) return;
         if (mode === 'confirm_add') {
@@ -311,7 +314,7 @@ const bindPasskeys = (() => {
         }
         if (result?.status !== 'signed_in') throw new Error('unconfirmed');
         if (mode === 'add') {
-          status.textContent = t("security.passkeyAdded");
+          status(() => t("security.passkeyAdded"));
           await loadKeys();
           return;
         }
@@ -329,7 +332,7 @@ const bindPasskeys = (() => {
         if (signal.aborted) return;
         if (mode === 'add' && error.code === 'REAUTH_REQUIRED') requestConfirmation();
         else if (mode === 'add' && prepared?.verified && finishing && error.status === 401) requestConfirmation();
-        else status.textContent = failure(error, mode, finishing);
+        else status(() => failure(error, mode, finishing));
       } finally {
         if (action === current) {
           action = null;
@@ -369,7 +372,7 @@ const bindPasskeys = (() => {
     $('copy-recovery').onclick = async () => {
       try {
         await navigator.clipboard.writeText($('recovery-code').value);
-        $('copy-recovery').textContent = t("common.copied");
+        labels.copy("common.copied");
       } catch {
         $('recovery-code').select();
         $('login-message').textContent = t("auth.manualCopy");

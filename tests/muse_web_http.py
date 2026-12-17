@@ -441,7 +441,8 @@ def readiness():
             page.route(asset, lambda route: route.abort())
             assert page.goto(e2e.origin + entry).status == 200
             expect(page.locator("#asset-fallback")).to_be_visible()
-            expect(issue).to_be_disabled()
+            # A stopped bundle has not selected a locale; the static HTML is English.
+            expect(page.locator("#issue")).to_be_disabled()
             page.unroute(asset)
 
             hits = []

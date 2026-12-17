@@ -36,7 +36,7 @@ function MessageRow<M, V>(props: { row(): Message<M, V>; actions: RowActions<M, 
 
 function dateLabel(date: Date) {
   const inCurrentYear = date.getFullYear() === new Date().getFullYear();
-  return dateTime({ month: "numeric", day: "numeric", weekday: "short",
+  return dateTime({ month: "long", day: "numeric", weekday: "short",
     ...(inCurrentYear ? {} : { year: "numeric" }) }).format(date);
 }
 

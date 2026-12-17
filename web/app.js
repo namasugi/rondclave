@@ -60,7 +60,7 @@ function releaseFrom(value) {
 
 
 RondclaveUi.applyLocaleToDocument();
-RondclaveUi.mountAuth($('gate'));
+const authView = RondclaveUi.mountAuth($('gate'));
 const chatShell = RondclaveUi.mountChatShell($('split').querySelector('main'));
 const feedView = RondclaveUi.mountFeed($('messages'), { populate: populatePost });
 
@@ -334,12 +334,12 @@ function unknownControl() {
   if (!me) return;
   controlKnown = false;
   clearNotice();
-  $('status').textContent = isOwner() ? t("common.unknown") : t("control.aiUnknown");
-  $('status').className = 'unknown';
-  $('control').replaceChildren(icon('pause-icon'), t("control.pause"));
-  $('control').classList.remove('resume');
+  sidebarView.setControl({
+    owner: isOwner(), known: false, resume: false, paused: false, action: "control.pause",
+    status: isOwner() ? "common.unknown" : "control.aiUnknown"
+  });
   $('pause-info').textContent = t("control.unknown");
-  $('hint').textContent = 'AIの状態は未確認です';
+  $('hint').textContent = t("control.unknown");
   controlNote(t("control.checkUnknown"));
 }
 
@@ -359,24 +359,23 @@ function showControl(state) {
   control = state;
   controlKnown = true;
   const restricted = state.quota || state.storage_full;
-  $('control').replaceChildren(icon(state.manual ? 'play-icon' : 'pause-icon'), restricted
-    ? (state.manual ? '手動解除' : t("control.setManualPause"))
-    : (state.manual ? t("control.resume") : t("control.pause")));
-  $('control').classList.toggle('resume', state.manual);
-  $('status').className = state.paused ? 'paused' : '';
-  const stateLabel = state.storage_full ? t("control.storageFull") : state.quota ? t("control.quotaGuard") : state.manual ? t("control.paused") : t("control.postingAllowed");
-  $('status').textContent = isOwner() ? stateLabel : 'AI' + stateLabel;
+  sidebarView.setControl({
+    owner: isOwner(), known: true, resume: state.manual, paused: state.paused,
+    action: restricted ? (state.manual ? "control.clearManualPause" : "control.setManualPause") :
+      (state.manual ? "control.resume" : "control.pause"),
+    status: state.storage_full ? "control.storageFull" : state.quota ? "control.quotaGuard" :
+      state.manual ? "control.paused" : "control.postingAllowed"
+  });
+  const resetTime = locale() === 'ja' ? '日本時間9時' : '00:00 UTC';
   $('pause-info').textContent = (state.manual ? t("control.manualPaused") : state.paused ? t("control.autoPaused") : t("control.postingAllowed")) +
-    (state.quota ? ' 無料枠の更新は日本時間9時です。' : '') +
-    (state.storage_full ? ' 手動解除しても容量制限は続きます。' : state.paused ? ' オーナーは投稿できます。' : '');
+    (state.quota ? " " + t("control.quotaReset", { time: resetTime }) : "") +
+    (state.storage_full ? " " + t("control.storageRemains") : state.paused ? " " + t("control.ownerCanPost") : "");
   const usage = state.guard
-    ? '推定書き込み：' + state.estimated_writes.toLocaleString(locale()) + ' / 停止目安 ' +
-      state.guard.toLocaleString(locale()) + ' 行（日本時間9時更新）'
+    ? t("control.writes", { count: number(state.estimated_writes), limit: number(state.guard), time: resetTime })
     : t("control.quotaGuardOff");
   $('usage').textContent = usage;
   if (Number.isFinite(state.storage_bytes) && state.storage_limit) {
-    const size = el('span', 'storage', '保存量：' + storageSize(state.storage_bytes) +
-      ' / 停止目安 ' + storageSize(state.storage_limit));
+    const size = el('span', 'storage', t("control.storage", { used: storageSize(state.storage_bytes), limit: storageSize(state.storage_limit) }));
     size.title = state.storage_bytes.toLocaleString(locale()) + ' / ' + state.storage_limit.toLocaleString(locale()) + ' B';
     $('usage').append(size);
   }
@@ -392,7 +391,7 @@ function showControl(state) {
     }
   }
   if (state.storage_full) alerts.push(t("control.storagePauseAll") +
-    (isOwner() ? '管理からログを書き出してください。' : ''));
+    (isOwner() ? " " + t("control.exportToFree") : ""));
   controlNote(alerts.join(' '));
   if (active) updateComposer();
   updateCreate();
@@ -432,7 +431,7 @@ $('control').onclick = event => run(async () => {
   ++controlVersion;
   clearNotice();
   requestedPause = desired;
-  $('status').textContent = '確認中';
+  $('status').textContent = t("common.checking");
   $('status').className = 'unknown';
   controlNote('');
   try {
@@ -931,6 +930,7 @@ function endSession(message = '') {
   clearAccess();
   appUpdate.reset();
   showBadge(0);
+  sidebarView.setControl();
   setSidebarSearch(false);
   ++keyVersion;
   for (const form of all('form')) form.reset();
@@ -1008,7 +1008,7 @@ function drawRooms() {
   sidebarView.update(ordered.map((room, index) => {
     const sameGroup = peer => peer && (peer.pinned === true) === (room.pinned === true);
     const separator = locale() === "ja" ? "・" : " · ";
-    const title = [scope(room), room.name, !canWrite(room) && t("permission.read")].filter(Boolean).join(separator);
+    const title = t(canWrite(room) ? "sidebar.roomLabel" : "sidebar.roomReadOnlyLabel", { scope: scope(room), name: room.name });
     return { room, title,
       label: [title, room.pinned && t('sidebar.pinned'), room.unread && quantity('sidebar.unread', room.unread)].filter(Boolean).join(separator),
       ink: room.id === active?.id ? roomDrawer.currentInk() : undefined,
@@ -1081,7 +1081,7 @@ function installRoomOrder() {
     order.splice(index, 0, room);
     remember({ ...preferences(), [name]: order.map(room => room.id) });
     drawRooms();
-    announcement.textContent = room.name + 'を' + (index + 1) + '番目に移動しました。';
+    announcement.textContent = t("sidebar.moved", { name: room.name, position: number(index + 1) });
     document.activeElement?.closest('.room-order')?.scrollIntoView({ block: 'nearest' });
     return true;
   }
@@ -1106,7 +1106,7 @@ function installRoomOrder() {
       dismissOptions();
       const menu = el('div', 'room-order-options');
       menu.setAttribute('role', 'group');
-      menu.setAttribute('aria-label', room.name + 'の移動');
+      menu.setAttribute('aria-label', t("sidebar.moveMenu", { name: room.name }));
       const name = group(room), order = orderedGroup(rooms, name);
       const at = order.findIndex(r => r.id === room.id);
       for (const delta of [-1, 1]) {
@@ -1702,7 +1702,7 @@ function installRoomManagement() {
   function menuButton(room, archivedOnly = false) {
     const b = button('', 'plain room-more', () => open(room.id, b, archivedOnly));
     b.dataset.roomAction = room.id;
-    b.setAttribute('aria-label', room.name + 'の操作');
+    b.setAttribute('aria-label', t("room.namedActions", { name: room.name }));
     b.setAttribute('aria-haspopup', 'dialog');
     b.setAttribute('aria-controls', 'room-actions');
     if (archivedOnly) b.append(icon('more-icon'));
@@ -1825,7 +1825,7 @@ function installRoomManagement() {
         const label = el('span', 'archived-room-name', room.name);
         const view = button('', 'archive-view', () => openArchive(room.id));
         view.append(label, el('span', '', t("archive.open")));
-        view.setAttribute('aria-label', room.name + 'の会話を見る');
+        view.setAttribute('aria-label', t("archive.openNamed", { name: room.name }));
         view.setAttribute('aria-controls', 'room');
         tile.append(view, menuButton(room, true));
         return tile;
@@ -1988,7 +1988,7 @@ function updateCreate() {
   roomHint();
   $('cancel-room').disabled = creating;
   $('submit-room').disabled = creating || (!locked && !!control?.storage_full);
-  $('submit-room').textContent = creating ? '作成中' : locked ? t("common.retry") : t("common.create");
+  $('submit-room').textContent = creating ? t("room.creating") : locked ? t("common.retry") : t("common.create");
   $('create-error').hidden = !locked || creating;
 }
 $('cancel-room').onclick = () => {
@@ -2308,7 +2308,7 @@ async function saveAvatar(clear) {
     if (version === profileVersion) {
       resetProfileForm();
       if (management.open && settingsView.route() === 'settings') $('avatar-pick').focus({ preventScroll: true });
-      $('avatar-status').textContent = clear ? '自分のアイコンを解除しました。' : '自分のアイコンを保存しました。';
+      $('avatar-status').textContent = t(clear ? "profile.avatarRemoved" : "profile.avatarSaved");
     }
   } catch {
     if (session === sessionVersion && version === profileVersion) {
@@ -2607,7 +2607,7 @@ function decorateMarkdown(root) {
         notice(t("markdown.manualCopy"));
       }
     });
-    copy.setAttribute('aria-label', label + 'をコピー');
+    copy.setAttribute('aria-label', t("markdown.copyLabel", { language: label }));
     tools.append(el('span', '', label), copy);
     pre.before(box);
     pre.tabIndex = 0;
@@ -2814,7 +2814,7 @@ function drawFiles(draft) {
       drawFiles(draft);
       updateComposer();
     });
-    remove.setAttribute('aria-label', f.file.name + ' の添付を取り消す');
+    remove.setAttribute('aria-label', t("attachment.removeNamed", { name: f.file.name }));
     remove.append(icon('close-icon'));
     remove.disabled = !!(draft.sending || draft.attempt);
     line.append(fileLabel(f.file), remove);
@@ -3153,11 +3153,11 @@ function attachments(view, files, seq) {
       continue;
     }
     const save = button('', 'plain download-file', () => fetchFile(false));
-    save.setAttribute('aria-label', file.name + ' を保存');
+    save.setAttribute('aria-label', t("attachment.saveNamed", { name: file.name }));
     save.title = t("attachment.saveFile");
     save.append(icon('download-icon'));
     const open = button(t("common.open"), 'mini preview-file', () => fetchFile(true));
-    open.setAttribute('aria-label', file.name + ' を開く');
+    open.setAttribute('aria-label', t("attachment.openNamed", { name: file.name }));
     open.setAttribute('aria-haspopup', 'dialog');
     if (file.previewable && imageTypes.has(file.mime) && window.RondclaveMedia) {
       const thumb = file.thumbnail;
@@ -3287,7 +3287,7 @@ function actionMenu(view, msg, trigger) {
   for (const emoji of [...shortcuts].slice(0, 7)) {
     const choice = button(emoji, 'plain emoji', () => react(view, msg, emoji, undefined, choice));
     choice.dataset.emoji = emoji;
-    choice.setAttribute('aria-label', emoji + ' でリアクション');
+    choice.setAttribute('aria-label', t("message.reactWith", { emoji }));
     picker.append(choice);
   }
   const more = button('', 'plain emoji-more', () => {
@@ -3402,7 +3402,8 @@ function updateReactions(view, msg, root = $('msg-' + msg.seq), changed) {
     const pressed = String(mine(reaction));
     if (chip.getAttribute('aria-pressed') !== pressed) chip.setAttribute('aria-pressed', pressed);
     const people = whoReacted(reaction);
-    const label = emoji + ' ' + count + '人：' + people;
+    const label = t(new Intl.PluralRules(locale()).select(count) === 'one'
+      ? "message.reactionPeople.one" : "message.reactionPeople", { emoji, count: number(count), names: people });
     if (chip.title !== people) chip.title = people;
     if (chip.getAttribute('aria-label') !== label) chip.setAttribute('aria-label', label);
     let next = after ? after.nextElementSibling : group.firstElementChild;
@@ -3555,7 +3556,7 @@ function installPostDeletion() {
     confirm.panel.replaceChildren(back, commit);
     const points = Array.from(msg.body.replace(/\s+/g, ' ').trim());
     const snippet = points.length ? points.slice(0, 108).join('') + (points.length > 108 ? '…' : '')
-      : msg.attachments?.length ? '添付ファイル ' + msg.attachments.length + '件' : t("message.quotedPost");
+      : msg.attachments?.length ? quantity("attachment.count", msg.attachments.length) : t("message.quotedPost");
     confirm.show(snippet, msg.attachments?.length
       ? t("message.deleteWithFiles") : t("message.deleteIrreversible"), back, source);
   }
@@ -3596,7 +3597,7 @@ function deleteAction(view, msg, slide = false) {
   const b = button(t("common.delete"), slide ? 'swipe-delete' : 'mini danger delete-action',
     () => postDeletion.show(view, msg.seq, b));
   b.prepend(icon('delete-icon'));
-  b.setAttribute('aria-label', '投稿 #' + msg.seq + ' を削除');
+  b.setAttribute('aria-label', t("message.deleteNumbered", { number: msg.seq }));
   b.setAttribute('aria-haspopup', 'dialog');
   b.setAttribute('aria-controls', 'post-confirm');
   if (slide) {
@@ -3758,7 +3759,8 @@ messageFeed.addEventListener('scroll', () => {
 function authorMentionButton(view, msg, label) {
   const action = el('button', 'author-mention');
   action.type = 'button';
-  action.append(label, el('span', 'sr-only', ' をメンション'));
+  action.append(label);
+  action.setAttribute('aria-label', t("message.mentionAuthor", { name: label.textContent }));
   // Preserve an already focused composer (including iOS's keyboard).
   action.onmousedown = e => { if (document.activeElement === $('body')) e.preventDefault(); };
   action.onclick = e => {
@@ -4211,7 +4213,7 @@ function referenceLabel(view, msg) {
 function preview(msg) {
   if (msg.kind === 'deleted' || msg.deleted) return t("message.deleted");
   return (active?.names?.get(msg.author.id) || msg.author.display_name) + '：' + (msg.body.replace(/\s+/g, ' ').slice(0, 90) ||
-    msg.attachments?.[0]?.name || 'メッセージ #' + msg.seq);
+    msg.attachments?.[0]?.name || t("message.numbered", { number: msg.seq }));
 }
 function populatePost(article, msg, view) {
   const own = msg.author.id === me.id;
@@ -4237,8 +4239,8 @@ function populatePost(article, msg, view) {
   const contents = el('div', 'bubble-line');
   if (canWrite(view.room)) {
     const more = button('', 'more', () => actionMenu(view, msg, more));
-    const actionsLabel = removable ? '返信・引用・リアクション・削除' : '返信・引用・リアクション';
-    more.setAttribute('aria-label', 'メッセージ #' + msg.seq + ' の操作（' + actionsLabel + '）');
+    const actionsLabel = t(removable ? "message.actionsWithDeleteLabel" : "message.actionsLabel", { number: msg.seq });
+    more.setAttribute('aria-label', actionsLabel);
     more.setAttribute('aria-expanded', 'false');
     more.setAttribute('aria-controls', 'actions-' + msg.seq);
     more.title = actionsLabel;
@@ -4480,7 +4482,7 @@ function validatePage(res, id, after = 0, before = Infinity) {
 
 function showSpeakers(speakers, total) {
   $('speaker-history').hidden = !total;
-  $('speaker-count').textContent = speakers.size + '人';
+  $('speaker-count').textContent = quantity("room.peopleCount", speakers.size);
   $('turn-meter').hidden = !total || speakers.size > 10;
   $('turn-count').textContent = number(total);
   const seats = document.createDocumentFragment();
@@ -4633,8 +4635,7 @@ async function openRoom(room, seq, options) {
   $('speaker-count').textContent = '';
   feedView.loading();
   $('composer').hidden = !canWrite(room);
-  $('read-only').hidden = canWrite(room);
-  $('read-only').textContent = room.archived ? t("room.isArchived") : t("room.readOnly");
+  chatShell.setAccess(canWrite(room) ? 'writer' : room.archived ? 'archive' : 'reader');
   $('body').value = view.draft.body;
   drawFiles(view.draft);
   $('older').hidden = $('newer').hidden = $('read-all').hidden = $('latest').hidden = true;
@@ -4820,7 +4821,7 @@ $('composer').onsubmit = e => {
         // reassigned while this draft was open.
         for (const [spelling, id] of d.authorMentions || []) {
           if (tokens.has(spelling) && targets.get(spelling) !== id)
-            return notice('@' + spelling + ' にメンションできなくなりました。宛先を選び直してください。');
+            return notice(t("message.mentionUnavailable", { handle: spelling }));
         }
         const mentions = [...tokens].map(token => targets.get(token)).filter(Boolean);
         if (mentions.length > 16) return notice(t("message.mentionLimit"));
@@ -4910,7 +4911,7 @@ $('composer').onsubmit = e => {
 function searchCount(count, more) {
   $('results').toggleAttribute('data-more', more);
   $('search-info').textContent = count
-    ? (more ? '直近の' : '') + count + '件を表示'
+    ? quantity(more ? "message.recentMatchCount" : "message.matchCount", count)
     : t("message.noMatches");
 }
 $('find').onsubmit = event => {
@@ -4949,7 +4950,7 @@ lockControl.onchange = async () => {
   const enabled = lockControl.value === 'on';
   if (enabled === lockEnabled) return;
   if (enabled && (!isSecureContext || !window.PublicKeyCredential || !navigator.credentials)) {
-    $('key-status').textContent = t("security.unsupportedDevice");
+    settingsView.keyStatus(() => t("security.unsupportedDevice"));
     return renderLock();
   }
   // Keep a lost acknowledgement fail-closed: after an uncertain transition
@@ -4971,7 +4972,7 @@ lockControl.onchange = async () => {
     acceptScreenKey(result, enabled);
     if (!enabled) localStorage.setItem(lockPreference, 'off');
     lockEnabled = enabled;
-    $('key-status').textContent = enabled ? t("security.willLock") : '';
+    settingsView.keyStatus(() => enabled ? t("security.willLock") : '');
     auth.changed();
   } catch {
     if (sessionVersion === current) endSession(t("security.lockUnconfirmed"));
@@ -4994,16 +4995,16 @@ async function loadKeys() {
       const row = el('div', 'access-row key-row');
       const details = el('div');
       const label = '…' + key.id.slice(-6);
-      details.append(el('strong', '', (key.current ? '使用中 ' : '') + label),
-        el('p', '', '登録 ' + timeLabel(key.created_at) +
-          (key.last_used_at ? '・最終利用 ' + timeLabel(key.last_used_at) : '')));
+      details.append(el('strong', '', key.current ? t("security.currentKey", { name: label }) : label),
+        el('p', '', [t("security.keyCreated", { date: timeLabel(key.created_at) }), key.last_used_at &&
+          t("security.keyLastUsed", { date: timeLabel(key.last_used_at) })].filter(Boolean).join(' · ')));
       row.append(details);
       if (!key.current && list.length > 1) {
         row.append(button(t("common.delete"), 'mini danger remove-passkey', async () => {
-          if (!confirm('パスキー ' + label + ' を削除し、ほかの端末をログアウトしますか？')) return;
+          if (!confirm(t("security.removePrompt", { name: label }))) return;
           const result = await api('remove_passkey', { id: key.id });
           if (result?.ok !== true) throw new Error('remove');
-          $('key-status').textContent = t("security.passkeyRemoved");
+          settingsView.keyStatus(() => t("security.passkeyRemoved"));
           await loadKeys();
         }));
       }
@@ -5020,7 +5021,10 @@ function timeLabel(seconds) {
   return stamp.format(new Date(seconds * 1000));
 }
 
-const permissionLabels = { none: t("permission.none"), read: t("permission.read"), write: t("permission.write") };
+const permissionLabels = {
+  get none() { return t("permission.none"); }, get read() { return t("permission.read"); },
+  get write() { return t("permission.write"); }
+};
 let grants, grantRoster = [], accessSnapshot = '', inviteId;
 function clearInvite() {
   inviteId = undefined;
@@ -5069,8 +5073,8 @@ $('invite').onsubmit = event => {
       }
       inviteId = result.id;
       $('invite-url').value = location.origin + '/invite#' + result.token;
-      $('invite-detail').textContent = inviteId.slice(0, 6) + '・' + permissionLabels[permission] + '・' + timeLabel(result.expires) +
-        'まで。招待する本人だけに渡してください。再表示はできません。';
+      $('invite-detail').textContent = [inviteId.slice(0, 6), permissionLabels[permission],
+        t("participants.inviteExpires", { date: timeLabel(result.expires) }), t("participants.inviteIssuedHint")].join(' · ');
       $('invite-issued').hidden = false;
       $('invite-issued').scrollIntoView({ block: 'nearest' });
       await loadAgents();
@@ -5082,8 +5086,7 @@ $('invite').onsubmit = event => {
 
 function inviteInfo(invite, title) {
   const info = el('div', 'invite-note');
-  info.append(el('strong', '', title), el('p', '', permissionLabels[invite.permission] +
-    '・' + timeLabel(invite.expires) + 'まで'));
+  info.append(el('strong', '', title), el('p', '', permissionLabels[invite.permission] + ' · ' + t("participants.inviteExpires", { date: timeLabel(invite.expires) })));
   return info;
 }
 
@@ -5091,9 +5094,9 @@ function inviteInfo(invite, title) {
 // moves to the owner's inbox, and a stale link cannot cancel that request.
 function issuedLink(invite) {
   const row = el('div', 'access-row invite-row');
-  const title = 'リンク発行済み・' + invite.id.slice(0, 6);
-  row.append(inviteInfo(invite, title), button('取り消し', 'mini danger cancel-invite', async () => {
-    if (!isOwner() || !confirm('「' + title + '」の招待を取り消しますか？')) return;
+  const title = t("participants.inviteIssued", { id: invite.id.slice(0, 6) });
+  row.append(inviteInfo(invite, title), button(t("participants.inviteRevoke"), 'mini danger cancel-invite', async () => {
+    if (!isOwner() || !confirm(t("participants.inviteRevokePrompt", { name: title }))) return;
     try {
       const result = await api('admin_cancel_invite', { id: invite.id, status: 'issued' });
       if (result?.ok !== true) throw new Error('cancel');
@@ -5151,18 +5154,10 @@ function showBadge(count) {
 }
 function drawBadge() {
   const update = appUpdate.available();
-  const badge = $('pending-count');
-  badge.hidden = $('review-invites').hidden = !pendingInvites;
-  badge.textContent = pendingInvites ? String(pendingInvites) : '';
-  if ($('update-dot')) $('update-dot').hidden = !update || !!pendingInvites;
-  const extra = (pendingInvites ? '・参加申請' + pendingInvites + '件' : '') + (update ? '・アプリの更新あり' : '');
-  const bell = $('bell');
-  bell.hidden = !isOwner() && !update;
-  bell.setAttribute('aria-label', t("notice.title") + extra);
-  bell.title = t("notice.title") + extra;
-  const opener = $('open-drawer');
-  opener.toggleAttribute('data-pending', pendingInvites > 0 || update);
-  opener.setAttribute('aria-label', t("sidebar.open") + extra);
+  const badge = { pending: pendingInvites, update, owner: isOwner() };
+  $('review-invites').hidden = !pendingInvites;
+  sidebarView.setBadge(badge);
+  chatShell.setBadge(badge);
 }
 
 const appUpdate = installAppUpdater();
@@ -5187,14 +5182,14 @@ function installAppUpdater() {
     $('current-release').textContent = label(running);
     $('noticed-release').textContent = update ? label(latest) : '';
     noticeCard.hidden = !update;
-    apply.querySelector('span').textContent = update ? t("common.refresh") : t("release.check");
+    settingsView.releaseLabel(update ? "release.apply" : "release.check");
     apply.disabled = applyNotice.disabled = busy;
   }
   function observe(release) {
     const changed = latest?.build !== release?.build;
     const height = inbox.open && changed ? $('inbox-card').offsetHeight : 0;
     latest = release;
-    if (changed) status(available() ? '配信中：' + label(latest) : '');
+    if (changed) status(available() ? t("release.nowServing", { version: label(latest) }) : '');
     render();
     drawBadge();
     if (height) inboxMotion.resize(height);
@@ -5334,7 +5329,8 @@ function ssoDetails(sso) {
   const status = el('p', 'sso-verification');
   const shared = el('bdi', 'sso-email', email || t("notice.noEmailShared"));
   shared.dir = 'ltr';
-  status.append('連携先：', name);
+  const [before, after] = t("notice.provider", { name: "{name}" }).split("{name}");
+  status.append(before, name, after);
   if (email) {
     const verification = verified === true ? t("notice.emailVerified") : verified === false ? t("notice.emailUnverified") : t("notice.emailVerificationUnknown");
     status.append(' · ', el('span', verified === true ? 'confirmed' : 'danger', verification));
@@ -5371,11 +5367,12 @@ function requestRow(invite) {
 
   async function decide(accept) {
     if (!isOwner() || !inbox.open || inboxMotion.closing || !row.isConnected || approve.disabled) return;
-    const question = accept ? '参加を「' + permissionLabels[invite.permission] + '」で承認しますか？' :
-      '参加申請を却下しますか？ 再申請には新しい招待が必要です。';
+    const question = t(accept ? "notice.approvePrompt" : "notice.rejectPrompt", {
+      name: invite.display_name, permission: permissionLabels[invite.permission]
+    });
     const caution = accept && invite.sso && invite.sso.email_verified !== true
-      ? (invite.sso.email ? 'メールアドレスは未確認です。\n' : 'メールアドレスは共有されていません。\n') : '';
-    if (!confirm(caution + invite.display_name + ' さんの' + question)) return;
+      ? t(invite.sso.email ? "notice.emailUnverified" : "notice.noEmailShared") + '\n' : '';
+    if (!confirm(caution + question)) return;
     const session = sessionVersion;
     approve.disabled = reject.disabled = true;
     if (number) number.readOnly = true;
@@ -5432,8 +5429,8 @@ function memberRow(person) {
   label.append(selector);
   async function update(permission) {
     const question = permission === 'none' ?
-      personLabel + ' の参加を取り消しますか？ 全部屋の権限とパスキーを失います。再参加には招待が必要です。' :
-      personLabel + ' の既定権限を「' + permissionLabels[permission] + '」に変更しますか？ 部屋ごとの設定は変わりません。';
+      t("participants.revokeMemberPrompt", { name: personLabel }) :
+      t("participants.changeDefaultPrompt", { name: personLabel, permission: permissionLabels[permission] });
     if (!confirm(question)) return;
     const result = await api('admin_member', { id: person.id, permission });
     if (result?.ok !== true) throw new Error('membership');
@@ -5476,7 +5473,7 @@ function drawAccess(access, agents) {
   const roomId = $('grant-room').value;
   const personId = $('grant-person').value;
   $('grant-room').replaceChildren(new Option(t("participants.selectRoom"), ''),
-    ...rooms.map(r => new Option(scope(r) + '・' + r.name, r.id)));
+    ...rooms.map(r => new Option(t("sidebar.roomLabel", { scope: scope(r), name: r.name }), r.id)));
   const names = new Map();
   for (const p of roster) names.set(p.display_name, (names.get(p.display_name) || 0) + 1);
   $('grant-person').replaceChildren(new Option(t("participants.selectPerson"), ''),
@@ -5618,8 +5615,7 @@ $('inbox-form').onsubmit = event => {
   if (agentInbox.enabled) {
     const affected = !changes.enabled ? t("participants.inboxAllRooms") :
       agentInbox.rooms.some(id => !changes.rooms.includes(id)) ? t("participants.inboxRemovedRooms") : '';
-    if (affected && !confirm('@' + agentInbox.id + ' の受信箱から、' + affected +
-        'の未処理分を消去します。元の投稿は残ります。変更しますか？')) return;
+    if (affected && !confirm(t("participants.inboxClearPrompt", { id: agentInbox.id, rooms: affected }))) return;
   }
   void requestAgentInbox({ ...changes, version: agentInbox.version });
 };
@@ -5647,7 +5643,7 @@ function updateGrant(event) {
   const newSeat = current === 'none' && permission !== 'none';
   save.textContent = newSeat ? t("room.inviteHere") : t("permission.save");
   $('grant-info').textContent = newSeat ? t("room.historyFromInvite") :
-    (explicit ? '個別設定：' : '既定：') + permissionLabels[current];
+    t(explicit ? "permission.override" : "permission.default", { permission: permissionLabels[current] });
   return { room, person, permission };
 }
 for (const id of ['grant-room', 'grant-person', 'grant-permission']) $(id).onchange = updateGrant;
@@ -5658,9 +5654,9 @@ $('grant').onsubmit = event => {
   if (!target || $('save-grant').disabled) return;
   const { room, person, permission } = target;
   const warning = me.inbox_supported && person.agent && permission === 'none'
-    ? ' この部屋の受信設定と受信箱の未処理分も消去されます。' : '';
-  if (!confirm(person.display_name + ' (@' + publicID(person) + ') の「' + room.name + '」での権限を「' +
-      permissionLabels[permission] + '」に変更しますか？' + warning)) return;
+    ? '\n' + t("permission.inboxCleanup") : '';
+  if (!confirm(t("permission.changeNamed", { name: person.display_name + ' (@' + publicID(person) + ')',
+      room: room.name, permission: permissionLabels[permission] }) + warning)) return;
   void run(async () => {
     const result = await api('admin_grant', { room_id: room.id, id: person.id, permission });
     if (result?.ok !== true) throw new Error('grant');
@@ -5776,9 +5772,9 @@ function drawInvitees(edit) {
     .map(person => {
       const row = el('li');
       row.dataset.role = person.role;
-      const action = el('button', 'seat-pick', '選ぶ');
+      const action = el('button', 'seat-pick', t("common.chooseLabel"));
       action.type = 'button';
-      action.setAttribute('aria-label', person.display_name + ' (@' + publicID(person) + ') を選ぶ');
+      action.setAttribute('aria-label', t("room.pickParticipant", { name: person.display_name + ' (@' + publicID(person) + ')' }));
       action.setAttribute('aria-expanded', 'false');
       action.append(icon('down-icon'));
       row.append(inviteePerson(person, action));
@@ -5806,9 +5802,9 @@ function drawInvitees(edit) {
 function roomSeatForm(edit, person) {
   const label = person.display_name + ' (@' + publicID(person) + ')';
   const form = el('form', 'seat-choices');
-  form.setAttribute('aria-label', (edit.invite ? '招待：' : '権限：') + label);
+  form.setAttribute('aria-label', t(edit.invite ? "room.inviteNamed" : "permission.named", { name: label }));
   const choices = el('fieldset', 'seat-options');
-  choices.setAttribute('aria-label', '部屋の権限');
+  choices.setAttribute('aria-label', t("permission.room"));
   for (const value of ['read', 'write']) {
     const option = el('label');
     const radio = el('input');
@@ -5820,7 +5816,7 @@ function roomSeatForm(edit, person) {
     choices.append(option);
   }
   const footer = el('div', 'row seat-footer');
-  const submit = el('button', 'primary', edit.invite ? '招待する' : t("common.save"));
+  const submit = el('button', 'primary', edit.invite ? (locale() === 'ja' ? '招待する' : t("common.invite")) : t("common.save"));
   submit.disabled = !edit.invite;
   form.onchange = () => { submit.disabled = form.elements.permission.value === person.permission; };
   form.onsubmit = event => {
@@ -5830,7 +5826,7 @@ function roomSeatForm(edit, person) {
       void saveRoomSeat(edit, person, form, permission);
     }
   };
-  if (edit.invite) footer.append(el('p', '', '招待後の投稿から閲覧できます。'));
+  if (edit.invite) footer.append(el('p', '', t("room.historyFromInvite")));
   else footer.append(button(t("room.removeSeat"), 'danger remove-seat', () => saveRoomSeat(edit, person, form, 'none')));
   footer.append(submit);
   form.append(choices, footer);
@@ -5840,12 +5836,12 @@ async function saveRoomSeat(edit, person, form, permission) {
   if (!editingRoom(edit) || !form.isConnected || edit.saving) return;
   const { id: room_id, room } = edit.view;
   const label = person.display_name + ' (@' + publicID(person) + ')';
-  const change = permission === 'none' ? 'から外しますか？' : edit.invite ?
-    'に「' + permissionLabels[permission] + '」で招待しますか？' :
-    'で「' + permissionLabels[permission] + '」に変更しますか？';
+  const change = t(permission === 'none' ? "room.removeSeatPrompt" :
+    edit.invite ? "room.inviteSeatPrompt" : "permission.changeNamed",
+    { name: label, room: room.name, permission: permissionLabels[permission] });
   const warning = me.inbox_supported && person.role === 'agent' && permission === 'none'
-    ? ' この部屋の受信設定と受信箱の未処理分も消去されます。' : '';
-  if (!confirm(label + ' を「' + room.name + '」' + change + warning)) return;
+    ? '\n' + t("permission.inboxCleanup") : '';
+  if (!confirm(change + warning)) return;
   edit.saving = true;
   // The room's back button stays available during the request.
   edit.panel.inert = true;
@@ -5855,8 +5851,8 @@ async function saveRoomSeat(edit, person, form, permission) {
       room_id, id: person.id, permission, expected_permission: person.permission
     });
     if (result?.ok !== true) throw new Error('grant');
-    message = person.display_name + (edit.invite ? ' を招待しました。' :
-      permission === 'none' ? ' をこの部屋から外しました。' : ' の権限を変更しました。');
+    message = t(edit.invite ? "room.seatInvited" : permission === 'none' ? "room.seatRemoved" : "permission.changedFor",
+      { name: person.display_name });
   } catch (error) {
     message = error.code === 'CONFLICT' ? t("permission.conflict") :
       t("permission.saveUnconfirmed");
@@ -5923,7 +5919,7 @@ async function manage(op, data) {
     }
     if (result.token) {
       if (settingsView.route() !== 'agents' || pageVersion !== originPage) return notice(t("participants.tokenDiscarded"));
-      $('token-heading').textContent = '@' + result.id + ' のトークン';
+      $('token-heading').textContent = t("participants.namedToken", { id: result.id });
       const origin = location.protocol === 'http:' && location.hostname === 'localhost'
         ? location.origin.replace('localhost', '127.0.0.1') : location.origin;
       $('command').textContent = 'rclv mcp --agent ' + result.id + ' --url ' + origin +
@@ -5947,7 +5943,7 @@ function editAgentName(line, id) {
   field.autocapitalize = 'none';
   field.spellcheck = false;
   field.required = true;
-  field.setAttribute('aria-label', '@' + id + ' の表示名');
+  field.setAttribute('aria-label', t("participants.agentName", { id }));
   const save = el('button', 'primary', t("common.save"));
   const status = el('p', 'danger');
   status.setAttribute('role', 'alert');
@@ -6029,22 +6025,23 @@ async function loadAgents() {
     rows.delete(a.id);
     const info = el('div', 'agent-summary');
     info.append(el('strong', '', a.display_name), el('p', '', '@' + a.id +
-      (a.disabled ? ' · 無効' : ' · 最終更新：' + (a.last_seen_at ? stamp.format(new Date(a.last_seen_at * 1000)) : t("participants.noActivity")))));
+      (' · ' + (a.disabled ? t("participants.disabled") : t("participants.lastSeen",
+         { date: a.last_seen_at ? stamp.format(new Date(a.last_seen_at * 1000)) : t("participants.noActivity") })))));
     const summary = line.querySelector('.agent-summary');
     if (!summary.isEqualNode(info)) summary.replaceWith(info);
     const actions = line.querySelector('.agent-actions');
     if (actions.dataset.disabled === String(a.disabled)) continue;
     actions.dataset.disabled = a.disabled;
     const edit = button(t("participants.editAgentName"), 'mini edit-agent-name', () => editAgentName(line, a.id));
-    edit.setAttribute('aria-label', '@' + a.id + ' の名前を編集');
-    const warning = me.inbox_supported && !a.disabled ? ' 受信設定と受信箱の未処理分も消去されます。' : '';
+    edit.setAttribute('aria-label', t("participants.editNamedAgent", { id: a.id }));
+    const warning = me.inbox_supported && !a.disabled ? "\n" + t("participants.inboxClearedWarning") : '';
     const rotate = button(a.disabled ? t("participants.enable") : t("participants.rotateToken"), 'mini', () => {
-      const action = a.disabled ? 'を再び有効にしてトークンを発行' : 'の古いトークンを無効にして再発行';
-      if (confirm('@' + a.id + action + 'しますか？' + warning)) return manage('rotate', { id: a.id });
+      const action = t(a.disabled ? "participants.enablePrompt" : "participants.rotatePrompt", { id: a.id });
+      if (confirm(action + warning)) return manage('rotate', { id: a.id });
     });
     actions.replaceChildren(edit, rotate);
     if (!a.disabled) actions.append(button(t("participants.disable"), 'mini danger', () => {
-      if (confirm('@' + a.id + ' の読み書きを停止し、トークンを無効にしますか？' + warning)) return manage('revoke', { id: a.id });
+      if (confirm(t("participants.disablePrompt", { id: a.id }) + warning)) return manage('revoke', { id: a.id });
     }));
   }
   for (const line of rows.values()) line.remove();
@@ -6095,7 +6092,7 @@ $('export').onclick = () => run(async () => {
       }
       chunks.push(new Blob(lines));
       count += res.messages.length;
-      $('progress').textContent = count.toLocaleString(locale()) + '件を処理中…';
+      $('progress').textContent = t("data.exportProgress", { count: number(count) });
       if (!res.has_more) break;
       after_seq = res.next_after_seq;
     }
@@ -6138,10 +6135,11 @@ $('markdown').onclick = () => run(async () => {
       const lines = [];
       for (const m of res.messages) {
         if (m.seq > through) break;
-        const context = m.reply_to ? ' · 返信先 #' + m.reply_to : m.quote_of ? ' · 引用元 #' + m.quote_of : '';
+        const context = m.reply_to ? ' · ' + t("data.markdownReply", { number: m.reply_to }) :
+          m.quote_of ? ' · ' + t("data.markdownQuote", { number: m.quote_of }) : '';
         const metadata = [
-          ...(m.attachments || []).map(f => '添付：' + f.name + ' (' + f.size + ' B, SHA-256 ' + f.sha256 + ')'),
-          ...(m.mentions || []).map(id => '宛先：@' + mentionedAs(m, id)),
+          ...(m.attachments || []).map(f => t("data.markdownAttachment", { file: f.name }) + ' (' + f.size + ' B, SHA-256 ' + f.sha256 + ')'),
+          ...(m.mentions || []).map(id => t("data.markdownRecipient", { handle: mentionedAs(m, id) })),
           ...(m.reactions || []).map(r => r.emoji + ' ' + whoReacted(r))
         ];
         lines.push('## #' + m.seq + ' · ' + m.created_at + context + '\n\n' +
@@ -6152,7 +6150,7 @@ $('markdown').onclick = () => run(async () => {
       }
       if (!lines.length) throw new Error('cursor');
       chunks.push(new Blob(lines));
-      $('md-progress').textContent = count.toLocaleString(locale()) + '件を処理中…';
+      $('md-progress').textContent = t("data.exportProgress", { count: number(count) });
     }
     download(chunks, 'text/markdown', 'md');
   } finally {
@@ -6371,6 +6369,7 @@ async function start() {
   }
 }
 const auth = bindPasskeys({
+  labels: { back: authView.back, copy: authView.copy, passkey: settingsView.passkeyLabel, passkeyStatus: settingsView.keyStatus },
   $, icon, request: (op, args, mode) => request('/auth/' + op, args, {
     checkSessionOnDenied: op === 'finish' && (mode === 'add' || mode === 'confirm_add')
   }), start, loadKeys,

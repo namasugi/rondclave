@@ -14,6 +14,7 @@ node scripts/stamp-web-release.mjs
 cp web/solid-muse-service.js cloud/build/muse-service.js.txt
 cp web/solid-muse-setup.js cloud/build/muse-setup.js.txt
 {
+    printf "'use strict';\n"
     cat web/locale-boot.js
     printf '\n'
     cat web/access.js

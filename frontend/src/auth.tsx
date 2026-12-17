@@ -1,8 +1,11 @@
+import { createSignal, flush } from "solid-js";
 import { render } from "@solidjs/web";
-import { t } from "./i18n";
+import { t, type MessageKey } from "./i18n";
 
 export function mountAuth(host: HTMLElement) {
-  return render(() => (
+  const [back, setBack] = createSignal<MessageKey>("auth.backToSignIn");
+  const [copy, setCopy] = createSignal<MessageKey>("auth.copyRecoveryCode");
+  const dispose = render(() => (
     <div id="login" class="card">
       <div class="brand"><img src="/logo.svg" width={38} height={38} alt="" /><svg class="wordmark" aria-hidden="true"><use href="#wordmark"/></svg><span class="sr-only">Rondclave</span></div>
       <section id="entry-login" hidden>
@@ -55,11 +58,16 @@ export function mountAuth(host: HTMLElement) {
         <h1>{t("auth.saveRecoveryCode")}</h1>
         <p>{t("auth.recoveryHint")}</p>
         <textarea id="recovery-code" aria-label={t("auth.newRecoveryCode")} readonly rows={3} spellcheck="false" autocomplete="off"></textarea>
-        <button id="copy-recovery">{t("auth.copyRecoveryCode")}</button>
+        <button id="copy-recovery">{t(copy())}</button>
         <button id="recovery-saved" class="primary">{t("auth.recoverySaved")}</button>
       </section>
-      <button id="back-login" class="quiet" hidden>{t("auth.backToSignIn")}</button>
+      <button id="back-login" class="quiet" hidden>{t(back())}</button>
       <p id="login-message" role="alert"></p>
     </div>
   ), host);
+  return {
+    back(key: MessageKey) { flush(() => setBack(key)); },
+    copy(key: MessageKey) { flush(() => setCopy(key)); },
+    dispose,
+  };
 }

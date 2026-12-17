@@ -75,6 +75,20 @@ def exercise(page, setup_token, clear_key):
     expect(status).to_contain_text("本人確認ができました")
     expect(keys).to_have_count(1)
 
+    # Language changes in another tab must not reset or mislabel a prepared
+    # registration; the original trusted tap still submits the same ticket.
+    other = page.context.new_page()
+    try:
+        other.goto(e2e.origin + "/ui")
+        other.evaluate("localStorage.setItem('rondclave.locale.v1', 'en')")
+        expect(add).to_have_text("Continue setup")
+        expect(status).to_contain_text("Identity verified")
+        assert page.context.cookies(e2e.origin) == cookie
+        other.evaluate("localStorage.removeItem('rondclave.locale.v1')")
+        expect(add).to_have_text("登録を続ける")
+    finally:
+        other.close()
+
     # Test a native registration cancellation, without consuming the ticket.
     # This call must be on the original click stack with fresh activation.
     page.evaluate("""() => {
@@ -105,8 +119,9 @@ def exercise(page, setup_token, clear_key):
 
 def run(cloud):
     with e2e.server(cloud) as token, sync_playwright() as pw, chromium(pw) as browser:
-        page = browser.new_page(viewport={"width": 390, "height": 780}, is_mobile=True,
+        context = browser.new_context(viewport={"width": 390, "height": 780}, is_mobile=True,
                                 has_touch=True, locale="ja-JP", ignore_https_errors=cloud)
+        page = context.new_page()
         cdp, old = add_authenticator(page)
 
         def clear_key():

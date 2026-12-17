@@ -407,6 +407,7 @@ fn handle(mut req: Request, state: &Shared) {
             "/access.js" => (
                 "text/javascript; charset=utf-8",
                 concat!(
+                    "'use strict';\n",
                     include_str!("../web/locale-boot.js"),
                     "\n",
                     include_str!("../web/access.js"),

@@ -1,6 +1,17 @@
 import { createSignal, flush, For, Show } from "solid-js";
 import { render } from "@solidjs/web";
-import { number, t } from "./i18n";
+import { number, t, type MessageKey } from "./i18n";
+
+import { noticeSummary, type NoticeBadge } from "./chat-shell";
+
+export interface PostingControl {
+  owner: boolean;
+  known: boolean;
+  resume: boolean;
+  paused: boolean;
+  action: MessageKey;
+  status: MessageKey;
+}
 
 interface Room {
   id: string;
@@ -69,25 +80,33 @@ function RoomTile(props: SidebarActions & { row: () => RoomRow; index: () => num
   );
 }
 
-function Sidebar(props: { rows(): readonly RoomRow[]; actions: SidebarActions }) {
+function Sidebar(props: { rows(): readonly RoomRow[]; actions: SidebarActions;
+  badge(): NoticeBadge; control(): PostingControl | undefined }) {
   return (
     <>
         <header class="sidebar-head" tabindex={-1}>
           <div class="sidebar-top floating-header">
             <button class="brand" id="home" aria-label={t("sidebar.home")}><img src="/logo.svg" width={36} height={36} alt="" /><svg class="wordmark" aria-hidden="true"><use href="#wordmark"/></svg></button>
             <div class="floating-header-tools">
-              <button id="bell" class="plain float-control" type="button" hidden aria-haspopup="dialog" aria-controls="notifications" aria-label={t("notice.title")} title={t("notice.title")}>
+              <button id="bell" class="plain float-control" type="button" hidden={!props.badge().owner && !props.badge().update} aria-haspopup="dialog" aria-controls="notifications"
+                aria-label={noticeSummary("notice.title", props.badge())} title={noticeSummary("notice.title", props.badge())}>
                 <svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg>
-                <span id="pending-count" hidden aria-hidden="true"></span>
-                <span id="update-dot" hidden aria-hidden="true"></span>
+                <span id="pending-count" hidden={!props.badge().pending} aria-hidden="true">{props.badge().pending ? number(props.badge().pending) : ""}</span>
+                <span id="update-dot" hidden={!props.badge().update || !!props.badge().pending} aria-hidden="true"></span>
               </button>
               <button id="refresh" class="plain float-control" type="button" aria-label={t("common.refresh")} title={t("common.refresh")}><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg></button>
               <button id="drawer-fold" class="plain float-control" type="button" aria-label={t("sidebar.close")} title={t("sidebar.close")}><svg class="icon" aria-hidden="true"><use href="#fold-icon"/></svg></button>
             </div>
           </div>
           <div class="sidebar-status">
-            <span id="status" role="status"></span>
-            <button id="control" data-owner disabled>{t("control.pause")}</button>
+            <span id="status" role="status" class={!props.control()?.known ? "unknown" : props.control()?.paused ? "paused" : undefined}>
+              {props.control() ? props.control()!.known && !props.control()!.owner
+                ? t("control.aiState", { state: t(props.control()!.status) }) : t(props.control()!.status) : ""}
+            </span>
+            <button id="control" data-owner disabled class={props.control()?.resume ? "resume" : undefined}>
+              <svg class="icon" aria-hidden="true"><use href={props.control()?.resume ? "#play-icon" : "#pause-icon"} /></svg>
+              {t(props.control()?.action ?? "control.pause")}
+            </button>
           </div>
         </header>
         <div class="sidebar-body">
@@ -122,8 +141,12 @@ function Sidebar(props: { rows(): readonly RoomRow[]; actions: SidebarActions })
 
 export function mountSidebar(host: HTMLElement, actions: SidebarActions) {
   const [rows, setRows] = createSignal<readonly RoomRow[]>([]);
-  const dispose = render(() => <Sidebar rows={rows} actions={actions} />, host);
+  const [badge, setBadge] = createSignal<NoticeBadge>({ pending: 0, update: false, owner: false });
+  const [control, setControl] = createSignal<PostingControl>();
+  const dispose = render(() => <Sidebar rows={rows} actions={actions} badge={badge} control={control} />, host);
   return {
+    setBadge(next: NoticeBadge) { flush(() => setBadge(next)); },
+    setControl(next?: PostingControl) { flush(() => setControl(next)); },
     update(next: readonly RoomRow[]) { flush(() => setRows(next)); },
     markCurrent(id: string, ink: string) {
       flush(() => setRows(previous => previous.map(row => row.room.id === id ? { ...row, ink } : row)));

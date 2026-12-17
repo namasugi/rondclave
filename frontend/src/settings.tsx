@@ -1,6 +1,6 @@
 import { createSignal, flush } from "solid-js";
 import { render } from "@solidjs/web";
-import { languageNames, localePreference, setLocalePreference, t } from "./i18n";
+import { languageNames, localePreference, setLocalePreference, t, type MessageKey } from "./i18n";
 
 export const settingsPages = {
   settings: { title: "settings.title" },
@@ -36,7 +36,12 @@ function SettingsNavigation(props: Pick<SettingsActions, "open">) {
   );
 }
 
-function Settings(props: SettingsActions & { route(): SettingsPage | undefined }) {
+function Settings(props: SettingsActions & {
+  route(): SettingsPage | undefined;
+  passkeyAddLabel(): MessageKey;
+  keyStatus(): (() => string) | undefined;
+  releaseLabel(): MessageKey;
+}) {
   return (
     <>
       <div class="layer-shade" aria-hidden="true"></div>
@@ -197,7 +202,7 @@ function Settings(props: SettingsActions & { route(): SettingsPage | undefined }
             <section class="card" id="app-release" aria-labelledby="app-release-title" hidden>
               <div class="release-row">
                 <div><h2 id="app-release-title">{t("release.appVersion")}</h2><bdi id="current-release" dir="ltr"></bdi></div>
-                <button id="apply-release" type="button"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg><span>{t("release.check")}</span></button>
+                <button id="apply-release" type="button"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg><span>{t(props.releaseLabel())}</span></button>
               </div>
               <p id="release-status" role="status" hidden></p>
               <div data-owner>
@@ -220,8 +225,8 @@ function Settings(props: SettingsActions & { route(): SettingsPage | undefined }
                 </select>
               </label>
               <div id="key-list"></div>
-              <button id="passkey-add" type="button" aria-describedby="key-status"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg><span>{t("security.addPasskey")}</span></button>
-              <p id="key-status" role="status"></p>
+              <button id="passkey-add" type="button" aria-describedby="key-status"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg><span>{t(props.passkeyAddLabel())}</span></button>
+              <p id="key-status" role="status">{props.keyStatus()?.()}</p>
             </section>
           </div>
         </section>
@@ -255,9 +260,16 @@ function Settings(props: SettingsActions & { route(): SettingsPage | undefined }
 
 export function mountSettings(host: HTMLDialogElement, actions: SettingsActions) {
   const [route, setRoute] = createSignal<SettingsPage>();
-  const dispose = render(() => <Settings {...actions} route={route} />, host);
+  const [passkeyAddLabel, setPasskeyAddLabel] = createSignal<MessageKey>("security.addPasskey");
+  const [keyStatus, setKeyStatus] = createSignal<() => string>();
+  const [releaseLabel, setReleaseLabel] = createSignal<MessageKey>("release.check");
+  const dispose = render(() =>
+    <Settings {...actions} route={route} passkeyAddLabel={passkeyAddLabel} keyStatus={keyStatus} releaseLabel={releaseLabel} />, host);
   return {
     route,
+    keyStatus(next?: () => string) { flush(() => setKeyStatus(() => next)); },
+    passkeyLabel(key: MessageKey) { flush(() => setPasskeyAddLabel(key)); },
+    releaseLabel(key: MessageKey) { flush(() => setReleaseLabel(key)); },
     // The existing controller restores focus/scroll and opens the native
     // dialog in this same input event, after the new visible pane is committed.
     setRoute(next?: SettingsPage) { flush(() => setRoute(next)); },
