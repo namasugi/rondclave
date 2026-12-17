@@ -1,6 +1,8 @@
 'use strict';
 
 window.RondclaveMedia = (() => {
+  const t = (key, fallback, params) => globalThis.RondclaveUi?.t(key, params) ?? fallback;
+  const language = () => globalThis.RondclaveUi?.locale() || document.documentElement.lang || 'ja';
   const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
   let thumbnailQueue = Promise.resolve();
   let showing;
@@ -102,10 +104,11 @@ window.RondclaveMedia = (() => {
 
   function close() {
     if (!showing) return;
-    const { dialog, trigger, image, observer, url, onKey } = showing;
+    const { dialog, trigger, image, observer, localeObserver, url, onKey } = showing;
     showing = null;
     document.removeEventListener('keydown', onKey, true);
     observer.disconnect();
+    localeObserver.disconnect();
     image.onload = image.onerror = null;
     image.removeAttribute('src');
     dialog.close();
@@ -124,7 +127,7 @@ window.RondclaveMedia = (() => {
     const dialog = node('dialog', 'viewer');
     const heading = node('div', 'heading');
     const caption = node('bdi', 'name', name);
-    const exit = button('close', '画像を閉じる', '×', close);
+    const exit = button('close', '', '×', close);
     heading.append(caption, exit);
     dialog.setAttribute('aria-labelledby', caption.id);
     const stage = node('div', 'stage');
@@ -134,27 +137,36 @@ window.RondclaveMedia = (() => {
     stage.append(image);
 
     const tools = node('div', 'tools');
-    const zoom = node('output', 'zoom', '100%');
+    const zoom = node('output', 'zoom');
     zoom.setAttribute('aria-live', 'off');
-    const reset = button('reset', '拡大率をリセット', '', () => adjust(1, 0, 0));
+    const reset = button('reset', '', '', () => adjust(1, 0, 0));
     reset.append(zoom);
-    const minus = button('zoom-out', '縮小', '−', () => resizeBy(1 / 1.5));
-    const plus = button('zoom-in', '拡大', '＋', () => resizeBy(1.5));
-    const save = node('a', 'save', '保存');
+    const minus = button('zoom-out', '', '−', () => resizeBy(1 / 1.5));
+    const plus = button('zoom-in', '', '＋', () => resizeBy(1.5));
+    const save = node('a', 'save');
     save.href = url;
     save.download = name;
     const status = node('div', 'status');
     status.setAttribute('role', 'status');
     const payload = { files: [original] };
-    const share = button('share', '画像を共有', '共有', async e => {
+    let statusKey;
+    const statusText = {
+      'media.shareFailed': '共有できません。「保存」をお試しください。',
+      'media.previewFailed': '表示できません。「保存」をお試しください。'
+    };
+    const setStatus = key => {
+      statusKey = key;
+      status.textContent = key ? t(key, statusText[key]) : '';
+    };
+    const share = button('share', '', '', async e => {
       if (!e.isTrusted || share.hidden || share.disabled) return;
       share.disabled = true;
-      status.textContent = '';
+      setStatus();
       try {
         // Call synchronously inside the tap handler to retain user activation.
         await navigator.share(payload);
       } catch (e) {
-        if (e?.name !== 'AbortError') status.textContent = '共有できません。「保存」をお試しください。';
+        if (e?.name !== 'AbortError') setStatus('media.shareFailed');
       } finally {
         share.disabled = false;
       }
@@ -166,13 +178,35 @@ window.RondclaveMedia = (() => {
     let scale = 1, x = 0, y = 0, width = 0, height = 0;
     const pointers = new Map();
     const clamp = (v, bound) => Math.min(bound, Math.max(-bound, v));
+    let zoomLocale, zoomFormat;
+    function drawZoom() {
+      const next = language();
+      if (next !== zoomLocale) {
+        zoomLocale = next;
+        zoomFormat = new Intl.NumberFormat(next, { style: 'percent', maximumFractionDigits: 0 });
+      }
+      zoom.textContent = zoomFormat.format(scale);
+      reset.setAttribute('aria-label', t('media.resetZoomLabel', zoom.textContent + '、拡大率をリセット', {
+        zoom: zoom.textContent
+      }));
+    }
+    function refreshLocale() {
+      for (const [control, key, fallback] of [
+        [exit, 'media.close', '画像を閉じる'], [reset, 'media.resetZoom', '拡大率をリセット'],
+        [minus, 'media.zoomOut', '縮小'], [plus, 'media.zoomIn', '拡大'],
+        [share, 'media.share', '画像を共有']
+      ]) control.setAttribute('aria-label', control.title = t(key, fallback));
+      save.textContent = t('common.save', '保存');
+      share.textContent = t('common.share', '共有');
+      if (statusKey) setStatus(statusKey);
+      drawZoom();
+    }
     function adjust(next, left, top) {
       scale = Math.min(8, Math.max(1, next));
       x = clamp(left, Math.max(0, (width * scale - stage.clientWidth) / 2));
       y = clamp(top, Math.max(0, (height * scale - stage.clientHeight) / 2));
       image.style.transform = 'translate(-50%, -50%) translate(' + x + 'px, ' + y + 'px) scale(' + scale + ')';
-      zoom.textContent = Math.round(scale * 100) + '%';
-      reset.setAttribute('aria-label', zoom.textContent + '、拡大率をリセット');
+      drawZoom();
       minus.disabled = reset.disabled = !width || scale === 1;
       plus.disabled = !width || scale === 8;
       stage.classList.toggle('enlarged', scale > 1);
@@ -242,9 +276,12 @@ window.RondclaveMedia = (() => {
         share.hidden = !(navigator.share && navigator.canShare?.(payload));
       } catch { /* File sharing is optional; download stays available. */ }
     };
-    image.onerror = () => { status.textContent = '表示できません。「保存」をお試しください。'; };
+    image.onerror = () => setStatus('media.previewFailed');
     const observer = new ResizeObserver(fit);
-    showing = { dialog, trigger: trigger || document.activeElement, observer, image, url, onKey };
+    const localeObserver = new MutationObserver(refreshLocale);
+    localeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+    refreshLocale();
+    showing = { dialog, trigger: trigger || document.activeElement, observer, localeObserver, image, url, onKey };
     document.body.append(dialog);
     dialog.showModal();
     document.addEventListener('keydown', onKey, true);

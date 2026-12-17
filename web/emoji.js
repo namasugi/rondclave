@@ -2,11 +2,18 @@
 // Only the seven shortcuts are needed until the full keyboard is opened.
 window.RondclaveEmoji = (() => {
   const allowed = new Set(emojiPalette);
+  const t = (key, fallback) => globalThis.RondclaveUi?.t(key) ?? fallback;
+  const language = () => globalThis.RondclaveUi?.locale() || document.documentElement.lang || 'ja';
   const categories = {
-    'Smileys & Emotion': '表情と気持ち', 'People & Body': '人と手',
-    'Animals & Nature': '動物と自然', 'Food & Drink': '食べ物と飲み物',
-    'Travel & Places': '旅行と場所', Activities: '活動', Objects: 'もの',
-    Symbols: '記号', Flags: '旗'
+    'Smileys & Emotion': ['emoji.smileys', '表情と気持ち'],
+    'People & Body': ['emoji.people', '人と手'],
+    'Animals & Nature': ['emoji.animals', '動物と自然'],
+    'Food & Drink': ['emoji.food', '食べ物と飲み物'],
+    'Travel & Places': ['emoji.travel', '旅行と場所'],
+    Activities: ['emoji.activities', '活動'],
+    Objects: ['emoji.objects', 'もの'],
+    Symbols: ['emoji.symbols', '記号'],
+    Flags: ['emoji.flags', '旗']
   };
   const memory = new Map();
   const key = id => 'rondclave.emoji.' + id;
@@ -55,40 +62,40 @@ window.RondclaveEmoji = (() => {
     return Object.entries(groups).flatMap(([category, entries]) => entries.map(([i, label, english, words]) => {
       const glyph = emojiPalette[i];
       const names = [glyph, label, english].map(fold);
-      return { glyph, category, label, names, text: ' ' + names.join(' ') + ' ' + fold(words || '') + ' ' };
+      return { glyph, category, label, english, names, text: ' ' + names.join(' ') + ' ' + fold(words || '') + ' ' };
     }));
   }
 
   function open({ trigger, pressed, choose, dismiss, sheetMotion }) {
     const dialog = el('dialog');
     dialog.id = 'emoji-dialog';
-    dialog.setAttribute('aria-label', 'リアクションを選ぶ');
+    dialog.setAttribute('aria-label', t('emoji.title', 'リアクションを選ぶ'));
     const row = el('div', 'row grip emoji-grip');
     const query = el('input');
     query.type = 'search';
     query.id = 'emoji-search';
-    query.placeholder = '絵文字を検索';
+    query.placeholder = t('emoji.search', '絵文字を検索');
     query.setAttribute('aria-label', query.placeholder);
     query.autocomplete = 'off';
     query.spellcheck = false;
     query.maxLength = 80;
     const cancel = button('', 'plain emoji-close', dismissPicker);
     cancel.append(icon('close-icon'));
-    cancel.setAttribute('aria-label', '閉じる');
+    cancel.setAttribute('aria-label', t('common.close', '閉じる'));
     // Don't cover the grid with a software keyboard when browsing by touch.
     (matchMedia('(pointer: coarse)').matches ? cancel : query).autofocus = true;
     row.append(query, cancel);
     const bar = el('div', 'row emoji-bar');
     const category = el('select');
-    category.setAttribute('aria-label', '絵文字の種類');
-    category.add(new Option('すべて', ''));
-    for (const [value, label] of Object.entries(categories)) category.add(new Option(label, value));
-    const count = el('span', '', '読み込み中…');
+    category.setAttribute('aria-label', t('emoji.categories', '絵文字の種類'));
+    category.add(new Option(t('common.all', 'すべて'), ''));
+    for (const [value, label] of Object.entries(categories)) category.add(new Option(t(...label), value));
+    const count = el('span', '', t('common.loading', '読み込み中…'));
     count.setAttribute('role', 'status');
     bar.append(category, count);
     const grid = el('div', 'emoji-results');
     grid.setAttribute('role', 'group');
-    grid.setAttribute('aria-label', '絵文字');
+    grid.setAttribute('aria-label', t('emoji.label', '絵文字'));
     dialog.append(row, bar, grid);
     document.body.append(dialog);
     const mobile = matchMedia('(max-width: 470px)');
@@ -106,10 +113,13 @@ window.RondclaveEmoji = (() => {
     };
     dialog.showModal();
     motion.open();
-    let data, matches = [];
+    let data, matches = [], loadState = 'loading';
+    const localeObserver = new MutationObserver(refreshLocale);
+    localeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
     dialog.addEventListener('close', close, { once: true });
     function close() {
       if (!dialog.isConnected) return;
+      localeObserver.disconnect();
       motion.reset();
       dialog.close();
       dialog.remove();
@@ -122,11 +132,43 @@ window.RondclaveEmoji = (() => {
       for (const b of grid.querySelectorAll('.emoji')) b.setAttribute('aria-pressed', String(pressed.has(b.dataset.emoji)));
     }
 
+    function labelEmoji(b, { glyph, label, english }) {
+      // The bundled annotations and search index currently provide JA and EN.
+      const japanese = language() === 'ja' || !english;
+      b.lang = japanese ? 'ja' : 'en';
+      b.title = japanese ? label : english;
+      b.setAttribute('aria-label', glyph + ' ' + b.title);
+    }
+    function resultCount() {
+      return globalThis.RondclaveUi?.quantity('sidebar.results', matches.length) ??
+        matches.length.toLocaleString(language()) + '件';
+    }
+    function refreshLocale() {
+      dialog.setAttribute('aria-label', t('emoji.title', 'リアクションを選ぶ'));
+      query.placeholder = t('emoji.search', '絵文字を検索');
+      query.setAttribute('aria-label', query.placeholder);
+      cancel.setAttribute('aria-label', t('common.close', '閉じる'));
+      grid.setAttribute('aria-label', t('emoji.label', '絵文字'));
+      category.setAttribute('aria-label', t('emoji.categories', '絵文字の種類'));
+      category.options[0].textContent = t('common.all', 'すべて');
+      for (const option of Array.from(category.options).slice(1)) option.textContent = t(...categories[option.value]);
+      if (loadState === 'loading') count.textContent = t('common.loading', '読み込み中…');
+      else if (loadState === 'failed') {
+        grid.firstElementChild.textContent = t('emoji.loadFailed', '絵文字を読み込めませんでした。');
+        grid.lastElementChild.textContent = t('common.reload', '再読み込み');
+      } else {
+        count.textContent = resultCount();
+        if (!matches.length) grid.firstElementChild.textContent = t('emoji.noResults', '絵文字が見つかりません。');
+        else for (const [i, b] of Array.from(grid.children).entries()) labelEmoji(b, matches[i]);
+      }
+    }
+
     // Append in blocks rather than building thousands of buttons on every query.
     function append() {
       const offset = grid.childElementCount;
       const block = document.createDocumentFragment();
-      for (const { glyph, label } of matches.slice(offset, offset + 96)) {
+      for (const item of matches.slice(offset, offset + 96)) {
+        const { glyph } = item;
         const b = button(glyph, 'plain emoji', () => {
           if (motion.closing) return;
           dismissPicker();
@@ -134,8 +176,7 @@ window.RondclaveEmoji = (() => {
         });
         b.tabIndex = -1;
         b.dataset.emoji = glyph;
-        b.title = label;
-        b.setAttribute('aria-label', glyph + ' ' + label);
+        labelEmoji(b, item);
         b.setAttribute('aria-pressed', String(pressed.has(glyph)));
         block.append(b);
       }
@@ -153,10 +194,10 @@ window.RondclaveEmoji = (() => {
         const rank = item => item.names.includes(text) ? 0 : item.text.includes(' ' + text + ' ') ? 1 : 2;
         matches.sort((a, b) => rank(a) - rank(b));
       }
-      count.textContent = matches.length.toLocaleString('ja-JP') + '件';
+      count.textContent = resultCount();
       grid.replaceChildren();
       grid.scrollTop = 0;
-      if (!matches.length) grid.append(el('p', '', '絵文字が見つかりません。'));
+      if (!matches.length) grid.append(el('p', '', t('emoji.noResults', '絵文字が見つかりません。')));
       else append();
     }
     category.onchange = () => { query.value = ''; filter(); };
@@ -197,16 +238,21 @@ window.RondclaveEmoji = (() => {
       grid.children[index]?.focus();
     };
     async function populate() {
+      loadState = 'loading';
+      count.textContent = t('common.loading', '読み込み中…');
       try {
         catalog ??= load();
         data = await catalog;
       } catch {
         catalog = null;
         if (!dialog.open) return;
+        loadState = 'failed';
         count.textContent = '';
-        grid.replaceChildren(el('p', '', '絵文字を読み込めませんでした。'), button('再読み込み', 'mini', populate));
+        grid.replaceChildren(el('p', '', t('emoji.loadFailed', '絵文字を読み込めませんでした。')),
+          button(t('common.reload', '再読み込み'), 'mini', populate));
         return;
       }
+      loadState = 'ready';
       if (dialog.open) filter();
     }
     void populate();

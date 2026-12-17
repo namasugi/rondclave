@@ -10,6 +10,8 @@
 
   // Keep the original field as the only form value and validation source.
   const enhanced = new WeakMap();
+  const t = (key, fallback) => globalThis.RondclaveUi?.t(key) ??
+    globalThis.rclvMuseSelectText?.(key) ?? fallback;
   const valueProperties = ['value', 'selectedIndex'].map(key =>
     [key, Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, key)]);
   let serial = 0;
@@ -34,7 +36,7 @@
     const { field, trigger, value, error } = record;
     const selected = field.options[field.selectedIndex];
     const isDisabled = field.matches(':disabled');
-    value.textContent = selected?.label || '選択してください';
+    value.textContent = selected?.label || t('common.choose', '選択してください');
     trigger.hidden = field.hidden;
     trigger.toggleAttribute('data-empty', !selected || !selected.value);
     trigger.setAttribute('aria-disabled', String(isDisabled));
@@ -58,7 +60,10 @@
         .forEach(el => el.remove());
       return copy.textContent.trim();
     });
-    trigger.setAttribute('aria-label', field.getAttribute('aria-label') || names.filter(Boolean).join(' ') || '選択');
+    trigger.setAttribute('aria-label', field.getAttribute('aria-label') ||
+      names.filter(Boolean).join(' ') || t('common.chooseLabel', '選択'));
+    if (!error.hidden && field.validity.valueMissing && !field.validity.customError)
+      error.textContent = t('common.choose', field.validationMessage);
     if ((isDisabled || field.hidden) && current?.record === record) close();
   }
 
@@ -150,7 +155,7 @@
       row.className = 'rclv-select-option';
       row.setAttribute('role', 'option');
       row.setAttribute('aria-selected', String(option.selected));
-      if (group && group.label) row.setAttribute('aria-label', `${group.label}：${option.label}`);
+      if (group && group.label) row.setAttribute('aria-label', `${group.label}, ${option.label}`);
       if (disabled(option)) row.setAttribute('aria-disabled', 'true');
       const label = document.createElement('span');
       label.textContent = option.label;
@@ -162,7 +167,7 @@
     if (!entries.length) {
       const empty = document.createElement('div');
       empty.className = 'rclv-select-group';
-      empty.textContent = '選択肢がありません';
+      empty.textContent = t('common.noChoices', '選択肢がありません');
       rows.append(empty);
     }
     popup.replaceChildren(rows);
@@ -342,6 +347,23 @@
 
   // Dynamic room, roster, and emoji controls use the same renderer.
   for (const field of document.querySelectorAll('select')) install(field);
+  new MutationObserver(() => {
+    // Labels can change without changing the native select or its current value.
+    for (const field of document.querySelectorAll('select')) {
+      const record = enhanced.get(field);
+      if (record) refresh(record);
+    }
+    if (!current) return;
+    const { record: { trigger }, popup, entries, active } = current;
+    if (trigger.hasAttribute('aria-labelledby')) {
+      popup.setAttribute('aria-labelledby', trigger.getAttribute('aria-labelledby'));
+      popup.removeAttribute('aria-label');
+    } else {
+      popup.removeAttribute('aria-labelledby');
+      popup.setAttribute('aria-label', trigger.getAttribute('aria-label'));
+    }
+    draw(entries[active]?.option);
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
   new MutationObserver(records => {
     for (const change of records) {
       if (change.target instanceof HTMLFieldSetElement && change.type === 'attributes') {
