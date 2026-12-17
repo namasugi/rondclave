@@ -34,6 +34,13 @@ def exercise():
     old = send_file(a, "Before explicit pairing", small)
     foreign = send_file(unrelated, "Unpaired message", small)
     old_seq, foreign_seq = old["seq"], foreign["seq"]
+    who = post("chat_whoami")
+    assert (who["id"], who["handle"]) == ("boss", "owner")
+    post("my_profile", {"viewer": {k: who[k] for k in ("id", "role", "generation")},
+                        "expected_handle": who["handle"], "expected_display_name": who["display_name"],
+                        "handle": "fixture-host", "display_name": "Roundtable host"})
+    owner_author = {"id": "boss", "handle": "fixture-host", "display_name": "Roundtable host",
+                    "role": "owner", "kind": "human"}
 
     key = register()
     a_chat, b_chat = (str(uuid.uuid4()) for _ in range(2))
@@ -61,6 +68,7 @@ def exercise():
     # History/participants are scoped even if the underlying agent belongs to B and a third room.
     visible = action("read")["messages"]
     assert [msg["seq"] for msg in visible] == [seq]
+    assert visible[0]["author"] == owner_author
     assert visible[0]["reference"] is None and visible[0]["quote_of"] is None
     assert not action("read", before_seq=seq)["messages"]
     assert action("read", room_id=b, want=400)["error"]["code"] == "INVALID_INPUT"
@@ -101,6 +109,8 @@ def exercise():
     # Keep an atomically finished Inbox reply distinct from a standalone send.
     run = run_in(envelope(a_chat), "manual-pull")
     claimed = pull(key, run, ["After pairing, quotes earlier material"])
+    retrieved = claimed["page"]["messages"][0]
+    assert retrieved["author"] == owner_author and retrieved["reference"] is None
     run_receipt = lease(run, claimed, reply={"body": "Atomic receipt", "reply_to": seq})
     receipt = call("finish", run_receipt, key=key)
     assert receipt["reply_seq"] and call("finish", run_receipt, key=key) == receipt
@@ -114,8 +124,10 @@ def exercise():
     action("send", **dict(request, reply_to=old_seq), want=404)
     action("send", **dict(request, reply_to=b_msg["seq"]), want=404)
     written = action("send", **request)
-    assert written["author"]["id"] == MUSE and written["mentions"] == ["boss"]
+    assert written["author"]["id"] == MUSE and written["author"]["role"] == "agent"
+    assert written["mentions"] == ["boss"]
     assert written["reply_to"] == seq and written["room_id"] == a
+    assert written["reference"]["author"] == {k: v for k, v in owner_author.items() if k != "kind"}
     assert action("send", **request) == written
     b_written = action("send", b_chat, **dict(request, reply_to=b_msg["seq"]))
     assert b_written["room_id"] == b and b_written["seq"] != written["seq"]
@@ -136,7 +148,9 @@ def exercise():
         time.sleep(.4)
         send(b, "A wait must not return this")
         fresh = send(a, "A wait can see this")
-        assert [m["seq"] for m in waiter.result()["messages"]] == [fresh["seq"]]
+        waited = waiter.result()["messages"]
+        assert [m["seq"] for m in waited] == [fresh["seq"]]
+        assert waited[0]["author"] == owner_author
 
     # Replays preserve normal tombstones and remove file and reaction sidecars.
     delete = dict(seq=written["seq"], epoch=capabilities(a_chat)["epoch"])

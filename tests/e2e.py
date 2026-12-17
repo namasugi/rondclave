@@ -279,7 +279,7 @@ def parallel_assets():
 
 
 def web_assets():
-    def get(path, mime):
+    def get(path, mime, expected=None):
         with contextlib.closing(fixture_connection(timeout=5)) as conn:
             conn.request("GET", path)
             response = conn.getresponse()
@@ -288,11 +288,15 @@ def web_assets():
             data = response.read()
             if mime=="text/html":
                 assert "img-src 'self' blob:" in response.getheader("Content-Security-Policy")
-            assert data == (ROOT / "web" / (Path(path).name or "index.html")).read_bytes(), path
+            if expected is None:
+                expected = (ROOT / "web" / (Path(path).name or "index.html")).read_bytes()
+            assert data == expected, path
             return data
 
     get("/theme.js", "text/javascript")
-    get("/access.js", "text/javascript")
+    access = (b"'use strict';\n" + (ROOT / "web/locale-boot.js").read_bytes() + b"\n"
+              + (ROOT / "web/access.js").read_bytes())
+    get("/access.js", "text/javascript", access)
     get("/media.js", "text/javascript")
     get("/media.css", "text/css")
     manifest = json.loads(get("/manifest.webmanifest", "application/manifest+json"))
@@ -419,6 +423,9 @@ def rich_stdio(secret, room, target, epoch):
     assert {u["id"] for u in result(1)}=={"demo","boss"}
     assert result(2)==result(3) and result(2)["quote_of"]==target and result(2)["attachments"][0]["size"]==3
     assert result(2)["attachments"][1]["thumbnail"]["mime"]=="image/png"
+    assert result(2)["author"]["role"] == "agent"
+    assert result(2)["reference"]["author"]["id"] == "boss"
+    assert result(2)["reference"]["author"]["role"] == "owner"
     assert result(4)==result(5)[0] and result(4)["reactions"][0]["users"][0]["id"]=="demo"
     assert frames[6]["error"]["code"]==-32602
     assert result(7)["id"] == "demo" and result(7)["avatar_version"]
@@ -440,6 +447,7 @@ def rich_stdio(secret, room, target, epoch):
     reply = next(m for m in read if m["seq"] == result(2)["seq"])
     assert source["kind"] == "deleted" and not source["body"]
     assert reply["reference"]["deleted"] and not reply["reference"]["body"]
+    assert source["author"]["role"] == reply["reference"]["author"]["role"] == "owner"
     assert not post("chat_search", {"query":remove["body"]})["messages"]
     assert remove["body"] not in str(post("admin_export"))
     print("deletion: PASS (owner REST + agent stdio, retries, quote and attachment erasure)")

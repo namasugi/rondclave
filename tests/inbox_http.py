@@ -163,6 +163,8 @@ def exercise(key, agent, room):
     assert job["room_id"] == room and not job["watch_id"]
     active = lease(job)
     first = call("inbox_page", **active, limit=1)
+    owner = first["messages"][0]["author"]
+    assert owner["id"] == "boss" and owner["role"] == "owner"
     assert first["has_more"] and first["messages"][0]["body"] == "確認"
     assert "data_base64" not in str(first)
     call("inbox_finish", "CONFLICT", **active, receipt=first["receipt"])

@@ -378,8 +378,7 @@ impl Call<'_> {
         }
         let id = &b["agent_id"];
         let q = format!(
-            "{} JOIN membership h ON h.id=m.author_id
-            JOIN inbox_channels c ON c.channel_id=? AND c.room_id=m.room_id AND c.agent_id=acl.viewer
+            "{} JOIN inbox_channels c ON c.channel_id=? AND c.room_id=m.room_id AND c.agent_id=acl.viewer
             WHERE m.room_id=? AND m.seq>? AND m.seq<=? AND {ELIGIBLE}
             ORDER BY m.seq LIMIT ?",
             chat::MESSAGE

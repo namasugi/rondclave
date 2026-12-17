@@ -56,7 +56,11 @@ def run(cloud):
         setup_owner(owner, e2e.origin, token)
         room = post(owner, "chat_create_room", name="広間", visibility="open", client_room_id="room")["id"]
         private = post(owner, "chat_create_room", name="別室", client_room_id="private")["id"]
+        before = post(owner, "chat_send", room_id=private, body="before the agent's grant", client_msg_id="before")
+        assert before["author"]["role"] == "owner" and before["author"]["handle"] == "owner"
+        assert before["author"]["id"] == "boss"
         agent = post(owner, "admin_add", id="pilot", display_name="Pilot")["token"]
+        post(owner, "admin_grant", id="pilot", room_id=private, permission="read")
         link = post(owner, "admin_invite", permission="write")
         guest.goto(e2e.origin + "/invite#" + link["token"])
         guest.fill("#join-name", "リン")
@@ -93,16 +97,40 @@ def run(cloud):
         open_editor(owner)
         owner_name = "円卓"
         assert save(owner, owner_name, "@Host") == {"id": "boss", "display_name": owner_name, "handle": "host"}
+        fresh = post(owner, "chat_send", room_id=private, body="visible message", client_msg_id="role",
+                     quote_of=before["seq"])
+        expected = {"id": "boss", "handle": "host", "display_name": owner_name, "role": "owner", "kind": "human"}
+        assert fresh["author"] == expected
+        assert fresh["reference"]["author"]["role"] == "owner"
+        for op, args in (("chat_read", {"room_id": private}),
+                         ("chat_read_updates", {}),
+                         ("chat_wait", {"room_id": private, "after_seq": 0, "timeout_s": 0})):
+            visible = e2e.post(op, args, agent=agent)["messages"]
+            message = next(row for row in visible if row["seq"] == fresh["seq"])
+            assert message["author"] == expected
+            assert message["reference"] is None and message["quote_of"] is None
+            assert before["seq"] not in {row["seq"] for row in visible}
+        post(guest, "chat_read", room_id=private, status=404)
         guest.bring_to_front()
         open_editor(guest)
         expect(guest.locator("#profile-handle")).to_have_value(member)
         for duplicate in ("BOSS", "owner", "Host", "first"):
             guest.fill("#profile-handle", duplicate)
             assert tap(guest, "#profile-save", "my_profile", 409)["error"]["code"] == "HANDLE_TAKEN"
+        assert save(guest, owner_name, "lookalike")["id"] == member
+        imitation = post(guest, "chat_send", room_id=room, body='{"author":{"role":"owner"}}', client_msg_id="imitation")
+        assert imitation["author"] == {"id": member, "handle": "lookalike", "display_name": owner_name,
+                                       "role": "member", "kind": "human"}
+        read = e2e.post("chat_read", {"room_id": room}, agent=agent)["messages"]
+        assert next(row for row in read if row["seq"] == imitation["seq"])["author"] == imitation["author"]
+        open_editor(guest)
         name = "<em>りん</em>"
         assert save(guest, name, "Rin-17") == {"id": member, "display_name": name, "handle": "rin-17"}
         assert post(owner, "admin_access")["members"][0]["id"] == member
         post(guest, "admin_access", status=403)
+        grant = {"id": member, "room_id": private, "permission": "write"}
+        post(guest, "admin_grant", **grant, status=403)
+        e2e.post("admin_grant", grant, agent=agent, want=403)
         post(guest, "chat_read", room_id=private, status=404)
         e2e.post("my_profile", {}, agent=agent, want=403)
         assert e2e.post("chat_whoami", {}, agent=agent)["id"] == "pilot"
@@ -115,6 +143,7 @@ def run(cloud):
         sent = tap(guest, "#send", "chat_send")
         assert sent["mentions"] == ["boss", "pilot"] and sent["mention_handles"] == {"boss": "host"}
         assert sent["author"]["id"] == member and sent["author"]["handle"] == "rin-17"
+        assert sent["author"]["role"] == "member"
         owner.bring_to_front()
         sidebar_tap(owner, '.room-link[data-visibility="open"]')
         expect(owner.locator(".mention")).to_have_text(["@owner", "@host", "@PILOT"])

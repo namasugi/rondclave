@@ -527,6 +527,8 @@ fn archived_history_is_read_only_owner_scoped_and_bound_to_one_archive_version()
     assert_eq!(after["last_seq"], latest["last_seq"]);
     let rows = &latest["messages"];
     assert_eq!(rows[0]["reference"]["body"], "image");
+    assert_eq!(rows[0]["author"]["role"], "owner");
+    assert_eq!(rows[0]["reference"]["author"]["role"], "member");
     assert_eq!(rows[1]["reference"]["deleted"], true);
     assert_eq!(rows[1]["reference"]["body"], "");
     assert!(rows[2]["reference"].is_null() && rows[2]["reply_to"].is_null());
