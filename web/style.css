@@ -506,7 +506,9 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   text-align:start; justify-content:flex-start; padding:6px 10px; min-height:50px; gap:10px;
   border:0; background:transparent; color:var(--text); font-size:15px; font-weight:500;
 }
-.room-link[aria-current] { color:var(--accent); font-weight:650 }
+#sidebar:not(:has(.drawing)) .room-link[aria-current],
+:is(.room-link,.sidebar-hit):has(.drawing) { color:var(--accent); font-weight:650 }
+#sidebar:has(.selected-stroke.drawing) .selected-stroke:not(.drawing) { visibility:hidden }
 .room-link .folio { color:var(--muted); flex:none; min-width:23px; font:700 19px/1.15 var(--pencil); transform:rotate(-5deg) }
 .room-link .room-name, .sidebar-hit .room-name {
   position:relative; max-width:100%; min-width:0; padding-block:4px 5px;

@@ -789,10 +789,9 @@ function drawRooms() {
   $('markdown').disabled = !rooms.length || selector.disabled;
   if (!rooms.length) list.append(el('p', '', 'まだ部屋がありません。'));
   for (const [index, room] of rooms.entries()) {
-    const b = button('', 'room-link', () => roomDrawer.select(room));
+    const b = roomDrawer.link('room-link', room);
     const number = el('span', 'folio', String(index + 1).padStart(2, '0'));
     number.setAttribute('aria-hidden', 'true');
-    const label = el('span', 'room-name', room.name);
     if (room.pinned === true) {
       b.dataset.pinned = '';
       number.replaceChildren(icon('pin-icon'));
@@ -800,18 +799,12 @@ function drawRooms() {
     b.dataset.visibility = room.visibility;
     b.title = scope(room) + '・' + room.name + (canWrite(room) ? '' : '（閲覧のみ）');
     b.setAttribute('aria-label', b.title + (room.pinned ? '・ピン留め済み' : '') + (room.unread ? '・未読' + room.unread + '件' : ''));
-    b.append(number, label);
+    b.prepend(number);
     if (room.visibility === 'private') b.append(icon('lock-icon'));
     if (room.unread > 0) {
       const unread = el('span', 'room-unread');
       unread.setAttribute('aria-hidden', 'true');
       b.append(unread);
-    }
-    if (room.id === active?.id) {
-      b.setAttribute('aria-current', 'page');
-      const stroke = icon('underline');
-      stroke.setAttribute('class', 'selected-stroke');
-      label.append(stroke);
     }
     const tile = el('div', 'room-tile');
     tile.dataset.roomId = room.id;
@@ -1517,13 +1510,9 @@ function installRoomManagement() {
     const nodes = visible.map(hit => {
       const room = find(hit.id);
       const seq = Number.isSafeInteger(hit.match_seq) && hit.match_seq > 0 ? hit.match_seq : undefined;
-      const b = button('', 'sidebar-hit', () => {
-        const allowed = find(hit.id);
-        if (allowed) return roomDrawer.select(allowed, seq);
-      });
+      const b = roomDrawer.link('sidebar-hit', room, seq);
       b.dataset.roomId = hit.id;
       if (seq) b.dataset.seq = seq;
-      b.append(el('strong', 'room-name', room.name));
       if (typeof hit.match_body === 'string' && hit.match_body) b.append(el('span', 'room-snippet', hit.match_body));
       return b;
     });
@@ -3229,6 +3218,60 @@ function installRoomDrawer() {
   const behind = $('split').querySelector('main');
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   let drag, motion, dim, stackMotion, progress = 0, swiped = false;
+  let choice;
+  function underline() {
+    const stroke = icon('underline');
+    stroke.setAttribute('class', 'selected-stroke');
+    return stroke;
+  }
+  function link(cls, room, seq) {
+    const b = el('button', cls);
+    b.type = 'button';
+    const label = el(cls === 'room-link' ? 'span' : 'strong', 'room-name', room.name);
+    b.append(label);
+    if (cls === 'room-link' && room.id === active?.id) {
+      b.setAttribute('aria-current', 'page');
+      label.append(underline());
+    }
+    // A live unread-count refresh can rebuild this row while the pen is moving.
+    if (choice?.id === room.id && choice.cls === cls && choice.seq === seq) label.append(choice.pen);
+    b.onclick = () => run(() => choose(label, cls, room.id, seq));
+    return b;
+  }
+  function cancelChoice() {
+    if (!choice) return;
+    choice.pen.remove();
+    choice.animation.cancel();
+    choice = null;
+  }
+  async function choose(label, cls, id, seq) {
+    if (choice?.pen.parentNode === label || dialog.open && motion && !progress) return;
+    cancelChoice();
+    if (!reduce.matches && label.animate && !document.hidden) {
+      const pen = underline();
+      pen.classList.add('drawing');
+      label.append(pen);
+      // Reveal the existing hand-drawn mark without stretching it. Leave the
+      // completed tip visible for a beat before the board begins to turn.
+      const animation = pen.animate([
+        { clipPath: 'inset(0 100% 0 0)' },
+        { clipPath: 'inset(0 0% 0 0)', offset: .84 },
+        { clipPath: 'inset(0 0% 0 0)' }
+      ], { duration: 225, easing: 'cubic-bezier(.32,.14,.48,1)' });
+      choice = { id, cls, seq, pen, animation };
+      try { await animation.finished; }
+      catch {
+        if (choice?.animation === animation) cancelChoice();
+        return;
+      }
+      if (choice?.animation !== animation) return;
+      const visible = pen.getClientRects().length;
+      cancelChoice();
+      if (!visible || document.hidden || document.querySelector('dialog[open]:not(#room-drawer)')) return;
+    }
+    const allowed = rooms.find(r => r.id === id);
+    if (allowed) return roomDrawer.select(allowed, seq);
+  }
   function mount() {
     if (dialog.open) return;
     dialog.append(panel);
@@ -3254,6 +3297,7 @@ function installRoomDrawer() {
     motion = dim = stackMotion = null;
   }
   function reset() {
+    cancelChoice();
     drag = null;
     stop();
     if (!dialog.open) return false;
@@ -3267,6 +3311,7 @@ function installRoomDrawer() {
     return true;
   }
   function settle(open) {
+    cancelChoice();
     drag = null;
     stop();
     if (open) mount();
@@ -3305,6 +3350,7 @@ function installRoomDrawer() {
     else drag = null;
   }
   document.addEventListener('pointerdown', e => {
+    if (choice && !choice.pen.closest('button')?.contains(e.target)) cancelChoice();
     cancel(); // A second contact never commits the first gesture.
     swiped = false;
     if (e.pointerType !== 'touch' || !e.isPrimary || !eligible() || !inAppSwipeArea(e.clientX, drawerEdgeInset())) return;
@@ -3340,6 +3386,7 @@ function installRoomDrawer() {
       drag.sign = Math.sign(delta);
       drag.info = drag.closing ? roomInfo.visible : delta < 0;
       if (!drag.info) {
+        cancelChoice();
         stop();
         if (!reduce.matches) mount();
       }
@@ -3368,6 +3415,10 @@ function installRoomDrawer() {
     if (swiped && e.detail) { e.preventDefault(); e.stopPropagation(); }
   }, true);
   document.addEventListener('pointercancel', cancel);
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') cancelChoice();
+  }, true);
+  document.addEventListener('visibilitychange', cancelChoice);
   document.addEventListener('visibilitychange', cancel);
   window.addEventListener('blur', cancel);
   phone.addEventListener('change', () => {
@@ -3385,7 +3436,7 @@ function installRoomDrawer() {
   shade.onclick = () => settle(false);
   dialog.oncancel = e => { e.preventDefault(); settle(false); };
   return {
-    reset,
+    reset, link,
     initial() { mount(); reveal(1); },
     close() { settle(false); },
     select(room, seq) {
