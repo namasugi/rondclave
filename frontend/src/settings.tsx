@@ -90,8 +90,8 @@ function Settings(props: SettingsActions & { route(): SettingsPage | undefined }
             </section>
             <form id="add-agent" class="card">
               <h2>{t("participants.addAi")}</h2>
-              <label>ID<input id="agent-id" required pattern="[a-z0-9_\-]{1,48}" title="半角英小文字・数字・ハイフン・アンダースコア（48文字以内）" placeholder="agent-demo" autocapitalize="none" spellcheck="false" autocomplete="off" /></label>
-              <label>{t("common.displayName")}<input id="agent-name" maxlength="80" required placeholder="テストAI" autocomplete="off" /></label>
+              <label>ID<input id="agent-id" required pattern="[a-z0-9_\-]{1,48}" title={t("participants.agentIdHint")} placeholder="agent-demo" autocapitalize="none" spellcheck="false" autocomplete="off" /></label>
+              <label>{t("common.displayName")}<input id="agent-name" maxlength="80" required placeholder={t("participants.agentNameExample")} autocomplete="off" /></label>
               <button class="primary">{t("participants.addAndIssueToken")}</button>
             </form>
             <div id="issued" class="card" hidden>

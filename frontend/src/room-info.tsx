@@ -1,5 +1,6 @@
 import { createSignal, flush, For, Show } from "solid-js";
 import { render } from "@solidjs/web";
+import { locale, quantity, t, type MessageKey } from "./i18n";
 
 type RoomRole = "owner" | "member" | "agent";
 
@@ -29,14 +30,14 @@ interface RoomInfoActions {
 }
 
 type RosterState = "idle" | "loading" | "error";
-const labels: Record<RoomRole, string> = { owner: "オーナー", member: "メンバー", agent: "AI" };
+const labels: Record<RoomRole, MessageKey> = { owner: "common.owner", member: "common.member", agent: "common.agent" };
 const order = { owner: 0, member: 1, agent: 2 };
 const publicId = (person: Participant) => person.handle || person.id;
 
 function rosterCount(people?: readonly Participant[]) {
   if (!people) return "";
   const agents = people.filter(person => person.role === "agent").length;
-  return (people.length - agents) + "人" + (agents ? "・AI " + agents + "体" : "");
+  return [quantity("room.peopleCount", people.length - agents), agents ? quantity("room.agentCount", agents) : ""].filter(Boolean).join(locale() === "ja" ? "・" : " · ");
 }
 
 function Glyph(props: { name: string }) {
@@ -60,16 +61,16 @@ function RoomParticipant(props: Pick<RoomInfoActions, "avatar" | "edit"> & {
           <strong>{person().display_name}</strong>
           <span class="participant-meta">
             <bdi class={address().length > 17 ? "member-id" : undefined} title={address()}>{address()}</bdi>
-            <span class="participant-role" hidden={person().role === "owner" && person().display_name === labels.owner}>{labels[person().role]}</span>
+            <span class="participant-role" hidden={person().role === "owner" && person().display_name === t("common.owner")}>{t(labels[person().role])}</span>
           </span>
         </span>
         <Show when={props.viewerId() != null && props.viewerId() !== person().id && (person().role === "member" || person().role === "agent")}>
           {/* The native editor owns the disclosure, aria-expanded and
               aria-controls. A keyed row retains its form and focus on refresh. */}
           <button class="seat-permission" type="button" data-seat={person().id} aria-expanded="false"
-            aria-label={"権限：" + person().display_name + " (" + address() + ")"}
+            aria-label={t("permission.named", { name: person().display_name + " (" + address() + ")" })}
             ref={node => { node.onclick = () => props.edit(node, person().id); }}>
-            権限<Glyph name="down-icon" />
+            {t("permission.label")}<Glyph name="down-icon" />
           </button>
         </Show>
       </div>
@@ -84,15 +85,17 @@ function RoomInfo(props: RoomInfoActions & {
   viewerId(): string | undefined;
   rosterState(): RosterState;
 }) {
+  const dateLabel = () => t("room.createdOn", { date: "{date}" }).split("{date}");
+  const messageLabel = () => t("room.messagesCount", { count: "{count}" }).split("{count}");
   return (
     <>
       <header id="info-header" class="floating-header">
-        <button id="close-info" class="plain float-control float-start" type="button" aria-label="会話に戻る" title="会話に戻る"><svg class="icon" aria-hidden="true"><use href="#back-icon" /></svg></button>
+        <button id="close-info" class="plain float-control float-start" type="button" aria-label={t("room.backToChat")} title={t("room.backToChat")}><svg class="icon" aria-hidden="true"><use href="#back-icon" /></svg></button>
       </header>
       <div id="info-content">
         <div class="room-identity">
           <div class="room-caption"><span id="context-visibility">
-            <Show when={props.room()}>{room => <><Glyph name={room().isPrivate ? "lock-icon" : "people"} />{room().isPrivate ? "プライベート" : "オープン"}</>}</Show>
+            <Show when={props.room()}>{room => <><Glyph name={room().isPrivate ? "lock-icon" : "people"} />{t(room().isPrivate ? "room.private" : "room.open")}</>}</Show>
           </span></div>
           <h1 id="context-name" dir="auto">{props.room()?.name}</h1>
           <svg class="room-sketch" aria-hidden="true" viewBox="0 0 120 96" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
@@ -106,26 +109,26 @@ function RoomInfo(props: RoomInfoActions & {
           </svg>
           <p id="context-topic">{props.room()?.topic}</p>
           <div class="room-byline">
-            <bdi id="context-author">{props.author()}</bdi><span hidden={!props.room()}><span id="context-date">{props.room()?.createdOn}</span> 作成</span>
+            <bdi id="context-author">{props.author()}</bdi><span hidden={!props.room()}>{dateLabel()[0]}<span id="context-date">{props.room()?.createdOn}</span>{dateLabel()[1]}</span>
           </div>
         </div>
         <section id="room-people" aria-labelledby="participant-heading">
           <div class="row speaker-head">
-            <h2 id="participant-heading">参加者</h2>
+            <h2 id="participant-heading">{t("settings.participants")}</h2>
             <span id="participant-count">{rosterCount(props.people())}</span>
             <button type="button" id="room-invite" aria-controls="room-invitation" aria-expanded="false" hidden={!props.room()?.inviteEnabled}>
               <svg class="icon" aria-hidden="true"><use href="#plus"/></svg>招待
             </button>
           </div>
           <p id="participant-change" role="status"></p>
-          <div id="room-invitation" role="region" aria-label="この部屋に招待" hidden>
-            <input type="search" id="seat-search" placeholder="名前・IDで検索" aria-label="招待候補を検索" autocomplete="off" hidden />
+          <div id="room-invitation" role="region" aria-label={t("room.inviteHere")} hidden>
+            <input type="search" id="seat-search" placeholder={t("room.searchPeople")} aria-label={t("room.searchInvitees")} autocomplete="off" hidden />
             <p id="seat-feedback" role="status"></p>
-            <ul id="seats" aria-label="この部屋に招待できる人とAI" role="list"></ul>
+            <ul id="seats" aria-label={t("room.inviteeList")} role="list"></ul>
           </div>
           <p id="participant-status" role="status">
-            <Show when={props.rosterState() === "loading"}>読み込み中…</Show>
-            <Show when={props.rosterState() === "error"}>参加者を取得できません。<button type="button" class="mini" ref={node => { node.onclick = props.reload; }}>再試行</button></Show>
+            <Show when={props.rosterState() === "loading"}>{t("common.loading")}</Show>
+            <Show when={props.rosterState() === "error"}>{t("room.membersLoadFailed")}<button type="button" class="mini" ref={node => { node.onclick = props.reload; }}>{t("common.retry")}</button></Show>
           </p>
           <ul id="room-participants" aria-labelledby="participant-heading" role="list">
             <For each={props.people()} keyed={person => person.id}>
@@ -133,7 +136,7 @@ function RoomInfo(props: RoomInfoActions & {
             </For>
           </ul>
           <details id="speaker-history" hidden>
-            <summary title="読み込んだメッセージの範囲で集計">表示中の発言者 <span id="speaker-count"></span></summary>
+            <summary title={t("room.visibleSpeakersHint")}>{t("room.visibleSpeakers")} <span id="speaker-count"></span></summary>
             <div id="turn-meter" aria-hidden="true" hidden>
               <svg id="meeting" viewBox="0 0 200 152" overflow="visible" fill="none" stroke-linejoin="round" stroke-linecap="round">
                 <g id="turn-segments"></g>
@@ -143,7 +146,7 @@ function RoomInfo(props: RoomInfoActions & {
                   <path stroke-width="1.2" d="M132 58l6-3m-5 6 7-4m-4 5 5-3M54 90l6-3m-3 6 6-4m-2 5 3-2"/>
                 </g>
               </svg>
-              <div><strong id="turn-count"></strong>件の発言</div>
+              <div>{messageLabel()[0]}<strong id="turn-count"></strong>{messageLabel()[1]}</div>
             </div>
             <div id="speakers"></div>
           </details>

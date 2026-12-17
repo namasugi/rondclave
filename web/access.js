@@ -68,27 +68,27 @@ const bindPasskeys = (() => {
 
   function failure(error, mode, finishing) {
     if (error.name === 'NotAllowedError' || (error.name === 'AbortError' && !finishing))
-      return 'パスキーの確認が完了しませんでした。もう一度お試しください。';
+      return t("auth.notAllowed");
     if (error.name === 'InvalidStateError')
-      return 'このパスキーは登録済みです。別の保存先を選んでください。';
+      return t("auth.passkeyRegistered");
     if (error.name === 'SecurityError' || error.name === 'NotSupportedError')
-      return 'このアドレスまたは端末ではパスキーを利用できません。設定したURLで開いてください。';
+      return t("auth.passkeyUnsupportedOrigin");
     if (error.code === 'REAUTH_REQUIRED' || error.code === 'RATE_LIMITED') return error.message;
     if (finishing && !error.status)
-      return '登録・認証の結果を確認できません。接続を確認し、ログインし直してください。';
+      return t("auth.resultUnconfirmed");
     if (error.status && error.status < 500) {
       switch (mode) {
-        case 'setup': return '登録リンクを確認できません。期限切れの場合は再発行してください。';
+        case 'setup': return t("auth.setupInvalid");
         case 'invite': return method === 'sso'
-          ? '参加申請を確認できません。表示名を確認し、期限切れの場合は招待リンクからやり直してください。'
-          : '招待を確認できません。表示名やリンクの期限を確認してください。';
-        case 'recover': return '復旧できませんでした。最新の復旧コードを確認してください。';
-        case 'confirm_add': return 'このアカウントのパスキーで本人確認してください。';
-        case 'add': return '追加できませんでした。もう一度お試しください。';
-        case 'login': return 'ログインできませんでした。パスキーと参加の承認状況を確認してください。';
+          ? t("auth.joinFailedLinked")
+          : t("auth.inviteInvalidName");
+        case 'recover': return t("auth.recoveryFailed");
+        case 'confirm_add': return t("auth.verifyExisting");
+        case 'add': return t("auth.addFailed");
+        case 'login': return t("auth.signInFailed");
       }
     }
-    return '認証の準備ができません。接続を確認してからもう一度お試しください。';
+    return t("auth.prepareFailed");
   }
 
   function providerOrigin(value) {
@@ -104,13 +104,13 @@ const bindPasskeys = (() => {
     function resetAddition() {
       addPrepared = undefined;
       confirmAddition = false;
-      addLabel.textContent = 'パスキーを追加';
+      addLabel.textContent = t("security.addPasskey");
     }
     function requestConfirmation() {
       addPrepared = undefined;
       confirmAddition = true;
-      addLabel.textContent = 'パスキーで本人確認';
-      addStatus.textContent = '追加する前に、登録済みのパスキーで本人確認が必要です。';
+      addLabel.textContent = t("security.confirmIdentity");
+      addStatus.textContent = t("security.confirmBeforeAdd");
     }
     function prepareAddition(result, verified) {
       if (!result?.options || typeof result.ticket !== 'string' || !result.ticket) throw new Error('begin');
@@ -118,8 +118,8 @@ const bindPasskeys = (() => {
         ticket: result.ticket, publicKey: optionsFromJSON(result.options, false),
         until: performance.now() + 120000, verified
       };
-      addLabel.textContent = '登録を続ける';
-      addStatus.textContent = verified ? '本人確認ができました。新しいパスキーの保存先を選んでください。' :
+      addLabel.textContent = t("security.continueEnrollment");
+      addStatus.textContent = verified ? t("security.readyVerified") :
         '準備ができました。「登録を続ける」から保存先を選んでください。';
     }
     const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('rondclave-session') : null;
@@ -129,8 +129,8 @@ const bindPasskeys = (() => {
     function show(screen, message = '') {
       for (const pane of $('login').querySelectorAll('[id^="entry-"]')) pane.hidden = pane.id !== 'entry-' + screen;
       $('back-login').hidden = screen === 'login' || screen === 'saved';
-      $('back-login').textContent = screen === 'providers' ? '本人確認の方法に戻る' :
-        screen === 'invite' && canReselect() ? '本人確認の方法を選び直す' : 'ログインに戻る';
+      $('back-login').textContent = screen === 'providers' ? t("auth.backToMethod") :
+        screen === 'invite' && canReselect() ? t("auth.chooseMethodAgain") : t("auth.backToSignIn");
       $('login-message').textContent = message;
       $('gate').scrollTop = 0;
     }
@@ -152,7 +152,7 @@ const bindPasskeys = (() => {
       $('method-status').textContent = '';
       $('verification-number').textContent = $('key-status').textContent = '';
       $('recovery-code').value = $('recovery-input').value = $('join-name').value = '';
-      $('copy-recovery').textContent = 'コードをコピー';
+      $('copy-recovery').textContent = t("auth.copyRecoveryCode");
       $('key-list').replaceChildren();
       busy(false);
       show('login', message);
@@ -164,8 +164,8 @@ const bindPasskeys = (() => {
     function join(selected) {
       method = selected;
       $('join-hint').textContent = method === 'sso'
-        ? '参加後のログインには、このパスキーを使います。'
-        : 'パスキーを登録すると、本人確認用の番号が表示されます。';
+        ? t("auth.joinPasskeyHint")
+        : t("auth.joinCodeHint");
       show('invite');
     }
 
@@ -174,7 +174,7 @@ const bindPasskeys = (() => {
     async function methods() {
       show('method');
       $('retry-methods').hidden = true;
-      $('method-status').textContent = '確認方法を読み込み中…';
+      $('method-status').textContent = t("auth.loadingMethods");
       try {
         const { providers } = await request('sso/providers', { token });
         if (entry !== 'invite' || !token) return;
@@ -200,12 +200,12 @@ const bindPasskeys = (() => {
         if (codeOnly && !method) join('code');
       } catch (error) {
         if (entry !== 'invite' || !token) return;
-        if (error.status === 401) return clear('この招待リンクは使えません。申請状況や有効期限を確認してください。');
-        if (error.status === 403) return clear('この画面からは参加申請できません。ログイン中の場合は、ログアウト後に招待リンクを開いてください。');
-        $('method-status').textContent = '連携先を読み込めませんでした。';
+        if (error.status === 401) return clear(t("auth.inviteUnavailable"));
+        if (error.status === 403) return clear(t("auth.joinForbidden"));
+        $('method-status').textContent = t("auth.providerLoadFailed");
         $('retry-methods').hidden = false;
       }
-      if (method === 'code' && !canReselect()) $('back-login').textContent = 'ログインに戻る';
+      if (method === 'code' && !canReselect()) $('back-login').textContent = t("auth.backToSignIn");
     }
 
     async function beginSSO(provider) {
@@ -226,7 +226,7 @@ const bindPasskeys = (() => {
         action = null;
         busy(false);
         $('login-message').textContent = error.code === 'RATE_LIMITED' ? error.message :
-          '連携先での本人確認を開始できません。招待リンクの期限と接続を確認してください。';
+          t("auth.providerStartFailed");
       }
     }
 
@@ -235,7 +235,7 @@ const bindPasskeys = (() => {
       const inSettings = mode === 'add' || mode === 'confirm_add';
       const status = inSettings ? addStatus : $('login-message');
       if (!isSecureContext || !window.PublicKeyCredential || !navigator.credentials) {
-        status.textContent = 'パスキーに対応したブラウザで、HTTPS または localhost のURLを開いてください。';
+        status.textContent = t("auth.passkeyRequirements");
         return;
       }
       const args = { mode };
@@ -244,7 +244,7 @@ const bindPasskeys = (() => {
         if (entry !== 'invite' || !token || !method) return;
         args.method = method;
         args.display_name = $('join-name').value.trim();
-        if (!args.display_name) { status.textContent = '表示名を入力してください。'; return; }
+        if (!args.display_name) { status.textContent = t("auth.displayNameRequired"); return; }
       }
       if (mode === 'recover') args.token = $('recovery-input').value.trim();
       const login = mode === 'login' || mode === 'confirm_add';
@@ -253,7 +253,7 @@ const bindPasskeys = (() => {
         if (prepared.verified) requestConfirmation();
         else {
           resetAddition();
-          status.textContent = '登録の準備が期限切れです。もう一度お試しください。';
+          status.textContent = t("security.enrollmentExpired");
         }
         return;
       }
@@ -261,7 +261,7 @@ const bindPasskeys = (() => {
       const signal = current.signal;
       let finishing = false;
       busy(true);
-      status.textContent = inSettings ? '準備中…' : '';
+      status.textContent = inSettings ? t("security.preparing") : '';
       try {
         let ticket, publicKey;
         if (prepared) {
@@ -280,7 +280,7 @@ const bindPasskeys = (() => {
           publicKey = optionsFromJSON(begin.options, login);
         }
         if (inSettings) status.textContent = mode === 'confirm_add'
-          ? '端末で本人確認を続けてください。' : '端末でパスキーの登録を続けてください。';
+          ? t("security.continueVerification") : t("security.continuePasskeySetup");
         const key = await (login ? navigator.credentials.get({ publicKey, signal }) :
           navigator.credentials.create({ publicKey, signal }));
         if (signal.aborted) return;
@@ -288,7 +288,7 @@ const bindPasskeys = (() => {
         const response = credentialJSON(key, login);
         finishing = true;
         if (mode === 'add') resetAddition();
-        if (inSettings) status.textContent = mode === 'confirm_add' ? '本人確認中…' : 'パスキーを保存中…';
+        if (inSettings) status.textContent = mode === 'confirm_add' ? t("security.verifying") : t("security.savingPasskey");
         const result = await request('finish', { ticket, response }, mode);
         if (signal.aborted) return;
         if (mode === 'confirm_add') {
@@ -302,8 +302,8 @@ const bindPasskeys = (() => {
               (typeof result.confirmation !== 'string' || !/^\d{6}$/.test(result.confirmation))))
             throw new Error('pending');
           token = method = $('join-name').value = '';
-          $('pending-hint').textContent = code ? 'この番号をオーナーだけに伝えてください。' :
-            '参加申請を送りました。承認されたら、作成したパスキーでログインしてください。';
+          $('pending-hint').textContent = code ? t("auth.shareCodeOnly") :
+            t("auth.requestSent");
           $('verification-number').textContent = code ? result.confirmation : '';
           $('verification-number').hidden = !code;
           show('pending');
@@ -311,7 +311,7 @@ const bindPasskeys = (() => {
         }
         if (result?.status !== 'signed_in') throw new Error('unconfirmed');
         if (mode === 'add') {
-          status.textContent = 'パスキーを追加しました。';
+          status.textContent = t("security.passkeyAdded");
           await loadKeys();
           return;
         }
@@ -369,17 +369,17 @@ const bindPasskeys = (() => {
     $('copy-recovery').onclick = async () => {
       try {
         await navigator.clipboard.writeText($('recovery-code').value);
-        $('copy-recovery').textContent = 'コピーしました';
+        $('copy-recovery').textContent = t("common.copied");
       } catch {
         $('recovery-code').select();
-        $('login-message').textContent = '選択したコードを手動でコピーしてください。';
+        $('login-message').textContent = t("auth.manualCopy");
       }
     };
     $('recovery-saved').onclick = () => { clear(); void start(); };
     function init() {
       if (!entry) return start();
-      if (ssoFailed) return clear('本人確認が完了しませんでした。招待リンクをもう一度開くと、確認方法を選び直せます。');
-      if (!token) return clear('リンクが不完全です。届いたURLをそのまま開いてください。');
+      if (ssoFailed) return clear(t("auth.verificationIncomplete"));
+      if (!token) return clear(t("auth.incompleteLink"));
       if (entry === 'invite') return method === 'sso' ? join(method) : methods();
       show(entry);
     }

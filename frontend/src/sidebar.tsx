@@ -76,7 +76,7 @@ function Sidebar(props: { rows(): readonly RoomRow[]; actions: SidebarActions })
           <div class="sidebar-top floating-header">
             <button class="brand" id="home" aria-label={t("sidebar.home")}><img src="/logo.svg" width={36} height={36} alt="" /><svg class="wordmark" aria-hidden="true"><use href="#wordmark"/></svg></button>
             <div class="floating-header-tools">
-              <button id="bell" class="plain float-control" type="button" hidden aria-haspopup="dialog" aria-controls="notifications" aria-label="お知らせ" title="お知らせ">
+              <button id="bell" class="plain float-control" type="button" hidden aria-haspopup="dialog" aria-controls="notifications" aria-label={t("notice.title")} title={t("notice.title")}>
                 <svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg>
                 <span id="pending-count" hidden aria-hidden="true"></span>
                 <span id="update-dot" hidden aria-hidden="true"></span>
@@ -87,7 +87,7 @@ function Sidebar(props: { rows(): readonly RoomRow[]; actions: SidebarActions })
           </div>
           <div class="sidebar-status">
             <span id="status" role="status"></span>
-            <button id="control" data-owner disabled>AIを停止</button>
+            <button id="control" data-owner disabled>{t("control.pause")}</button>
           </div>
         </header>
         <div class="sidebar-body">

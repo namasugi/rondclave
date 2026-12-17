@@ -1,5 +1,6 @@
 import type ja from "./ja";
 
+// Deferred locale: do not import this catalog until it reaches key parity.
 export default {
   "settings.title": "설정",
   "settings.security": "패스키 및 잠금",
@@ -305,4 +306,4 @@ export default {
   "room.agentCount.one": "AI 에이전트 {count}개",
   "room.messagesCount": "메시지 {count}개",
   "room.messagesCount.one": "메시지 {count}개",
-} satisfies Readonly<Record<keyof typeof ja, string>>;
+} satisfies Readonly<Partial<Record<keyof typeof ja, string>>>;
