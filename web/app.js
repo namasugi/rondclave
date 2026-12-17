@@ -6479,6 +6479,7 @@ async function start() {
   }
 }
 const auth = bindPasskeys({
+  locale,
   labels: { ...authView, passkey: settingsView.passkeyLabel, passkeyStatus: settingsView.keyStatus },
   $, icon, explain, request: (op, args, mode) => request('/auth/' + op, args, {
     checkSessionOnDenied: op === 'finish' && (mode === 'add' || mode === 'confirm_add')

@@ -135,7 +135,8 @@ pub fn handle(
             let start = step(
                 "auth_begin",
                 &json!({
-                    "mode":args["mode"], "method":args["method"], "token":args["token"], "display_name":args["display_name"]
+                    "mode":args["mode"], "method":args["method"], "token":args["token"],
+                    "display_name":args["display_name"], "locale":args["locale"]
                 }),
             )?;
             prepare(start, None)

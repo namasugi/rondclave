@@ -200,6 +200,184 @@ fn setup_bound_to_origin_time_current_operator_ticket_and_one_lookup() {
 }
 
 #[test]
+fn owner_setup_names_come_from_the_begun_locale_and_only_commit_with_a_valid_passkey() {
+    for (locale, name) in [
+        (json!("en"), "owner"),
+        (json!("ja"), "オーナー"),
+        (json!("zh-Hans"), "所有者"),
+        (json!("zh-Hant"), "擁有者"),
+        (json!("es"), "Propietario"),
+        (json!("pt-BR"), "Proprietário"),
+        (V::Null, "owner"),
+        (json!("ko"), "owner"),
+        (json!({"locale":"ja"}), "owner"),
+        (json!("__proto__"), "owner"),
+    ] {
+        let h = &mut hub(":memory:");
+        let a = trusted(None);
+        let mut args = prepare(h);
+        if !locale.is_null() {
+            args["locale"] = locale;
+        }
+        let prior = ok(h, OWNER, "chat_whoami", json!({}));
+        assert_eq!(prior["handle"], "boss");
+        let begun = ok(h, a, "auth_begin", args.clone());
+        assert_eq!(begun["display_name"], name);
+        assert_eq!(ok(h, OWNER, "chat_whoami", json!({})), prior);
+        let mut claim = proof(h, a, args, "first");
+        let mut invalid = claim.clone();
+        invalid["stamp"] = json!("forged");
+        denied(h, a, "auth_finish", invalid, "UNAUTHORIZED");
+        assert_eq!(ok(h, OWNER, "chat_whoami", json!({})), prior);
+        claim["locale"] = json!("ja");
+        claim["display_name"] = json!("Untrusted finish field");
+        let result = ok(h, a, "auth_finish", claim);
+        let signed = Auth::Session(result["session"].as_str().unwrap());
+        let profile = ok(h, signed, "chat_whoami", json!({}));
+        assert_eq!(profile["id"], "boss");
+        assert_eq!(profile["handle"], "owner");
+        assert_eq!(profile["display_name"], name);
+
+        let room = room(h, "Test", true);
+        let mut message = post(&room, "@owner hi");
+        message["mentions"] = json!(["boss"]);
+        let wrote = ok(h, signed, "chat_send", message);
+        assert_eq!(wrote["author"]["id"], "boss");
+        assert_eq!(wrote["author"]["handle"], "owner");
+        assert_eq!(wrote["mentions"], json!(["boss"]));
+        assert_eq!(wrote["mention_handles"], json!({"boss":"owner"}));
+        denied(
+            h,
+            OWNER,
+            "admin_add",
+            json!({"id":"owner","display_name":"Agent"}),
+            "CONFLICT",
+        );
+    }
+}
+
+#[test]
+fn owner_setup_accepts_an_explicit_validated_name_without_following_the_locale() {
+    let h = &mut hub(":memory:");
+    let a = trusted(None);
+    let mut args = prepare(h);
+    args["locale"] = json!("es");
+    for bad in [
+        json!(" "),
+        json!("\u{200b}"),
+        json!("line\nbreak"),
+        json!("bidi\u{202e}"),
+        json!(24),
+    ] {
+        args["display_name"] = bad;
+        denied(h, a, "auth_begin", args.clone(), "INVALID_INPUT");
+    }
+    args["display_name"] = json!("界".repeat(81));
+    denied(h, a, "auth_begin", args.clone(), "TOO_LONG");
+    args["display_name"] = json!("  円卓のナナ  ");
+    let begun = ok(h, a, "auth_begin", args.clone());
+    assert_eq!(begun["display_name"], "円卓のナナ");
+    let mut complete = proof(h, a, args, "named-first");
+    complete["display_name"] = json!("Different name");
+    complete["locale"] = json!("ja");
+    let result = ok(h, a, "auth_finish", complete);
+    let profile = ok(
+        h,
+        Auth::Session(result["session"].as_str().unwrap()),
+        "chat_whoami",
+        json!({}),
+    );
+    assert_eq!(profile["display_name"], "円卓のナナ");
+    assert_eq!(profile["handle"], "owner");
+}
+
+#[test]
+fn owner_recovery_and_secondary_passkeys_leave_the_existing_profile_alone() {
+    let h = &mut hub(":memory:");
+    let first = owner(h);
+    let session = first["session"].as_str().unwrap();
+    let profile = ok(h, Auth::Session(session), "chat_whoami", json!({}));
+    let renamed = ok(
+        h,
+        Auth::Session(session),
+        "my_profile",
+        json!({
+            "viewer":profile,"expected_display_name":"owner","expected_handle":"owner",
+            "display_name":"Custom owner name","handle":"boss"
+        }),
+    );
+    assert_eq!(renamed["handle"], "boss");
+    let a = trusted(Some(session));
+    let add = json!({"mode":"add","locale":"pt-BR"});
+    assert_eq!(
+        ok(h, a, "auth_begin", add.clone())["display_name"],
+        renamed["display_name"]
+    );
+    let backup = proof(h, a, add, "backup-key");
+    let added = ok(h, a, "auth_finish", backup);
+    let current = Auth::Session(added["session"].as_str().unwrap());
+    let got = ok(h, current, "chat_whoami", json!({}));
+    assert_eq!(got["display_name"], renamed["display_name"]);
+    assert_eq!(got["handle"], renamed["handle"]);
+    let recover = json!({"mode":"recover","token":first["recovery_code"],"locale":"ja"});
+    let no_session = trusted(None);
+    assert_eq!(
+        ok(h, no_session, "auth_begin", recover.clone())["display_name"],
+        renamed["display_name"]
+    );
+    let next = proof(h, no_session, recover, "recovery-key");
+    let confirmed = ok(h, no_session, "auth_finish", next);
+    let got = ok(
+        h,
+        Auth::Session(confirmed["session"].as_str().unwrap()),
+        "chat_whoami",
+        json!({}),
+    );
+    assert_eq!(got["display_name"], renamed["display_name"]);
+    assert_eq!(got["handle"], renamed["handle"]);
+    assert_eq!(got["id"], "boss");
+}
+
+#[test]
+fn owner_setup_never_takes_a_legacy_identity_or_retired_alias() {
+    let h = &mut hub(":memory:");
+    h.conn.execute_batch(
+        "INSERT INTO identities(id,display_name,role,kind,created_at) VALUES('owner','Existing agent','agent','other',0);
+         INSERT INTO membership(id,role,permission,since_seq) VALUES('owner','agent','write',0);"
+    ).unwrap();
+    let created = owner(h);
+    let who = Auth::Session(created["session"].as_str().unwrap());
+    let profile = ok(h, who, "chat_whoami", json!({}));
+    assert_eq!(profile["handle"], "boss");
+    let rotated = ok(h, OWNER, "admin_rotate", json!({"id":"owner"}));
+    let bot = Auth::Agent(rotated["token"].as_str().unwrap());
+    assert_eq!(
+        ok(h, bot, "chat_whoami", json!({}))["display_name"],
+        "Existing agent"
+    );
+
+    let h = &mut hub(":memory:");
+    let (id, member_session) = member(h, "legacy-member", "write");
+    h.conn
+        .execute("INSERT INTO user_handles VALUES('owner',?,0)", [&id])
+        .unwrap();
+    let enrolled = owner(h);
+    let who = Auth::Session(enrolled["session"].as_str().unwrap());
+    assert_eq!(ok(h, who, "chat_whoami", json!({}))["handle"], "boss");
+    let guest = Auth::Session(&member_session);
+    let profile = ok(h, guest, "chat_whoami", json!({}));
+    let result = ok(
+        h,
+        guest,
+        "my_profile",
+        json!({"viewer":profile,"handle":"owner","display_name":"Rin",
+        "expected_handle":id,"expected_display_name":"Rin"}),
+    );
+    assert_eq!(result["handle"], "owner");
+    assert_eq!(result["id"], id);
+}
+
+#[test]
 fn concurrent_first_enrollment_commits_only_one_owner_across_connections() {
     let path = std::env::temp_dir().join(format!("rclv-{}.sqlite", native::random().unwrap()));
     let file = path.to_str().unwrap();

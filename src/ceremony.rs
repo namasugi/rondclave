@@ -24,6 +24,20 @@ const VERIFIED_ADD: &str = "verified-add:";
 const REAUTH: Fault = Fault("REAUTH_REQUIRED", "Sign in again to manage passkeys");
 const THROTTLE: Fault = Fault("RATE_LIMITED", "Try again later");
 
+fn initial_owner_display(locale: &V) -> Result<V> {
+    // Use the same labels as the UI for supported translations. The English
+    // account name is deliberately lowercase, unlike the Owner role label.
+    let labels: V =
+        serde_json::from_str(include_str!("../frontend/src/i18n/owner-role-labels.json"))
+            .map_err(|_| DB)?;
+    Ok(locale
+        .as_str()
+        .filter(|tag| *tag != "en")
+        .and_then(|tag| labels.get(tag))
+        .cloned()
+        .unwrap_or_else(|| json!(profile::OWNER_HANDLE)))
+}
+
 fn user_handle(seed: &str) -> String {
     // A fresh, opaque UUIDv4 per account. Do not derive it from the identity slug.
     let s = hash(&format!("handle:{seed}"));
@@ -380,11 +394,21 @@ impl Call<'_> {
                     display = json!(name);
                 } else {
                     self.check_owner_token(c, mode, &subject)?;
-                    display = self.db.one(
-                        "SELECT display_name FROM identities WHERE id=?",
-                        json!([OWNER]),
-                    )?["display_name"]
-                        .clone();
+                    display = if mode == "setup" {
+                        if a["display_name"].is_null() {
+                            // Older clients omit the name. Locale is used
+                            // only as a key into the fixed fallback catalog.
+                            initial_owner_display(&a["locale"])?
+                        } else {
+                            json!(profile::label(text(a, "display_name", 80)?)?)
+                        }
+                    } else {
+                        self.db.one(
+                            "SELECT display_name FROM identities WHERE id=?",
+                            json!([OWNER]),
+                        )?["display_name"]
+                            .clone()
+                    };
                 }
                 json!(subject)
             }
@@ -673,6 +697,22 @@ impl Call<'_> {
             }
             let actor = match mode {
                 "setup" | "recover" => {
+                    if mode == "setup" {
+                        // Persist the server-selected name on this ticket, not
+                        // any finish parameters. The profile, WebAuthn key,
+                        // recovery capability and session commit together.
+                        self.db.run(
+                            "UPDATE identities SET display_name=? WHERE id=?",
+                            json!([t["display_name"], OWNER]),
+                        )?;
+                        // Keep legacy IDs and all previous alias reservations.
+                        // A conflict leaves the owner's existing handle intact.
+                        self.db.run(
+                            "INSERT OR IGNORE INTO user_handles(handle,identity_id,active)
+                             SELECT ?,?,1 WHERE NOT EXISTS(SELECT 1 FROM identities WHERE id=?)",
+                            json!([profile::OWNER_HANDLE, OWNER, profile::OWNER_HANDLE]),
+                        )?;
+                    }
                     // Deleting the old keys cascades to all their sessions. The
                     // new code and session are independent even with one host nonce.
                     self.db

@@ -4,6 +4,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 
 const MAX_BYTES: usize = 128 * 1024;
 const MAX_EDGE: u32 = 512;
+pub(super) const OWNER_HANDLE: &str = "owner";
+const HANDLE_TAKEN: Fault = Fault("HANDLE_TAKEN", "This handle is unavailable");
 pub(super) const MAX_ENCODED: usize = MAX_BYTES.div_ceil(3) * 4;
 const TOO_BIG: Fault = Fault("TOO_LONG", "Avatar must fit in 128 KiB");
 const BAD_IMAGE: Fault = Fault(
@@ -86,6 +88,21 @@ impl Call<'_> {
             return Err(CONFLICT);
         }
         if current["handle"] != handle {
+            // Reserve the default owner alias, without taking it from a
+            // legacy identity or stopping that identity from restoring it.
+            if handle == OWNER_HANDLE
+                && id != OWNER
+                && id != handle
+                && self
+                    .db
+                    .query(
+                        "SELECT 1 FROM user_handles WHERE handle=? AND identity_id=?",
+                        json!([handle, id]),
+                    )?
+                    .is_empty()
+            {
+                return Err(HANDLE_TAKEN);
+            }
             // Checked and updated in the same Hub transaction. A retired handle
             // can be restored only by its original owner.
             let taken = self.db.query(
@@ -94,7 +111,7 @@ impl Call<'_> {
                 json!([handle, id, handle, id]),
             )?;
             if !taken.is_empty() {
-                return Err(Fault("HANDLE_TAKEN", "This handle is unavailable"));
+                return Err(HANDLE_TAKEN);
             }
             if current["handle"] != id {
                 self.db.run(

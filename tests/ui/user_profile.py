@@ -67,10 +67,10 @@ def run(cloud):
         authenticate(guest, "#pending-login", "login")
         signed_in(guest, "member")
         post(guest, "chat_read", room_id=private, status=404)
-        post(guest, "chat_send", room_id=room, body="@boss よろしく", client_msg_id="old", mentions=["boss"])
+        post(guest, "chat_send", room_id=room, body="@owner よろしく", client_msg_id="old", mentions=["boss"])
         owner.bring_to_front()
         open_editor(owner)
-        expect(owner.locator("#profile-handle")).to_have_value("boss")
+        expect(owner.locator("#profile-handle")).to_have_value("owner")
         owner.fill("#profile-handle", "文字 列")
         expect(owner.locator("#profile-save")).to_be_disabled()
         owner.fill("#profile-handle", "PILOT")
@@ -84,7 +84,7 @@ def run(cloud):
         owner.fill("#profile-name", "編集中")
         # A second tab can change the account. A stale editor cannot clobber it.
         who = post(owner, "chat_whoami")
-        post(owner, "my_profile", viewer=who, expected_handle="boss", expected_display_name=who["display_name"],
+        post(owner, "my_profile", viewer=who, expected_handle="owner", expected_display_name=who["display_name"],
              handle="first", display_name="先に変更")
         expect(owner.locator("#identity-name")).to_have_text("先に変更")
         expect(owner.locator("#profile-name")).to_have_value("編集中")
@@ -96,7 +96,7 @@ def run(cloud):
         guest.bring_to_front()
         open_editor(guest)
         expect(guest.locator("#profile-handle")).to_have_value(member)
-        for duplicate in ("BOSS", "Host", "first"):
+        for duplicate in ("BOSS", "owner", "Host", "first"):
             guest.fill("#profile-handle", duplicate)
             assert tap(guest, "#profile-save", "my_profile", 409)["error"]["code"] == "HANDLE_TAKEN"
         name = "<em>りん</em>"
@@ -107,7 +107,7 @@ def run(cloud):
         e2e.post("my_profile", {}, agent=agent, want=403)
         assert e2e.post("chat_whoami", {}, agent=agent)["id"] == "pilot"
         sidebar_tap(guest, '.room-link[data-visibility="open"]')
-        expect(guest.locator('.mention[data-id="boss"]')).to_have_text("@boss")
+        expect(guest.locator('.mention[data-id="boss"]')).to_have_text("@owner")
         guest.fill("#body", "@hos")
         guest.tap('#mention-options [data-id="boss"]')
         expect(guest.locator("#body")).to_have_value("@host ")
@@ -117,7 +117,7 @@ def run(cloud):
         assert sent["author"]["id"] == member and sent["author"]["handle"] == "rin-17"
         owner.bring_to_front()
         sidebar_tap(owner, '.room-link[data-visibility="open"]')
-        expect(owner.locator(".mention")).to_have_text(["@boss", "@host", "@PILOT"])
+        expect(owner.locator(".mention")).to_have_text(["@owner", "@host", "@PILOT"])
         owner.fill("#body", "@rin-")
         owner.tap(f'#mention-options [data-id="{member}"]')
         owner.keyboard.insert_text("こんにちは")

@@ -553,6 +553,10 @@ impl Call<'_> {
         }
         let token = hash(self.random);
         if op == "admin_add" {
+            // Existing agents with this ID can still rotate or revoke keys.
+            if id == profile::OWNER_HANDLE {
+                return Err(CONFLICT);
+            }
             let display = text(a, "display_name", 80)?;
             let kind = if a["kind"].is_null() {
                 "other"

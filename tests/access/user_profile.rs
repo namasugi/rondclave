@@ -29,7 +29,7 @@ fn rename_keeps_keys_history_grants_roles_and_mention_target() {
     let saved = ok(h, guest, "chat_read", json!({"room_id":r,"cache":before}));
     let keys = ok(h, guest, "my_passkeys", json!({}));
     let owner_info = ok(h, owner, "chat_whoami", json!({}));
-    assert_eq!(owner_info["handle"], "boss");
+    assert_eq!(owner_info["handle"], "owner");
     ok(h, owner, OP, profile(&owner_info, " 環 ", "HOST"));
     let edit = profile(&before, "  夏 🌿  ", "Natsu-_1");
     let change = call(h, guest, OP, edit.clone(), NOW);

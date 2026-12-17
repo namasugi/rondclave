@@ -1,5 +1,7 @@
 import type ja from "./ja";
 
+import ownerRole from "./owner-role-labels.json";
+
 export default {
   "settings.title": "Settings",
   "settings.security": "Passkeys & lock",
@@ -39,7 +41,7 @@ export default {
   "common.camera": "Camera",
   "common.choosePhotos": "Choose photos",
   "common.offline": "Offline",
-  "common.owner": "Owner",
+  "common.owner": ownerRole["en"],
   "common.member": "Member",
   "common.agent": "AI",
   "common.generalError": "Couldn’t complete the action. Try again.",

@@ -78,7 +78,7 @@ const bindPasskeys = (() => {
       return t("auth.resultUnconfirmed");
     if (error.status && error.status < 500) {
       switch (mode) {
-        case 'setup': return t("auth.setupInvalid");
+        case 'setup': return t(error.code === 'INVALID_INPUT' ? "profile.invalid" : "auth.setupInvalid");
         case 'invite': return linked
           ? t("auth.joinFailedLinked")
           : t("auth.inviteInvalidName");
@@ -98,7 +98,7 @@ const bindPasskeys = (() => {
     return value === origin.origin && (origin.protocol === 'https:' || local);
   }
 
-  return function bind({ $, request, start, invalidate, loadKeys, icon, explain, labels }) {
+  return function bind({ $, request, start, invalidate, loadKeys, icon, explain, labels, locale }) {
     let action, codeOnly = false, addPrepared, confirmAddition = false;
     const add = $('passkey-add');
     function resetAddition() {
@@ -153,7 +153,7 @@ const bindPasskeys = (() => {
       labels.pendingHint();
       $('verification-number').textContent = '';
       labels.passkeyStatus();
-      $('recovery-code').value = $('recovery-input').value = $('join-name').value = '';
+      $('recovery-code').value = $('recovery-input').value = $('join-name').value = $('setup-name').value = '';
       labels.copy("auth.copyRecoveryCode");
       $('key-list').replaceChildren();
       busy(false);
@@ -242,6 +242,21 @@ const bindPasskeys = (() => {
       }
       const args = { mode };
       if (mode === 'invite' || mode === 'setup') args.token = token;
+      if (mode === 'setup') {
+        if (entry !== 'setup' || !token) return;
+        const field = $('setup-name'), name = field.value.trim();
+        let error;
+        if (!name || /^[\s\u200b-\u200f\u2060\ufeff]+$/u.test(name)) error = "auth.displayNameRequired";
+        else if ([...field.value].length > 80) error = "profile.displayNameTooLong";
+        else if (/[\p{Cc}\u2028-\u202e\u2066-\u2069]/u.test(field.value)) error = "profile.invalid";
+        if (error) {
+          status(() => t(error));
+          field.focus();
+          return;
+        }
+        args.display_name = name;
+        args.locale = locale();
+      }
       if (mode === 'invite') {
         if (entry !== 'invite' || !token || !method) return;
         args.method = method;
@@ -344,7 +359,7 @@ const bindPasskeys = (() => {
 
     $('passkey-login').onclick = $('pending-login').onclick = () => authenticate('login');
     add.onclick = () => authenticate(addPrepared || !confirmAddition ? 'add' : 'confirm_add');
-    $('passkey-setup').onclick = () => authenticate('setup');
+    $('entry-setup').onsubmit = event => { event.preventDefault(); void authenticate('setup'); };
     $('entry-invite').onsubmit = event => { event.preventDefault(); void authenticate('invite'); };
     $('entry-recover').onsubmit = event => { event.preventDefault(); void authenticate('recover'); };
     $('use-recovery').onclick = () => { show('recover'); $('recovery-input').focus(); };

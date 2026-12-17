@@ -1,3 +1,5 @@
+import ownerRole from "./owner-role-labels.json";
+
 export default {
   "settings.title": "設定",
   "settings.security": "パスキーとロック",
@@ -37,7 +39,7 @@ export default {
   "common.camera": "カメラ",
   "common.choosePhotos": "写真を選ぶ",
   "common.offline": "オフライン",
-  "common.owner": "オーナー",
+  "common.owner": ownerRole["ja"],
   "common.member": "メンバー",
   "common.agent": "AI",
   "common.generalError": "操作を完了できませんでした。もう一度お試しください。",

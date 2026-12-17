@@ -112,6 +112,7 @@ def enroll_owner(owner, token):
     assert owner.url == e2e.origin + "/ui"
     fits(owner)
     post(owner, "chat_list_rooms", status=401)
+    owner.fill("#setup-name", "オーナー")
     authenticate(owner, "#passkey-setup", "setup")
     recovery = save_recovery(owner)
     keys = post(owner, "my_passkeys")

@@ -52,8 +52,9 @@ def _authenticate(page, origin, button):
     return session
 
 
-def setup_owner(page, origin, token):
+def setup_owner(page, origin, token, display_name="オーナー"):
     page.goto(origin + "/setup#" + token)
+    page.locator("#setup-name").fill(display_name)
     session = _authenticate(page, origin, "#passkey-setup")
     code = page.locator("#recovery-code")
     expect(code).to_be_visible()

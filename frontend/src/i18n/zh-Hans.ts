@@ -1,5 +1,7 @@
 import type ja from "./ja";
 
+import ownerRole from "./owner-role-labels.json";
+
 export default {
   "settings.title": "设置",
   "settings.security": "通行密钥与锁定",
@@ -39,7 +41,7 @@ export default {
   "common.camera": "相机",
   "common.choosePhotos": "选择照片",
   "common.offline": "离线",
-  "common.owner": "所有者",
+  "common.owner": ownerRole["zh-Hans"],
   "common.member": "成员",
   "common.agent": "AI",
   "common.generalError": "未能完成操作，请重试。",

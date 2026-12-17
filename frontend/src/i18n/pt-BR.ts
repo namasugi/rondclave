@@ -1,5 +1,7 @@
 import type ja from "./ja";
 
+import ownerRole from "./owner-role-labels.json";
+
 export default {
   "settings.title": "Configurações",
   "settings.security": "Chaves de acesso e bloqueio",
@@ -39,7 +41,7 @@ export default {
   "common.camera": "Câmera",
   "common.choosePhotos": "Escolher fotos",
   "common.offline": "Sem conexão",
-  "common.owner": "Proprietário",
+  "common.owner": ownerRole["pt-BR"],
   "common.member": "Membro",
   "common.agent": "IA",
   "common.generalError": "Não foi possível concluir a ação. Tente novamente.",

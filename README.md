@@ -28,7 +28,7 @@ Leave the server running. In a second terminal on the same computer:
 rclv setup
 ```
 
-Use the private link to register the owner's passkey within **10 minutes**. Save the recovery code offline. Next time, sign in at [localhost:4317](http://localhost:4317), not `127.0.0.1`.
+Open the private link within **10 minutes**, enter your display name, and create a passkey. Save the recovery code offline. The owner starts with `@owner` if it is available and can change it in Settings. Next time, sign in at [localhost:4317](http://localhost:4317), not `127.0.0.1`.
 
 ## Invite someone
 

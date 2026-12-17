@@ -18,11 +18,12 @@ export function mountAuth(host: HTMLElement) {
         <button id="passkey-login" class="primary"><svg class="icon" aria-hidden="true"><use href="#passkey-icon"/></svg>{t("auth.signInWithPasskey")}</button>
         <button id="use-recovery" class="quiet">{t("auth.useRecovery")}</button>
       </section>
-      <section id="entry-setup" hidden>
+      <form id="entry-setup" autocomplete="off" hidden>
         <h1>{t("auth.ownerSetup")}</h1>
         <p>{t("auth.setupHint")}</p>
+        <label>{t("common.displayName")}<input id="setup-name" maxlength={80} autocomplete="off" required /></label>
         <button id="passkey-setup" class="primary"><svg class="icon" aria-hidden="true"><use href="#passkey-icon"/></svg>{t("auth.createPasskey")}</button>
-      </section>
+      </form>
       <section id="entry-method" hidden>
         <h1>{t("auth.verificationMethod")}</h1>
         <div class="join-choice">
