@@ -158,6 +158,24 @@ def exercise(page, session):
     }""")
     viewport(900)
 
+    # Real iOS 27.2 Web Clip opens the chat keyboard with both reported
+    # heights reduced and an equal native pan. Apply it on the first fit,
+    # not only when a later resize or the quiet-period callback remeasures.
+    page.evaluate("window.savedHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')")
+    field.tap()
+    page.evaluate("Object.defineProperty(window, 'innerHeight', {value:470, configurable:true})")
+    viewport(470, 430)
+    expect(get("#app")).to_have_css("top", "430px")
+    expect(get("html[data-typing]")).to_have_count(1)
+    field.blur()
+    page.evaluate("""() => {
+        if (window.savedHeight) Object.defineProperty(window, 'innerHeight', window.savedHeight);
+        else delete window.innerHeight;
+        delete window.savedHeight;
+    }""")
+    viewport(900)
+    check_footer(900, 34, typing=False)
+
     for installed in (True, False):
         if not installed:
             page.evaluate("""() => {
@@ -239,6 +257,59 @@ def exercise(page, session):
             if query:
                 expect(search).to_have_value(query)
                 page.keyboard.press("Escape")
+        # Native Safari can delay one final resize by ~465ms after search
+        # blur. Do not move the toolbar beneath a still-reported keyboard
+        # when the ordinary 360ms fallback expires.
+        loupe.tap()
+        viewport(470)
+        search.blur()
+        page.clock.run_for(410)
+        assert abs(drawer.evaluate("e => e.getBoundingClientRect().bottom") - 470) <= 1
+        viewport(900)
+        assert abs(drawer.evaluate("e => e.getBoundingClientRect().bottom") - 900) <= 1
+        expect(get("html[data-typing]")).to_have_count(0)
+
+        if installed:
+            tools = get("#sidebar-tools")
+            # WAAPI runs on the engine's real clock even when Playwright is
+            # replaying viewport events from a paused clock. Count the calls,
+            # not whether such a short animation has already finished.
+            tools.evaluate("""e => {
+                const animate = e.animate;
+                e.dataset.dockMotionCount = '0';
+                e.animate = function (frames, options) {
+                    if (frames.some(frame => frame.translate != null)) {
+                        e.dataset.dockMotionCount = String(Number(e.dataset.dockMotionCount) + 1);
+                    }
+                    return animate.call(this, frames, options);
+                };
+            }""")
+            motions = 0
+
+            def animating_dock():
+                return tools.evaluate("""e => e.getAnimations().some(a =>
+                    a.effect?.getKeyframes().some(frame => frame.translate != null))""")
+
+            for reduced in ("reduce", "no-preference"):
+                page.emulate_media(reduced_motion=reduced)
+                page.wait_for_function(
+                    "reduced => matchMedia('(prefers-reduced-motion: reduce)').matches === reduced",
+                    arg=reduced == "reduce",
+                )
+                loupe.evaluate("node => node.click()")
+                expect(search).to_be_focused()
+                viewport(470)
+                search.blur()
+                viewport(900)
+                motions += int(reduced == "no-preference")
+                expect(tools).to_have_attribute("data-dock-motion-count", str(motions))
+                # Refocusing the actual search input cancels the easing.
+                loupe.evaluate("node => node.click()")
+                expect(search).to_be_focused()
+                assert not animating_dock()
+                page.keyboard.press("Escape")
+            page.emulate_media(reduced_motion="no-preference")
+
         page.keyboard.press("Escape")
         page.clock.run_for(420)
         expect(drawer).to_be_hidden()
