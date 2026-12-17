@@ -35,7 +35,7 @@ def exercise(page, session):
 
     # Model installation separately from viewport insets. Override the CSS
     # fallback to reproduce a shorter dynamic viewport, not the JS measurement.
-    page.add_init_script("Object.defineProperty(navigator,'standalone',{value:true})")
+    page.add_init_script("Object.defineProperty(navigator,'standalone',{value:true,configurable:true})")
     page.context.add_cookies([session])
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
     expect(get('meta[name="apple-mobile-web-app-status-bar-style"]')).to_have_count(0)
@@ -114,23 +114,76 @@ def exercise(page, session):
         expect(get("#app")).to_have_css("height", f"{h}px")
         line = get("#composer .write-line").bounding_box()
         assert abs(h - line["y"] - line["height"] - 34) <= 1, line
-    get("#body").tap()
-    page.evaluate("""() => {
-      Object.defineProperties(visualViewport, {
-        height:{value:470, configurable:true}, offsetTop:{value:130, configurable:true}
-      });
-      visualViewport.dispatchEvent(new Event('resize'));
-    }""")
-    expect(get("#composer")).to_have_css("padding-bottom","5px")
-    line = get("#composer .write-line").bounding_box()
-    assert abs(600 - line["y"] - line["height"] - 5) <= 1, line
-    get("#body").blur()
-    page.evaluate("""() => {
-      delete visualViewport.height; delete visualViewport.offsetTop;
-      visualViewport.dispatchEvent(new Event('resize'));
-    }""")
-    expect(get("#composer")).to_have_css("padding-bottom","34px")
-    assert get("#app").bounding_box()["height"] == 900
+    field = get("#body")
+    page.clock.install()
+    page.clock.pause_at(page.evaluate("Date.now() / 1000 + 1"))
+
+    def viewport(height, top=0, *, notify=True):
+        page.evaluate("""([height, top, notify]) => {
+            Object.defineProperties(visualViewport, {
+                height: {value: height, configurable: true},
+                offsetTop: {value: top, configurable: true}
+            });
+            if (notify) visualViewport.dispatchEvent(new Event('resize'));
+        }""", [height, top, notify])
+        page.clock.run_for(32)
+
+    def check_footer(bottom, gap, *, typing):
+        box = get("#composer .write-line").bounding_box()
+        assert abs(bottom - box["y"] - box["height"] - gap) <= 1, (bottom, gap, box)
+        expect(get("html[data-typing]")).to_have_count(int(typing))
+        expect(get("#composer")).to_have_css("padding-bottom", f"{gap}px")
+        if not typing:
+            assert get("#app").bounding_box()["height"] == 900
+
+    for installed in (True, False):
+        if not installed:
+            page.evaluate("""() => {
+                delete navigator.standalone;
+                $('app').style.removeProperty('height');
+                window.dispatchEvent(new Event('pageshow'));
+            }""")
+            page.clock.run_for(32)
+            expect(get("html[data-installed]")).to_have_count(0)
+        check_footer(900, 34, typing=False)
+        # A blur can precede the last resize. Follow the animation, but don't
+        # keep the intermediate height when the final resize never arrives.
+        for silent_recovery in (True, False):
+            field.tap()
+            viewport(470, 130)
+            page.clock.run_for(600)
+            check_footer(600, 5, typing=True)
+            field.blur()
+            viewport(788)
+            check_footer(788, 5, typing=True)
+            if silent_recovery:
+                viewport(900, notify=False)
+            else:
+                viewport(832)  # WebKit still reports a 68px shortfall.
+            page.clock.run_for(600)
+            check_footer(900, 34, typing=False)
+            viewport(900)
+        # Refocusing during dismissal must cancel the pending release.
+        field.tap()
+        viewport(470, 130)
+        field.blur()
+        viewport(788)
+        field.tap()
+        viewport(470, 130)
+        page.clock.run_for(600)
+        check_footer(600, 5, typing=True)
+        field.blur()
+        page.evaluate("""() => {
+            delete visualViewport.height;
+            delete visualViewport.offsetTop;
+            visualViewport.dispatchEvent(new Event('resize'));
+        }""")
+        page.clock.run_for(32)
+        check_footer(900, 34, typing=False)
+
+    # No home indicator: leave the normal mobile gutter.
+    page.evaluate("document.documentElement.style.setProperty('--bottom','0px')")
+    check_footer(900, 10, typing=False)
 
 
 if __name__ == "__main__":

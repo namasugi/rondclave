@@ -426,7 +426,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   .meta strong { font-size: 15px }
   .text { font-size: 16px; line-height: 1.62 }
   .quote { margin-top: 6px; padding-inline: 8px; min-height: 44px }
-  #composer { --composer-rest-bottom:calc(10px + env(safe-area-inset-bottom, 0px)); padding: 8px 12px calc(10px + var(--bottom)); background: var(--ink) }
+  #composer { --composer-rest-bottom:max(10px,env(safe-area-inset-bottom, 0px)); padding: 8px 12px max(10px,var(--bottom)); background: var(--ink) }
   .write-line { border-radius: 2px; padding: 5px }
   #body { padding: 10px }
   #send { padding: 0 }

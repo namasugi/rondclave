@@ -5078,7 +5078,23 @@ const viewport = window.visualViewport;
 const installed = matchMedia('(display-mode: standalone)');
 let frame, normalHeight = innerHeight, normalWidth = innerWidth;
 let lastObscured = 0, keyboardVisible = false, resizedKeyboard = false, composerAtZero = false, pendingZero, probeUntil = 0, layoutRequested = false;
+let keyboardSettle;
+const editingField = 'input:not([readonly]),textarea:not([readonly])';
 function fitScreen() {
+  clearTimeout(keyboardSettle);
+  if (keyboardVisible || document.activeElement?.matches(editingField)) {
+    // WebKit may omit the final resize or keep a short viewport after blur.
+    // Follow every closing frame, then stop carrying keyboard geometry across
+    // a quiet period. A refocused editor still owns its visible viewport.
+    keyboardSettle = setTimeout(() => {
+      if (!keyboardVisible) return;
+      if (!document.activeElement?.matches(editingField)) keyboardVisible = resizedKeyboard = false;
+      requestScreenFit();
+    }, 360);
+  }
+  requestScreenFit();
+}
+function requestScreenFit() {
   layoutRequested = true;
   scheduleScreenFit();
 }
@@ -5093,7 +5109,7 @@ function scheduleScreenFit() {
       return;
     }
     const edit = document.activeElement;
-    const editing = edit.matches('input:not([readonly]),textarea:not([readonly])');
+    const editing = edit?.matches(editingField);
     const unzoomed = !viewport || Math.abs(viewport.scale - 1) < .02;
     root.toggleAttribute('data-zoomed', !unzoomed);
     if (!unzoomed) {
