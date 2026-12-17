@@ -5645,13 +5645,14 @@ function scheduleScreenFit() {
     if (keyboard) root.style.setProperty('--keyboard-travel', Math.max(obscured, resized, top) + 'px');
     else root.style.removeProperty('--keyboard-travel');
     if (zero && now < probeUntil) scheduleScreenFit();
-    // In an installed app there is no dynamic browser toolbar. A cached
-    // 100dvh may be shorter than the layout viewport on launch or rotation.
-    // Use the actual viewport, not screen.height or a guessed toolbar offset.
+    // With no browser toolbar or keyboard, let the fixed shell follow its
+    // containing block. WebKit can leave both 100dvh and innerHeight short
+    // after resume, without another resize when the layout catches up.
     const standalone = installed.matches || navigator.standalone === true;
     root.toggleAttribute('data-installed', standalone);
     if (overlay || (standalone && unzoomed)) {
-      root.style.setProperty('--screen-height', (overlay ? height : innerHeight) + 'px');
+      const size = keyboard ? (overlay ? height : innerHeight) + 'px' : '100%';
+      root.style.setProperty('--screen-height', size);
       root.style.setProperty('--screen-top', top + 'px');
     } else {
       root.style.removeProperty('--screen-height');

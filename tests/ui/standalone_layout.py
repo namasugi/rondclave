@@ -136,6 +136,26 @@ def exercise(page, session):
         if not typing:
             assert get("#app").bounding_box()["height"] == 900
 
+    # A home-screen app can resume with stale JavaScript viewport reports
+    # even when the fixed layout has its full height. No keyboard is active.
+    page.evaluate("window.savedHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')")
+    for inner, visible in ((832, 832), (832, 900), (968, 900)):
+        page.evaluate("""height => {
+            Object.defineProperty(window, 'innerHeight', {value: height, configurable: true});
+            window.dispatchEvent(new Event('pageshow'));
+        }""", inner)
+        viewport(visible)
+        page.clock.run_for(600)
+        check_footer(900, 34, typing=False)
+        expect(get("#mention")).to_be_visible()
+        expect(get("#hide-keys")).to_be_hidden()
+    page.evaluate("""() => {
+        if (window.savedHeight) Object.defineProperty(window, 'innerHeight', window.savedHeight);
+        else delete window.innerHeight;
+        delete window.savedHeight;
+    }""")
+    viewport(900)
+
     for installed in (True, False):
         if not installed:
             page.evaluate("""() => {
