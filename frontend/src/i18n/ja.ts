@@ -392,6 +392,7 @@ export default {
   "emoji.flags": "旗",
   "notice.title": "お知らせ",
   "notice.refresh": "お知らせを更新",
+  "notice.requestExpiry": "{permission}・{date}まで",
   "notice.joinRequests": "参加申請",
   "notice.pendingCount": "参加申請 {count}件",
   "notice.pendingCount.one": "参加申請 {count}件",

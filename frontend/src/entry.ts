@@ -5,3 +5,4 @@ export { mountChatShell } from "./chat-shell";
 export { mountAuth } from "./auth";
 export { mountRoomInfo } from "./room-info";
 export { mountFeed } from "./feed";
+export { mountLayers } from "./layers";

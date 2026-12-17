@@ -394,6 +394,7 @@ export default {
   "emoji.flags": "Flags",
   "notice.title": "Notifications",
   "notice.refresh": "Refresh notifications",
+  "notice.requestExpiry": "{permission} · Expires {date}",
   "notice.joinRequests": "Requests to join",
   "notice.pendingCount": "{count} requests to join",
   "notice.pendingCount.one": "{count} request to join",

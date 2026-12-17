@@ -63,6 +63,11 @@ RondclaveUi.applyLocaleToDocument();
 const authView = RondclaveUi.mountAuth($('gate'));
 const chatShell = RondclaveUi.mountChatShell($('split').querySelector('main'));
 const feedView = RondclaveUi.mountFeed($('messages'), { populate: populatePost, relabel: localizePost });
+const layersView = RondclaveUi.mountLayers({
+  notifications: $('notifications'), create: $('create-dialog'), avatar: $('avatar-menu')
+}, {
+  decide: (invite, accept, controls) => run(() => decideRequest(invite, accept, controls))
+});
 
 // Render stable settings DOM before binding the existing device and form controllers.
 const settingsPages = RondclaveUi.settingsPages;
@@ -1935,9 +1940,7 @@ function installRoomManagement() {
 }
 
 function roomHint() {
-  $('room-hint').textContent = $('room-visibility').value === 'private'
-    ? t("room.privateHint")
-    : t("room.openHint");
+  layersView.setCreateHint($('room-visibility').value);
 }
 $('room-visibility').onchange = roomHint;
 function editRoom(open, toolbarSource) {
@@ -1982,7 +1985,7 @@ function updateCreate() {
   roomHint();
   $('cancel-room').disabled = creating;
   $('submit-room').disabled = creating || (!locked && !!control?.storage_full);
-  $('submit-room').textContent = creating ? t("room.creating") : locked ? t("common.retry") : t("common.create");
+  layersView.setCreateSubmit(creating ? 'creating' : locked ? 'retry' : 'idle');
   $('create-error').hidden = !locked || creating;
 }
 $('cancel-room').onclick = () => {
@@ -2372,10 +2375,8 @@ function openAvatarMenu(trigger, reset, index = 0) {
   if (!me || editingProfile || !management.open || manageMotion.closing || settingsView.route() !== 'settings' ||
       avatarMenu.open || trigger.hidden || (reset && !profiles.has(me.id))) return;
   avatarMenuTrigger = trigger;
-  avatarMenu.setAttribute('aria-label', reset ? t("profile.avatarRemove") : t("profile.avatarMenu"));
   avatarMenu.toggleAttribute('data-reset', reset);
-  avatarSources.hidden = reset;
-  avatarReset.hidden = !reset;
+  layersView.setAvatarReset(reset);
   avatarMenu.showModal();
   trigger.setAttribute('aria-expanded', 'true');
   placeAvatarMenu();
@@ -5133,7 +5134,7 @@ function issuedLink(invite) {
 }
 
 let inboxVersion = 0, pendingInvites = 0;
-const pendingRows = new Map();
+const pendingRequests = new Map();
 let inboxTrigger;
 
 function openInbox(event) {
@@ -5186,33 +5187,37 @@ function drawBadge() {
 const appUpdate = installAppUpdater();
 function installAppUpdater() {
   const running = releaseFrom(typeof runningAppRelease === 'undefined' ? null : runningAppRelease);
-  const card = $('app-release'), noticeCard = $('release-notice');
+  const card = $('app-release');
   const apply = $('apply-release'), applyNotice = $('apply-noticed-release');
-  const statusNodes = [$('release-status'), $('noticed-release-status')];
+  const settingsStatus = $('release-status');
   const label = release => 'v' + release.version + ' · ' + release.build.slice(0, 8);
   let latest, busy = false;
   function available() { return !!(me && running && latest && latest.build !== running.build); }
-  function status(message) {
-    for (const node of statusNodes) if (node) {
-      node.textContent = message;
-      node.hidden = !message;
+  function status(key, variables) {
+    const message = key ? t(key, variables) : '';
+    if (settingsStatus) {
+      settingsStatus.textContent = message;
+      settingsStatus.hidden = !message;
     }
+    layersView.setReleaseStatus(key ? { key, variables } : undefined);
   }
   function render() {
-    if (!card || !noticeCard || !running) return;
+    if (!card || !running) return;
     const update = available();
     card.hidden = !me;
     $('current-release').textContent = label(running);
-    $('noticed-release').textContent = update ? label(latest) : '';
-    noticeCard.hidden = !update;
+    layersView.setRelease(update ? label(latest) : '', busy);
     settingsView.releaseLabel(update ? "release.apply" : "release.check");
-    apply.disabled = applyNotice.disabled = busy;
+    apply.disabled = busy;
   }
   function observe(release) {
     const changed = latest?.build !== release?.build;
     const height = inbox.open && changed ? $('inbox-card').offsetHeight : 0;
     latest = release;
-    if (changed) status(available() ? t("release.nowServing", { version: label(latest) }) : '');
+    if (changed) {
+      if (available()) status("release.nowServing", { version: label(latest) });
+      else status();
+    }
     render();
     drawBadge();
     if (height) inboxMotion.resize(height);
@@ -5220,7 +5225,7 @@ function installAppUpdater() {
   function reset() {
     latest = null;
     busy = false;
-    status('');
+    status();
     render();
   }
   function unsaved() {
@@ -5238,7 +5243,7 @@ function installAppUpdater() {
     if (!running || busy || !me) return;
     busy = true;
     const session = sessionVersion, requestedUpdate = available();
-    status(t("common.checking"));
+    status("common.checking");
     render();
     // A re-check is intentional here; an existing notice may come from an
     // edge no longer serving that build, or connectivity may have gone away.
@@ -5246,15 +5251,15 @@ function installAppUpdater() {
       const person = await api('chat_whoami');
       if (session !== sessionVersion || person.id !== me?.id || person.role !== me?.role) return;
       observe(person.web_release);
-      if (!person.web_release) return status(t("release.versionUnavailable"));
-      if (!available()) return status(t("release.upToDate"));
+      if (!person.web_release) return status("release.versionUnavailable");
+      if (!available()) return status("release.upToDate");
       if (!requestedUpdate) return;
-      if (unsaved()) return status(t("release.unsaved"));
+      if (unsaved()) return status("release.unsaved");
       // Use the normal sidebar-first startup, not the conversation behind
       // the update controls.
       location.reload();
     } catch {
-      if (session === sessionVersion) status(t("release.checkFailed"));
+      if (session === sessionVersion) status("release.checkFailed");
     } finally {
       if (session === sessionVersion) {
         busy = false;
@@ -5273,25 +5278,13 @@ function clearInbox() {
   placeAlert();
   inboxTrigger = null;
   ++inboxVersion;
-  pendingRows.clear();
-  $('pending-invites').replaceChildren();
-  $('inbox-clear').toggleAttribute('hidden', true);
-  $('inbox-status').textContent = '';
+  pendingRequests.clear();
+  layersView.clearInbox();
 }
 
 function updateInbox() {
-  showBadge(pendingRows.size);
-  $('inbox-clear').toggleAttribute('hidden', pendingRows.size !== 0);
-  $('inbox-status').textContent = pendingRows.size ? '' : t("notice.noRequests");
-}
-
-function removeRequest(id) {
-  const row = pendingRows.get(id);
-  if (!row) return;
-  const number = row.querySelector('.approval-number');
-  if (number) number.value = '';
-  row.remove();
-  pendingRows.delete(id);
+  showBadge(pendingRequests.size);
+  layersView.setPending([...pendingRequests.values()]);
 }
 
 function knownMethod(invite) {
@@ -5305,7 +5298,7 @@ function knownMethod(invite) {
 async function loadInbox() {
   if (!isOwner() || !inbox.open || inboxMotion.closing || document.hidden) return;
   const version = ++inboxVersion;
-  if (!pendingRows.size && !$('inbox-status').textContent) $('inbox-status').textContent = t("common.checking");
+  if (!pendingRequests.size && !$('inbox-status').textContent) layersView.setInboxStatus("common.checking");
   try {
     const { invites } = await api('admin_access', { pending_only: true });
     if (version !== inboxVersion || !inbox.open || !isOwner()) return;
@@ -5316,129 +5309,69 @@ async function loadInbox() {
     // name can change or disappear independently of the pending request.
     const previousHeight = $('inbox-card').offsetHeight;
     const current = new Set(invites.map(i => i.id));
-    for (const id of pendingRows.keys()) if (!current.has(id)) removeRequest(id);
+    for (const id of pendingRequests.keys()) if (!current.has(id)) pendingRequests.delete(id);
     for (const invite of invites) {
-      const existing = pendingRows.get(invite.id);
-      if (existing) {
-        const label = existing.querySelector('.sso-provider-name');
-        if (label) label.textContent = providerName(invite.sso);
-        continue;
-      }
-      const row = requestRow(invite);
-      pendingRows.set(invite.id, row);
-      $('pending-invites').append(row);
+      const existing = pendingRequests.get(invite.id);
+      // A pending request's method, applicant, claims and permission are
+      // fixed. Only the provider's display label can change independently.
+      pendingRequests.set(invite.id, !existing ? invite : existing.sso ? {
+        ...existing, sso: {...existing.sso, provider_label: invite.sso?.provider_label}
+      } : existing);
     }
     updateInbox();
     inboxMotion.resize(previousHeight);
   } catch {
-    if (version === inboxVersion) {
-      $('inbox-clear').toggleAttribute('hidden', true);
-      $('inbox-status').textContent = t("notice.requestsUnavailable");
+    if (version === inboxVersion) layersView.setInboxStatus("notice.requestsUnavailable");
+  }
+}
+
+async function decideRequest(invite, accept, { row, number, approve, reject }) {
+  if (!isOwner() || !inbox.open || inboxMotion.closing || !row.isConnected || approve.disabled) return;
+  const question = accept
+    ? t("notice.approvePrompt", { name: invite.display_name, permission: t(invite.permission === "read" ? "permission.read" : "permission.write") })
+    : t("notice.rejectPrompt", { name: invite.display_name });
+  const caution = accept && invite.sso && invite.sso.email_verified !== true ?
+    t(invite.sso.email ? "notice.approvalUnverifiedEmail" : "notice.approvalNoEmail") + '\n' : '';
+  if (!confirm(caution + question)) return;
+  const session = sessionVersion;
+  approve.disabled = reject.disabled = true;
+  if (number) number.readOnly = true;
+  try {
+    if (accept) {
+      const result = await api('admin_approve', number
+        ? { id: invite.id, confirmation: number.value } : { id: invite.id, method: 'sso' });
+      if (session !== sessionVersion || !isOwner()) return;
+      if (!result?.id || result.permission !== invite.permission || result.display_name !== invite.display_name)
+        throw new Error('approval');
+      roster = null;
+    } else {
+      const result = await api('admin_cancel_invite', { id: invite.id, status: 'pending' });
+      if (session !== sessionVersion || !isOwner()) return;
+      if (result?.ok !== true) throw new Error('reject');
     }
-  }
-}
-
-// Provider claims belong to this pending request only, not a member's
-// profile, the invitation list, or the notification badge.
-function providerName(sso) {
-  const label = sso?.provider_label;
-  return (typeof label === 'string' && label.trim()) || t("notice.providerUnknown");
-}
-
-function ssoDetails(sso) {
-  const { email, email_verified: verified } = sso;
-  const details = el('div', 'sso-details');
-  const name = el('bdi', 'sso-provider-name', providerName(sso));
-  const status = el('p', 'sso-verification');
-  const shared = el('bdi', 'sso-email', email || t("notice.noEmailShared"));
-  shared.dir = 'ltr';
-  const [before, after] = t("notice.provider", { name: "{name}" }).split("{name}");
-  status.append(before, name, after);
-  if (email) {
-    const verification = verified === true ? t("notice.emailVerified") : verified === false ? t("notice.emailUnverified") : t("notice.emailVerificationUnknown");
-    status.append(' · ', el('span', verified === true ? 'confirmed' : 'danger', verification));
-  }
-  details.append(shared, status);
-  return details;
-}
-
-function requestRow(invite) {
-  const row = el('article', 'access-block invite-row');
-  const line = el('div', 'access-row');
-  const reject = el('button', 'mini danger reject-member', t("notice.reject"));
-  line.append(inviteInfo(invite, invite.display_name), reject);
-
-  const form = el('form', 'access-row');
-  let number;
-  if (invite.method === 'sso') {
-    form.append(ssoDetails(invite.sso));
-  } else {
-    const label = el('label', '', t("notice.requestCode"));
-    number = el('input', 'approval-number');
-    number.inputMode = 'numeric';
-    number.autocomplete = 'off';
-    number.maxLength = 6;
-    number.required = true;
-    number.pattern = '[0-9]{6}';
-    number.placeholder = t("notice.sixDigits");
-    label.append(number);
-    form.append(label);
-  }
-  const approve = el('button', 'approve-member primary', t("notice.approve"));
-  form.append(approve);
-  row.append(line, form);
-
-  async function decide(accept) {
-    if (!isOwner() || !inbox.open || inboxMotion.closing || !row.isConnected || approve.disabled) return;
-    const question = t(accept ? "notice.approvePrompt" : "notice.rejectPrompt", {
-      name: invite.display_name, permission: permissionLabels[invite.permission]
-    });
-    const caution = accept && invite.sso && invite.sso.email_verified !== true
-      ? t(invite.sso.email ? "notice.emailUnverified" : "notice.noEmailShared") + '\n' : '';
-    if (!confirm(caution + question)) return;
-    const session = sessionVersion;
-    approve.disabled = reject.disabled = true;
-    if (number) number.readOnly = true;
-    try {
-      if (accept) {
-        const result = await api('admin_approve', number
-          ? { id: invite.id, confirmation: number.value } : { id: invite.id, method: 'sso' });
-        if (!result?.id || result.permission !== invite.permission || result.display_name !== invite.display_name)
-          throw new Error('approval');
-        roster = null;
-      } else {
-        const result = await api('admin_cancel_invite', { id: invite.id, status: 'pending' });
-        if (result?.ok !== true) throw new Error('reject');
-      }
-      ++inboxVersion;
-      if (inbox.open) {
-        const previousHeight = $('inbox-card').offsetHeight;
-        removeRequest(invite.id);
-        updateInbox();
-        inboxMotion.resize(previousHeight);
-        if (!inbox.contains(document.activeElement)) $('close-inbox').focus({ preventScroll: true });
-      }
-      notice(accept ? t("notice.approved") : t("notice.rejected"));
-    } catch (e) {
-      if (e.code !== 'INVALID_INPUT' || !accept || !number) throw e;
-      number.select();
-      notice(t("notice.codeMismatch"));
-    } finally {
-      if (session === sessionVersion && isOwner()) {
-        if (inbox.open) await loadInbox();
-        else if (settingsView.route() === 'agents') await loadAgents();
-        else await checkControl();
-      }
-      approve.disabled = reject.disabled = false;
-      if (number) number.readOnly = false;
+    ++inboxVersion;
+    if (inbox.open) {
+      const previousHeight = $('inbox-card').offsetHeight;
+      pendingRequests.delete(invite.id);
+      updateInbox();
+      inboxMotion.resize(previousHeight);
+      if (!inbox.contains(document.activeElement)) $('close-inbox').focus({ preventScroll: true });
     }
+    notice(t(accept ? "notice.approved" : "notice.rejected"));
+  } catch (e) {
+    if (session !== sessionVersion || !isOwner()) return;
+    if (e.code !== 'INVALID_INPUT' || !accept || !number) throw e;
+    if (row.isConnected) number.select();
+    notice(t("notice.codeMismatch"));
+  } finally {
+    if (session === sessionVersion && isOwner()) {
+      if (inbox.open) await loadInbox();
+      else if (settingsView.route() === 'agents') await loadAgents();
+      else await checkControl();
+    }
+    approve.disabled = reject.disabled = false;
+    if (number) number.readOnly = false;
   }
-  form.onsubmit = event => {
-    event.preventDefault();
-    void run(() => decide(true));
-  };
-  reject.onclick = () => run(() => decide(false));
-  return row;
 }
 
 function memberRow(person) {

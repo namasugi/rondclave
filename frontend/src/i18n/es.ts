@@ -394,6 +394,7 @@ export default {
   "emoji.flags": "Banderas",
   "notice.title": "Notificaciones",
   "notice.refresh": "Recargar notificaciones",
+  "notice.requestExpiry": "{permission} · Caduca el {date}",
   "notice.joinRequests": "Solicitudes de acceso",
   "notice.pendingCount": "{count} solicitudes de acceso",
   "notice.pendingCount.one": "{count} solicitud de acceso",

@@ -394,6 +394,7 @@ export default {
   "emoji.flags": "旗幟",
   "notice.title": "通知",
   "notice.refresh": "重新整理通知",
+  "notice.requestExpiry": "{permission} · {date} 到期",
   "notice.joinRequests": "加入申請",
   "notice.pendingCount": "{count} 筆加入申請",
   "notice.pendingCount.one": "{count} 筆加入申請",

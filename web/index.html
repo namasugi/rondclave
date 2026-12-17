@@ -108,63 +108,11 @@
     <dialog id="room-drawer" aria-label="サイドバー">
       <div id="drawer-shade" aria-hidden="true"></div>
     </dialog>
-    <dialog id="create-dialog" class="layer" aria-labelledby="create-title">
-      <div class="layer-shade" aria-hidden="true"></div>
-      <form id="create" class="layer-card" hidden>
-        <div class="grip" id="create-grip"><h2 id="create-title" tabindex="-1" autofocus>新しい部屋</h2></div>
-        <label>名前<input id="room-name" maxlength="80" required autocomplete="off"></label>
-        <label>トピック（任意）<textarea id="topic" maxlength="500" rows="2"></textarea></label>
-        <label>参加範囲<select id="room-visibility">
-          <option value="private">プライベート</option>
-          <option value="open">オープン</option>
-        </select></label>
-        <p id="room-hint">最初は作成者とオーナーのみ。招待はオーナーが行います。</p>
-        <p id="create-error" class="danger" role="alert" hidden>作成結果が未確認です。同じ内容で再試行できます。</p>
-        <div class="row"><button type="button" id="cancel-room">キャンセル</button><button id="submit-room" class="primary">作成</button></div>
-      </form>
-    </dialog>
+    <dialog id="create-dialog" class="layer" aria-labelledby="create-title"></dialog>
     <dialog id="management" class="layer" aria-labelledby="settings-title">
     </dialog>
-    <dialog id="avatar-menu" aria-label="アイコン画像" data-avatar-picker>
-      <div id="avatar-menu-surface" class="attachment-menu-surface">
-        <div id="avatar-sources" role="menu" aria-label="画像の選び方">
-          <button id="avatar-use-photo" type="button" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#photo-icon"/></svg>写真を選ぶ</button>
-          <button id="avatar-use-camera" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#camera-icon"/></svg>カメラ</button>
-          <button id="avatar-use-file" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#file-icon"/></svg>ファイル</button>
-        </div>
-        <section id="avatar-reset" hidden>
-          <h2>アイコンを解除しますか？</h2>
-          <div class="avatar-reset-actions">
-            <button id="avatar-reset-cancel" type="button"><svg class="icon" aria-hidden="true"><use href="#close-icon"/></svg>キャンセル</button>
-            <button id="avatar-reset-ok" type="button"><svg class="icon" aria-hidden="true"><use href="#restore-icon"/></svg>解除</button>
-          </div>
-        </section>
-      </div>
-    </dialog>
-    <dialog id="notifications" aria-labelledby="inbox-title">
-      <div id="inbox-shade" aria-hidden="true"></div>
-      <div id="inbox-card">
-        <div id="inbox-grip" class="grip">
-          <h2 id="inbox-title"><svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg>お知らせ</h2>
-          <button id="refresh-inbox" class="plain" aria-label="お知らせを更新"><svg class="icon"><use href="#refresh-icon"/></svg></button>
-          <button id="close-inbox" class="plain" aria-label="閉じる" autofocus><svg class="icon"><use href="#close-icon"/></svg></button>
-        </div>
-        <div id="inbox-scroll">
-          <section id="release-notice" class="release-row" aria-labelledby="release-notice-title" hidden>
-            <div><strong id="release-notice-title" role="heading" aria-level="3">アプリの更新</strong><bdi id="noticed-release" dir="ltr"></bdi></div>
-            <button id="apply-noticed-release" type="button"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg>更新</button>
-            <p id="noticed-release-status" role="status" hidden></p>
-          </section>
-          <h3 id="invite-inbox-title" data-owner>参加申請</h3>
-          <svg id="inbox-clear" aria-hidden="true" hidden viewBox="0 0 60 40" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M5 24 13 9 20 8M40 8l7 1 7 14M5 24l15-1c2 8 16 8 19 0h15l-1 11-46 1Z"/>
-            <path stroke="var(--accent)" d="m23 11 5 5L37 4"/>
-          </svg>
-          <p id="inbox-status" role="status"></p>
-          <div id="pending-invites"></div>
-        </div>
-      </div>
-    </dialog>
+    <dialog id="avatar-menu" aria-labelledby="avatar-menu-title" data-avatar-picker></dialog>
+    <dialog id="notifications" aria-labelledby="inbox-title"></dialog>
   </div>
 </body>
 </html>
