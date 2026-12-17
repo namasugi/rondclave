@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import e2e  # noqa: E402
 
 
-def served_app(cloud):
+def served_assets(cloud):
     with e2e.server(cloud):
         conn = e2e.fixture_connection(20)
         try:
@@ -19,16 +19,23 @@ def served_app(cloud):
             assert response.status == 200, response.status
             assert response.getheader("Content-Type").startswith("text/javascript")
             body = response.read()
+            conn.request("GET", "/access.js")
+            response = conn.getresponse()
+            assert response.status == 200, response.status
+            access = response.read()
         finally:
             conn.close()
         match = re.match(br"'use strict';\nconst runningAppRelease = (.+);\n", body)
         assert match, "the update controller's release stamp must be present"
         assert re.fullmatch("[0-9a-f]{64}", json.loads(match[1])["build"])
-        return body[match.end():]
+        return body[match.end():], access
 
 
 if __name__ == "__main__":
     expected = Path("web/solid-ui.js").read_bytes() + b"\n" + Path("web/app.js").read_bytes()
-    assert served_app(False) == expected
-    assert served_app(True) == expected
-    print("native + Workerd: identical /app.js payload ·", hashlib.sha256(expected).hexdigest())
+    access = (b"'use strict';\n" + Path("web/locale-boot.js").read_bytes() + b"\n" +
+              Path("web/access.js").read_bytes())
+    assert served_assets(False) == (expected, access)
+    assert served_assets(True) == (expected, access)
+    print("native + Workerd: identical /app.js and /access.js payloads ·",
+          hashlib.sha256(expected).hexdigest(), hashlib.sha256(access).hexdigest())

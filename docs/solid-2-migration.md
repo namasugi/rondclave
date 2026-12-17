@@ -29,3 +29,15 @@ Keep the branch reversible across each feature. Reverting the migration commits 
 - Verify important iPhone-specific interactions in a targeted iOS simulator when available. Desktop WebKit touch replay is not device evidence.
 - Keep the existing Playwright assertions for passkeys, private/archived rooms, attachments, untrusted text, cache/session cleanup and version update. Add regression checks at each new component's boundary.
 - Compare first-render and transferred script size against the base before release. Do not expose credentials, test-state exports or conversation data in developer artifacts.
+
+## Locale boundary
+
+English is the fallback. The first boot resolves the device’s ordered language preferences before the app script runs. Simplified and Traditional Chinese honor an explicit script; otherwise Taiwan, Hong Kong and Macau use Traditional. Portuguese is Brazilian Portuguese. The user can choose a UI language or return to device matching from Settings. That preference belongs to the browser, independent of sign-in, and never changes room names, participant names, messages, identifiers or original attachments.
+
+Use semantic keys in `frontend/src/i18n`, full-sentence translations and named parameters. Counts and dates follow the active locale. Keyed DOM nodes stay mounted during language changes; native chording/clipboard/picker flows do not depend on the display string. Emoji keyword matching still draws on the existing Japanese and English datasets.
+
+## Verification commands
+
+`npm run web:types`, `npm run web:check` and `node --test frontend/tests/i18n-catalog.test.mjs` check the build, artifacts and catalog parity. After building native `rclv`, `python tests/ui/solid_payload.py` compares native and Workerd application and early access payloads. `tests/ui/locale_selection.py` exercises the actual locale toggle (including preserved drafts) in Chromium and WebKit; `tests/ui/passkey_add.py` checks a genuine virtual passkey ceremony, including locale switching while enrollment is prepared. Workerd tests need the normal pinned Wrangler, a local Chromium executable and Playwright’s browser dependencies.
+
+The production app’s Rust/Cloudflare code and authentication contract are preserved. Browser-specific imperatives (native dialogs, trusted click stacks, viewport, focus/scroll, asset lifetimes, network/cache, and gestures) remain explicit adapters rather than being rewritten as delayed effects.
