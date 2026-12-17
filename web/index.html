@@ -243,9 +243,6 @@
         <header id="info-header">
           <button id="close-info" class="plain" aria-label="会話に戻る"><svg class="icon" aria-hidden="true"><use href="#back-icon"/></svg></button>
           <h2>部屋の情報</h2>
-          <button data-owner id="manage-room" aria-controls="room-editor" aria-expanded="false">
-            <svg class="icon" aria-hidden="true"><use href="#people"/></svg><span>招待・権限</span>
-          </button>
         </header>
         <div id="info-content">
           <div class="room-identity">
@@ -265,10 +262,19 @@
               <bdi id="context-author"></bdi><span><span id="context-date"></span> 作成</span>
             </div>
           </div>
-          <section id="room-people">
+          <section id="room-people" aria-labelledby="participant-heading">
             <div class="row speaker-head">
               <h2 id="participant-heading">参加者</h2>
               <span id="participant-count"></span>
+              <button type="button" id="room-invite" aria-controls="room-invitation" aria-expanded="false" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#plus"/></svg>招待
+              </button>
+            </div>
+            <p id="participant-change" role="status"></p>
+            <div id="room-invitation" role="region" aria-label="この部屋に招待" hidden>
+              <input type="search" id="seat-search" placeholder="名前・IDで検索" aria-label="招待候補を検索" autocomplete="off" hidden>
+              <p id="seat-feedback" role="status"></p>
+              <ul id="seats" aria-label="この部屋に招待できる人とAI" role="list"></ul>
             </div>
             <p id="participant-status" role="status"></p>
             <ul id="room-participants" aria-labelledby="participant-heading" role="list"></ul>
@@ -287,15 +293,6 @@
               </div>
               <div id="speakers"></div>
             </details>
-          </section>
-          <section id="room-editor" aria-label="この部屋の招待と権限" hidden>
-            <div class="seat-modes" role="group" aria-label="操作を選択">
-              <button id="seat-invite" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg>招待</button>
-              <button id="seat-edit" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#options"/></svg>権限</button>
-            </div>
-            <input type="search" id="seat-search" placeholder="名前・IDで検索" aria-label="候補を検索" autocomplete="off" hidden>
-            <p id="seat-feedback" role="status"></p>
-            <ul id="seats" role="list"></ul>
           </section>
         </div>
       </div>

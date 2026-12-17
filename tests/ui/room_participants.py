@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Room-specific membership in an empty room and across access changes."""
+from contextlib import ExitStack
 from pathlib import Path
 import sys
 
@@ -25,8 +26,9 @@ def join(owner, reader):
     return result["id"]
 
 
-def run(cloud):
-    with e2e.server(cloud) as token, sync_playwright() as pw, chromium(pw) as browser:
+def run(cloud, webkit):
+    with e2e.server(cloud) as token, sync_playwright() as pw, ExitStack() as stack:
+        browser = stack.enter_context(chromium(pw))
         errors = []
         owner, reader = device(browser, errors), device(browser, errors)
         setup_owner(owner, e2e.origin, token)
@@ -48,6 +50,25 @@ def run(cloud):
         assert {p["id"] for p in people} == {"boss", member, "silent"}
         assert all(set(p) == {"id", "handle", "display_name", "role", "kind", "avatar_version"} for p in people)
         assert e2e.post("chat_participants", {"room_id": room}, agent=silent) == people
+        if webkit:
+            # Both cookie jars came from the Hub's real passkey/approval flow.
+            # Playwright only exposes a virtual authenticator on Chromium.
+            web = stack.enter_context(pw.webkit.launch())
+
+            def replay(source):
+                page = web.new_page(viewport={"width": 360, "height": 720}, is_mobile=True,
+                                    has_touch=True, locale="ja-JP", ignore_https_errors=cloud)
+                page.set_default_timeout(9000)
+                page.on("pageerror", lambda error: errors.append(error.name))
+                page.on("dialog", lambda dialog: dialog.accept())
+                page.context.add_cookies(source.context.cookies(e2e.origin))
+                page.goto(e2e.origin + "/ui")
+                source.context.close()
+                return page
+
+            owner, reader = replay(owner), replay(reader)
+            signed_in(owner, "owner")
+            signed_in(reader, "member")
 
         reader.set_viewport_size({"width": 320, "height": 568})
         reader.emulate_media(color_scheme="dark")
@@ -56,8 +77,9 @@ def run(cloud):
         reader.tap("#peek-mobile")
         panel = reader.locator("#room-info")
         roster = panel.locator("#room-participants")
-        expect(panel.locator("#manage-room")).to_be_hidden()
-        expect(panel.locator("#room-editor")).to_be_hidden()
+        expect(panel.locator("#room-invite")).to_be_hidden()
+        expect(roster.locator(".seat-permission")).to_have_count(0)
+        expect(panel.locator("#room-invitation")).to_be_hidden()
         post(reader, "admin_access", room_id=room, status=403)
         post(reader, "admin_grant", room_id=room, id=member, permission="write", status=403)
         expect(panel.locator("#speaker-history")).to_be_hidden()
@@ -142,21 +164,21 @@ def run(cloud):
         owner.wait_for_load_state("networkidle")
         expect(listing.locator(".participant-role")).to_have_text(["オーナー"])
         # Invite an approved person to this room. Do not modify the open lobby.
-        owner.tap("#manage-room")
-        person = owner.locator(".seat-person").filter(has_text="@" + member)
-        person.tap()
-        owner.tap(".seat-choices .primary")
-        expect(owner.locator("#seat-feedback")).to_contain_text("招待しました")
+        owner.tap("#room-invite")
+        owner.locator("#seats li").filter(has_text="@" + member).locator(".seat-pick").tap()
+        owner.get_by_role("button", name="招待する").tap()
+        expect(owner.locator("#participant-change")).to_contain_text("招待しました")
+        expect(owner.locator("#room-invitation")).to_be_hidden()
         assert [r["can_write"] for r in post(reader, "chat_list_rooms") if r["id"] == room] == [False]
-        owner.tap("#seat-edit")
-        person.tap()
-        owner.check('.seat-options [value="write"]')
-        owner.tap(".seat-choices .primary")
-        expect(owner.locator("#seat-feedback")).to_contain_text("変更しました")
+        person = listing.locator("li").filter(has_text="@" + member)
+        person.locator(".seat-permission").tap()
+        person.get_by_label("閲覧と投稿").check()
+        person.get_by_role("button", name="保存", exact=True).tap()
+        expect(owner.locator("#participant-change")).to_contain_text("変更しました")
         assert {r["id"]: r["can_write"] for r in post(reader, "chat_list_rooms")} == {room: True, lobby: False}
         assert not errors, errors
-        print(("workerd" if cloud else "native") + ": room participants PASS")
+        print(("workerd" if cloud else "native") + ": room participants PASS · " + ("webkit" if webkit else "chromium"))
 
 
 if __name__ == "__main__":
-    run("--cloud" in sys.argv)
+    run("--cloud" in sys.argv, "--webkit" in sys.argv)

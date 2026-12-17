@@ -679,11 +679,6 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 }
 #close-info { margin-left:-12px; color:var(--text) }
 #info-header h2 { font-size:17px; font-weight:600 }
-#manage-room {
-  border:0; margin:0 -6px 0 auto; padding:6px; gap:5px;
-  background:transparent; color:var(--accent); font-weight:600;
-}
-#manage-room[aria-expanded=true] .icon { display:none }
 #info-content { margin-inline:var(--info-gutter) }
 .room-identity {
   display:grid; grid-template-columns:minmax(0,1fr) clamp(82px,24vw,126px);
@@ -702,29 +697,30 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #context-topic:empty { display:none }
 .room-byline { display:flex; flex-wrap:wrap; gap:3px 12px; align-items:baseline; color:var(--muted); font-size:13px }
 .room-byline bdi { min-width:0 }
-#room-people, #room-editor { padding-top:10px }
-#room-info:has(#room-editor:not([hidden])) :is(.room-byline,#context-topic,.room-sketch) { display:none }
-#room-info:has(#room-editor:not([hidden])) .room-identity {
-  grid-template-columns:minmax(0,1fr); padding:10px 0 14px;
-}
-.speaker-head { justify-content:start; flex-wrap:wrap; gap:4px 12px }
+#room-people { padding-top:10px }
+.speaker-head { justify-content:start; flex-wrap:wrap; gap:2px 10px }
 .speaker-head h2 { font-size:18px; font-weight:600 }
 #participant-count, .participant-role { font-size:13px; color:var(--muted); font-variant-numeric:tabular-nums }
-#participant-status:empty, #seat-feedback:empty { display:none }
-#participant-status, #seat-feedback { margin-top:12px }
-#participant-status button, #seat-feedback button { margin-left:6px }
+:is(#participant-status,#participant-change,#seat-feedback,.seat-status):empty { display:none }
+:is(#participant-status,#participant-change) { margin-top:8px; font-size:13px }
+#participant-change { color:var(--good) }
+:is(#participant-status,#seat-feedback,.seat-status) button { margin-inline-start:6px }
 #room-participants, #seats {
-  display:grid; grid-template-columns:minmax(0,1fr); gap:6px;
-  list-style:none; padding:0; margin:12px 0 0;
+  display:grid; grid-template-columns:minmax(0,1fr); gap:5px;
+  list-style:none; padding:0; margin:8px 0 0;
 }
-#room-participants li, .seat-person {
-  display:grid; grid-template-columns:40px minmax(0,1fr) auto;
-  align-items:center; gap:12px; min-height:60px;
+.room-person {
+  display:grid; grid-template-columns:38px minmax(0,1fr) auto;
+  align-items:center; gap:10px; min-height:56px; padding-block:3px;
 }
-#room-info .avatar { width:38px; height:38px }
+#room-info .avatar { width:36px; height:36px }
 #room-info .who strong { white-space:normal; overflow-wrap:anywhere; font-size:15px; font-weight:600 }
-#room-info .who bdi { overflow-wrap:anywhere }
-#room-info [data-role="agent"] .participant-role { color:var(--accent); font-weight:600 }
+#room-info .participant-meta {
+  display:flex; align-items:baseline; flex-wrap:wrap; gap:0 8px;
+  white-space:normal; overflow-wrap:anywhere; color:var(--muted);
+}
+.participant-meta .participant-role { font-size:12px }
+#room-info [data-role="agent"] .participant-role { color:var(--good); font-weight:600 }
 #speaker-history { margin-top:18px }
 #speaker-history summary { padding-block:11px; color:var(--muted) }
 #room-info #speakers { gap:14px }
@@ -736,37 +732,55 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #turn-meter > div { font-size:12px; line-height:1.05; transform:translateY(-2px) }
 #turn-meter strong { font:700 34px/.91 var(--pencil) }
 
-/* Only the current room has a seat editor. */
-.seat-modes, .seat-options { display:grid; grid-template-columns:1fr 1fr; gap:4px }
-#room-editor button { border:0 }
-.seat-modes { padding:4px; background:var(--shell); border-radius:15px 12px 14px 13px }
-.seat-modes button { color:var(--muted); background:none }
-.seat-modes [aria-pressed=true] { background:var(--tile); color:var(--accent); box-shadow:0 1px 4px var(--board-shadow) }
-:root[data-theme="dark"] .seat-modes [aria-pressed=true] { background:var(--hover) }
-#seat-search { margin-top:12px; border:0; background:var(--paper) }
-.seat-person {
-  width:100%; text-align:start; padding:6px 0;
-  background:none; grid-template-columns:38px minmax(0,1fr) auto auto; gap:9px;
+/* Invitations expand from the roster heading; permissions from the person's
+   row. The room identity and participant list remain on the same face. */
+#room-invite, .seat-permission, .seat-pick {
+  border:0; padding:4px 7px; gap:4px; min-width:44px;
+  background:none; color:var(--good); white-space:nowrap;
 }
-.seat-person .participant-role { font-weight:400 }
-.seat-action { display:flex; align-items:center; gap:5px; color:var(--good); font-size:13px }
-.seat-action .icon { width:16px; height:16px }
-.seat-person[aria-expanded=true] .icon:last-child { rotate:180deg }
-.seat-choices { display:grid; gap:10px; padding:8px 10px 12px; background:var(--paper); border-radius:11px 13px 10px 15px }
+#room-invite { margin-inline-start:auto; color:var(--accent) }
+#room-invite .icon { width:19px; height:19px }
+:is(.seat-permission,.seat-pick) .icon { width:15px; height:15px }
+:is(#room-invite,.seat-permission,.seat-pick)[aria-expanded=true] {
+  color:var(--accent); background:var(--spot);
+}
+:is(.seat-permission,.seat-pick)[aria-expanded=true] .icon { rotate:180deg }
+#room-invitation, .seat-disclosure {
+  background:var(--paper); border-radius:13px 10px 14px 11px;
+  padding:8px 10px; transform-origin:top right;
+}
+#room-invitation { margin-block:4px 12px }
+.seat-disclosure { margin:1px 0 7px }
+#room-invitation .seat-choices { background:var(--ink); border-radius:10px 9px 13px 10px }
+#seat-search { border:0; background:var(--tile); margin-bottom:3px }
+#seats { margin:0 }
+#seats:empty { display:none }
+#seats:has(> :nth-child(5)) {
+  max-height:min(300px,48dvh); overflow-y:auto; overscroll-behavior-y:contain;
+  scrollbar-width:thin; padding-inline:3px; scroll-padding-block:2px;
+}
+#seats > li + li { border-top:1px solid var(--line) }
+.seat-choices { display:grid; gap:4px; padding:4px }
+.seat-status, #seat-feedback { padding:3px; font-size:13px }
+.seat-options {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,106px),1fr));
+  gap:3px; border:0; padding:0; margin:0; min-width:0;
+}
 .seat-options label {
   display:flex; gap:7px; cursor:pointer; align-items:center;
   justify-content:center; min-height:44px; font-size:14px; font-weight:500;
+  padding:3px; border-radius:8px 11px 8px 10px;
 }
-.seat-options input { width:17px; height:17px; min-height:0; margin:0; padding:0; accent-color:var(--good) }
-.seat-choices .row { flex-wrap:wrap; gap:6px }
-.seat-choices .primary { margin-left:auto }
-.seat-choices .remove-seat { padding-inline:4px; background:transparent; font-size:13px }
-.seat-choices p { flex:1 1 128px; font-size:13px }
+.seat-options label:has(:checked) { background:var(--spot); color:var(--good); font-weight:650 }
+.seat-options input { width:16px; height:16px; min-height:0; margin:0; padding:0; accent-color:var(--good); flex:none }
+.seat-options input:focus:not(:focus-visible) { outline:0 }
+.seat-footer { flex-wrap:wrap; gap:4px; min-width:0 }
+.seat-footer .primary { margin-inline-start:auto; border:0 }
+.seat-footer .remove-seat { border:0; padding-inline:4px; background:transparent; font-size:13px; font-weight:500 }
+.seat-footer p { flex:1 1 126px; font-size:13px; line-height:1.5 }
 @media(max-width:360px) {
-  .seat-person { grid-template-columns:32px minmax(0,1fr) auto; gap:6px }
-  .seat-person .participant-role { grid-column:1; grid-row:2; text-align:center; font-size:11px }
-  .seat-person .who, .seat-action { grid-row:1 / 3 }
-  .seat-person .avatar { width:30px; height:30px }
+  .room-person { grid-template-columns:32px minmax(0,1fr) auto; gap:7px }
+  #room-info .room-person .avatar { width:30px; height:30px }
 }
 
 @media(max-width:760px) {

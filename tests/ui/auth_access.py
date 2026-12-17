@@ -308,7 +308,7 @@ def grant(owner, room, person, permission):
 def history(owner, guest, lobby, private, old):
     # Even metadata and references must use the same visibility window.
     open_sidebar(guest)
-    for selector in ("#control", "#manage-room", "#bell", "#pending-count", "#notifications", "#manage-people"):
+    for selector in ("#control", "#room-invite", "#bell", "#pending-count", "#notifications", "#manage-people"):
         expect(guest.locator(selector)).to_be_hidden()
     assert "pending_count" not in post(guest, "chat_whoami")
     post(guest, "admin_access", pending_only=True, status=403)
@@ -370,7 +370,7 @@ def member_rooms(owner, guest, member, lobby, token):
         guest.fill("#body", title)
         message = tap(guest, "#send", "chat_send")
         assert message["author"]["id"] == member and message["room_id"] == room
-        expect(guest.locator("#manage-room")).to_be_hidden()
+        expect(guest.locator("#room-invite")).to_be_hidden()
         assert post(owner, "chat_read", room_id=room)["messages"][0]["body"] == title
         ai_rooms = e2e.post("chat_list_rooms", agent=token)
         assert (room in [r["id"] for r in ai_rooms]) == (visibility == "open")
