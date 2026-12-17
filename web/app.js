@@ -4331,13 +4331,33 @@ function updatePostGroups() {
   previous?.classList.remove('continues');
 }
 
+let postSpotlightTimer;
+function clearPostSpotlight() {
+  clearTimeout(postSpotlightTimer);
+  $('messages').querySelector('.message.focused')?.classList.remove('focused');
+}
+messageFeed.addEventListener('pointerdown', clearPostSpotlight, { capture: true, passive: true });
+
 function focusPost(seq) {
   clearReplyAlignment();
   const target = $('msg-' + seq);
   if (!target) return;
-  all('.focused').forEach(node => node.classList.remove('focused'));
+  clearPostSpotlight();
   target.classList.add('focused');
   target.scrollIntoView({ block: 'center' });
+  // Update following now, before a layout observer can restore the old
+  // scroll position. A jump that stays at the bottom still follows live posts.
+  if (active) active.following = atBottom() && !active.historical;
+  if (focusRoot.dataset.focusInput === 'keyboard') {
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    if (document.activeElement === target) {
+      target.addEventListener('blur', () => target.classList.remove('focused'), { once: true });
+      return;
+    }
+  }
+  // Touch jumps get a brief tint, not a persistent keyboard focus ring.
+  postSpotlightTimer = setTimeout(clearPostSpotlight, 1100);
 }
 
 function atBottom() {
@@ -5258,12 +5278,8 @@ function installAppUpdater() {
       if (!available()) return status('現在のバージョンが最新です。');
       if (!requestedUpdate) return;
       if (unsaved()) return status('下書きや未完了の操作を片付けてから更新してください。');
-      // Only room navigation is remembered, never message text, files or
-      // credentials. A fresh session and accessible room list still gate it.
-      if (active) {
-        try { history.replaceState({ rclvUpdateRoom: active.id, until: Date.now() + 30000 }, ''); }
-        catch {} // updating remains possible when history state is unavailable
-      }
+      // Use the normal sidebar-first startup, not the conversation behind
+      // the update controls.
       location.reload();
     } catch {
       if (session === sessionVersion) status('更新を確認できません。再試行してください。');
@@ -6393,17 +6409,18 @@ async function start() {
     if (phone.matches) roomDrawer.initial();
     await run(refresh);
     if (session !== sessionVersion || !me) return;
+    // An already-open older build may still have saved a room before reloading
+    // to this version. Discard just that one-time state without opening it.
+    const previous = history.state;
+    if (previous?.rclvUpdateRoom) {
+      const state = { ...previous };
+      delete state.rclvUpdateRoom;
+      delete state.until;
+      try { history.replaceState(Object.keys(state).length ? state : null, ''); } catch {}
+    }
     const target = reopen;
     reopen = undefined;
     if (target) await run(target.open);
-    else {
-      const restore = history.state;
-      if (restore?.rclvUpdateRoom) {
-        try { history.replaceState(null, ''); } catch {}
-        const room = restore.until > Date.now() && rooms.find(r => r.id === restore.rclvUpdateRoom);
-        if (room) await run(() => openRoom(room));
-      }
-    }
     connectLive();
   } catch (e) {
     if (session !== sessionVersion) return;

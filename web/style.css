@@ -273,7 +273,15 @@ main { position:relative; grid-area:main; background:var(--ink) }
 .message.continued.mine .bubble { border-start-end-radius:5px }
 .message.continues:not(.mine) .bubble { border-end-start-radius:5px }
 .message.continues.mine .bubble { border-end-end-radius:5px }
-.message.focused :is(.bubble,.deleted-label) { outline:2px solid var(--accent); outline-offset:2px }
+#messages .message[tabindex="-1"]:focus { outline:none }
+.message.focused :is(.bubble,.deleted-label) {
+  background-color:color-mix(in srgb,var(--bubble-peer),var(--good) 14%);
+}
+.message.mine.focused .bubble { background-color:color-mix(in srgb,var(--bubble-own),var(--good) 14%) }
+:root[data-focus-input="keyboard"] .message:focus :is(.bubble,.deleted-label),
+:root:not([data-focus-input]) .message:focus-visible :is(.bubble,.deleted-label) {
+  outline:2px solid var(--accent); outline-offset:2px;
+}
 .bubble > .text:empty { display:none }
 .bubble > .attachments:first-child, .bubble > .text:empty + .attachments, .bubble > .quote:first-child { margin-top:0 }
 .bubble .quote { width:100% }

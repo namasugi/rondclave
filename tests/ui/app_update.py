@@ -63,7 +63,7 @@ def next_build(first):
     # Wrangler already watches bundled dependencies. Trigger its custom build
     # watcher too, without changing the fingerprint again.
     Path("src/lib.rs").touch()
-    end = time.monotonic() + 30
+    end = time.monotonic() + 75
     while time.monotonic() < end:
         try:
             if bundle_release() == target and release_header(cookie=e2e.cookie) == target:
@@ -102,18 +102,45 @@ def exercise(page, session):
     def open_management():
         sidebar_tap(page, "#sidebar-manage")
 
-    def open_room(name):
-        sidebar_tap(page, page.locator(".room-link").filter(has_text=name))
-        expect(page.locator("#title")).to_have_text(name)
-        expect(page.locator("#body")).to_be_visible()
+    def open_room(name, tab=None):
+        tab = tab or page
+        sidebar_tap(tab, tab.locator(".room-link").filter(has_text=name))
+        expect(tab.locator("#title")).to_have_text(name)
+        expect(tab.locator("#body")).to_be_visible()
+
+    def prepare(tab):
+        tab.on("pageerror", lambda exc: errors.append(str(exc)))
+        tab.set_default_timeout(9000)
+        tab.emulate_media(reduced_motion="reduce")
+        tab.add_init_script("""() => Object.defineProperty(navigator, 'standalone', {
+          value: true, configurable: true
+        })""")
+
+    def discover(release):
+        # A check already in flight when the fixture swaps builds can still
+        # return the earlier release. Wait for the check for this build.
+        def saw_current(response):
+            return (response.url.endswith("/api/chat_whoami")
+                    and json.loads(response.headers.get("x-rondclave-release", "null")) == release)
+
+        with page.expect_response(saw_current):
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+
+    def expect_updated(release, requests):
+        expect(get("#room-drawer")).to_be_visible()
+        expect(get("#sidebar .room-link").filter(has_text="ひとつめ")).to_be_visible()
+        expect(get("#welcome")).not_to_have_attribute("hidden", "")
+        expect(get("#room")).to_have_attribute("hidden", "")
+        expect(get("#management")).to_be_hidden()
+        expect(get("#notifications")).to_be_hidden()
+        expect(get("#update-dot")).to_be_hidden()
+        assert navigations == [e2e.origin + "/ui"] * requests, navigations
+        open_management()
+        expect(get("#current-release")).to_have_text(short(release))
+        expect(get("#apply-release")).to_have_text("更新を確認")
 
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
-    page.set_default_timeout(9000)
-    page.emulate_media(reduced_motion="reduce")
-    page.add_init_script("""() => Object.defineProperty(navigator, 'standalone', {
-      value: true, configurable: true
-    })""")
+    prepare(page)
     first = bundle_release()
     assert release_header(401) is None
     owner_session = session["name"] + "=" + session["value"]
@@ -140,13 +167,26 @@ def exercise(page, session):
     get("#body").blur()
     open_room("ふたつめ")
 
+    # Keep two copies of the old build open on the same origin so one live
+    # build swap covers both update buttons without a second compiler run.
+    other_context = page.context.browser.new_context(
+        viewport=page.viewport_size, is_mobile=True, has_touch=True,
+        locale="ja-JP", ignore_https_errors=True,
+    )
+    other_context.add_cookies([session])
+    notices = other_context.new_page()
+    prepare(notices)
+    notices.goto(e2e.origin + "/ui")
+    expect(notices.locator("#room-drawer")).to_be_visible()
+    open_room("ふたつめ", notices)
+    page.bring_to_front()
+
     navigations = []
-    page.on("request", lambda req: navigations.append(req.url)
-            if req.is_navigation_request() and req.frame == page.main_frame else None)
+    for tab in (page, notices):
+        tab.on("request", lambda req, tab=tab: navigations.append(req.url)
+               if req.is_navigation_request() and req.frame == tab.main_frame else None)
     target = next_build(first)
-    with page.expect_response("**/api/chat_whoami") as response:
-        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-    assert json.loads(response.value.header_value("x-rondclave-release")) == target
+    discover(target)
     sidebar_tap(page, "#bell")
     expect(get("#update-dot")).to_be_visible()
     expect(get("#noticed-release")).to_have_text(short(target))
@@ -177,12 +217,24 @@ def exercise(page, session):
     open_management()
     with page.expect_navigation():
         get("#apply-release").tap()
-    expect(get("#title")).to_have_text("ひとつめ")
-    expect(get("#update-dot")).to_be_hidden()
-    assert len(navigations) == 1 and navigations[0] == e2e.origin + "/ui", navigations
-    open_management()
-    expect(get("#current-release")).to_have_text(short(target))
-    expect(get("#apply-release")).to_have_text("更新を確認")
+    expect_updated(target, 1)
+
+    # Simulate the history state an already-open pre-fix build would save
+    # when it invokes location.reload() with a conversation beneath the drawer.
+    page = notices
+    get = page.locator
+    page.bring_to_front()
+    if not get("#update-dot").is_visible():
+        discover(target)
+    sidebar_tap(page, "#bell")
+    expect(get("#noticed-release")).to_have_text(short(target))
+    room_id = next(r["id"] for r in e2e.post("chat_list_rooms", {}) if r["name"] == "ふたつめ")
+    page.evaluate("""id => history.replaceState({ rclvUpdateRoom: id, until: Date.now() + 30000 }, '')""",
+                  room_id)
+    with page.expect_navigation():
+        get("#apply-noticed-release").tap()
+    expect_updated(target, 2)
+    assert page.evaluate("history.state === null")
     if screenshot := os.environ.get("RONDCLAVE_RELEASE_SCREENSHOT"):
         get("#app-release").screenshot(path=screenshot, animations="disabled")
     assert not errors, errors
