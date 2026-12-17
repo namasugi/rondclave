@@ -1,0 +1,190 @@
+import { createSignal, flush, For, Show } from "solid-js";
+import { render } from "@solidjs/web";
+
+type RoomRole = "owner" | "member" | "agent";
+
+// Exact room-scoped Hub roster shape. This view never accepts the global
+// directory, an invitation candidate list, or ad-hoc identities from posts.
+interface Participant {
+  id: string;
+  handle: string;
+  display_name: string;
+  role: RoomRole;
+  kind: string;
+  avatar_version: string | null;
+}
+
+interface RoomMeta {
+  name: string;
+  topic: string;
+  isPrivate: boolean;
+  createdOn: string;
+  inviteEnabled: boolean;
+}
+
+interface RoomInfoActions {
+  avatar(id: string): HTMLElement;
+  edit(button: HTMLButtonElement, id: string): void;
+  reload(): void;
+}
+
+type RosterState = "idle" | "loading" | "error";
+const labels: Record<RoomRole, string> = { owner: "オーナー", member: "メンバー", agent: "AI" };
+const order = { owner: 0, member: 1, agent: 2 };
+const publicId = (person: Participant) => person.handle || person.id;
+
+function rosterCount(people?: readonly Participant[]) {
+  if (!people) return "";
+  const agents = people.filter(person => person.role === "agent").length;
+  return (people.length - agents) + "人" + (agents ? "・AI " + agents + "体" : "");
+}
+
+function Glyph(props: { name: string }) {
+  return <svg class="icon" aria-hidden="true"><use href={"#" + props.name} /></svg>;
+}
+
+function RoomParticipant(props: Pick<RoomInfoActions, "avatar" | "edit"> & {
+  person(): Participant;
+  viewerId(): string | undefined;
+}) {
+  const person = props.person;
+  // The native portrait controller owns only the avatar it supplied (lazy
+  // blob lifecycle). Solid owns the matching roster row and its labels.
+  const avatar = props.avatar(person().id);
+  const address = () => "@" + publicId(person());
+  return (
+    <li class="room-participant" data-role={person().role}>
+      <div class="room-person">
+        {avatar}
+        <span class="who">
+          <strong>{person().display_name}</strong>
+          <span class="participant-meta">
+            <bdi class={address().length > 17 ? "member-id" : undefined} title={address()}>{address()}</bdi>
+            <span class="participant-role" hidden={person().role === "owner" && person().display_name === labels.owner}>{labels[person().role]}</span>
+          </span>
+        </span>
+        <Show when={props.viewerId() != null && props.viewerId() !== person().id && (person().role === "member" || person().role === "agent")}>
+          {/* The native editor owns the disclosure, aria-expanded and
+              aria-controls. A keyed row retains its form and focus on refresh. */}
+          <button class="seat-permission" type="button" data-seat={person().id} aria-expanded="false"
+            aria-label={"権限：" + person().display_name + " (" + address() + ")"}
+            ref={node => { node.onclick = () => props.edit(node, person().id); }}>
+            権限<Glyph name="down-icon" />
+          </button>
+        </Show>
+      </div>
+    </li>
+  );
+}
+
+function RoomInfo(props: RoomInfoActions & {
+  room(): RoomMeta | undefined;
+  author(): string;
+  people(): readonly Participant[] | undefined;
+  viewerId(): string | undefined;
+  rosterState(): RosterState;
+}) {
+  return (
+    <>
+      <header id="info-header" class="floating-header">
+        <button id="close-info" class="plain float-control float-start" type="button" aria-label="会話に戻る" title="会話に戻る"><svg class="icon" aria-hidden="true"><use href="#back-icon" /></svg></button>
+      </header>
+      <div id="info-content">
+        <div class="room-identity">
+          <div class="room-caption"><span id="context-visibility">
+            <Show when={props.room()}>{room => <><Glyph name={room().isPrivate ? "lock-icon" : "people"} />{room().isPrivate ? "プライベート" : "オープン"}</>}</Show>
+          </span></div>
+          <h1 id="context-name" dir="auto">{props.room()?.name}</h1>
+          <svg class="room-sketch" aria-hidden="true" viewBox="0 0 120 96" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+            <g stroke-width="2.1">
+              <path d="M28 33 25 20Q19 10 10 18C5 23 14 37 15 51m-1-1 13-4M16 50l-2 24m7-20 8 15M33 24q14-23 22-3m29 4q5-17 16-13c10 4-2 20-3 23"/>
+              <path d="M17 40C12 29 35 21 57 21c20-1 46 6 44 16C99 56 25 57 17 40Zm0 0c-2 18 57 18 71 10m-54 3-2 19m6-17-2 13m33-13 2 23m4-24 1 19"/>
+              <path d="M83 64q4-28 15-26c10-2 15 4 10 19l-4 10m-20-3 20 2 1 12m-18-12-1 14m-4-17-14-4m21-11-7-2"/>
+            </g>
+            <path stroke-width="1.3" d="m32 33 9-4m-6 6 8-3m-9 44 8-1m-33 2 7 1m48 4q12 2 25 1m4-2 13-2m-11-31-4 7m8-9-6 9"/>
+            <path stroke="var(--accent)" stroke-width="2.2" d="M52 28q6 2 14 0l-1 10q-4 2-11 0l-2-10m14 2q10-1 1 6m-8-12c3-3-6-5 1-11m5 10q2-3 0-6"/>
+          </svg>
+          <p id="context-topic">{props.room()?.topic}</p>
+          <div class="room-byline">
+            <bdi id="context-author">{props.author()}</bdi><span hidden={!props.room()}><span id="context-date">{props.room()?.createdOn}</span> 作成</span>
+          </div>
+        </div>
+        <section id="room-people" aria-labelledby="participant-heading">
+          <div class="row speaker-head">
+            <h2 id="participant-heading">参加者</h2>
+            <span id="participant-count">{rosterCount(props.people())}</span>
+            <button type="button" id="room-invite" aria-controls="room-invitation" aria-expanded="false" hidden={!props.room()?.inviteEnabled}>
+              <svg class="icon" aria-hidden="true"><use href="#plus"/></svg>招待
+            </button>
+          </div>
+          <p id="participant-change" role="status"></p>
+          <div id="room-invitation" role="region" aria-label="この部屋に招待" hidden>
+            <input type="search" id="seat-search" placeholder="名前・IDで検索" aria-label="招待候補を検索" autocomplete="off" hidden />
+            <p id="seat-feedback" role="status"></p>
+            <ul id="seats" aria-label="この部屋に招待できる人とAI" role="list"></ul>
+          </div>
+          <p id="participant-status" role="status">
+            <Show when={props.rosterState() === "loading"}>読み込み中…</Show>
+            <Show when={props.rosterState() === "error"}>参加者を取得できません。<button type="button" class="mini" ref={node => { node.onclick = props.reload; }}>再試行</button></Show>
+          </p>
+          <ul id="room-participants" aria-labelledby="participant-heading" role="list">
+            <For each={props.people()} keyed={person => person.id}>
+              {person => <RoomParticipant person={person} viewerId={props.viewerId} avatar={props.avatar} edit={props.edit} />}
+            </For>
+          </ul>
+          <details id="speaker-history" hidden>
+            <summary title="読み込んだメッセージの範囲で集計">表示中の発言者 <span id="speaker-count"></span></summary>
+            <div id="turn-meter" aria-hidden="true" hidden>
+              <svg id="meeting" viewBox="0 0 200 152" overflow="visible" fill="none" stroke-linejoin="round" stroke-linecap="round">
+                <g id="turn-segments"></g>
+                <g stroke="currentColor">
+                  <path stroke-width="1.8" d="M37 70C40 47 74 34 107 36 139 36 165 51 165 74 165 102 124 113 100 113 68 116 35 103 36 77Z"/>
+                  <path stroke-width="1.25" d="M38 86C44 110 83 119 123 112M152 52Q165 60 165 74M53 50Q72 39 99 39"/>
+                  <path stroke-width="1.2" d="M132 58l6-3m-5 6 7-4m-4 5 5-3M54 90l6-3m-3 6 6-4m-2 5 3-2"/>
+                </g>
+              </svg>
+              <div><strong id="turn-count"></strong>件の発言</div>
+            </div>
+            <div id="speakers"></div>
+          </details>
+        </section>
+      </div>
+    </>
+  );
+}
+
+export function mountRoomInfo(host: HTMLElement, actions: RoomInfoActions) {
+  const [room, updateRoom] = createSignal<RoomMeta>();
+  const [author, updateAuthor] = createSignal("");
+  const [people, updatePeople] = createSignal<readonly Participant[]>();
+  const [viewerId, updateViewerId] = createSignal<string>();
+  const [rosterState, updateRosterState] = createSignal<RosterState>("idle");
+  const dispose = render(() =>
+    <RoomInfo {...actions} room={room} author={author} people={people} viewerId={viewerId} rosterState={rosterState} />, host);
+  return {
+    setRoom(meta: RoomMeta, author: string) {
+      flush(() => {
+        updateRoom(meta);
+        updateAuthor(author);
+      });
+    },
+    setAuthor(author: string) { flush(() => updateAuthor(author)); },
+    setParticipants(roster?: readonly Participant[], editableBy?: string, state: RosterState = "idle") {
+      flush(() => {
+        updatePeople(roster && [...roster].sort((a, b) => order[a.role] - order[b.role]));
+        updateViewerId(editableBy);
+        updateRosterState(state);
+      });
+    },
+    clearRoom() {
+      flush(() => {
+        updateRoom(undefined);
+        updateAuthor("");
+        updatePeople(undefined);
+        updateViewerId(undefined);
+        updateRosterState("idle");
+      });
+    },
+    dispose,
+  };
+}

@@ -60,6 +60,11 @@ const settingsView = RondclaveUi.mountSettings($('management'), {
   open: next => showManagement(next),
   close: () => closeManagement()
 });
+const roomInfoView = RondclaveUi.mountRoomInfo($('room-info'), {
+  avatar: id => portrait(id),
+  edit: (trigger, id) => openRoomEditor(trigger, id),
+  reload: () => loadRoomParticipants()
+});
 
 const sidebarView = RondclaveUi.mountSidebar($('sidebar'), {
   openRoom: (label, id) => roomDrawer.openLabel(label, id),
@@ -790,6 +795,7 @@ function navigate(next, room, seq, { keepDrawer = false } = {}) {
   $('speaker-history').open = false;
   $('speaker-history').hidden = true;
   roomInfo.reset();
+  roomInfoView.clearRoom();
   $('split').dataset.page = next;
   chatShell.show(next);
   if (!stayInDrawer && phone.matches && next !== 'welcome' && !$('create').hidden) editRoom(false);
@@ -923,7 +929,7 @@ function endSession(message = '') {
   for (const form of all('form')) form.reset();
   roomHint();
   for (const id of ['title', 'description', 'messages', 'reply-label', 'results', 'identity-name', 'identity-id',
-    'context-name', 'context-visibility', 'context-author', 'context-topic', 'context-date', 'speakers', 'speaker-count', 'turn-segments', 'turn-count',
+    'speakers', 'speaker-count', 'turn-segments', 'turn-count',
     'search-info', 'roster', 'identity-role', 'usage', 'pause-info', 'draft-files', 'file-error']) $(id).replaceChildren();
   editRoom(false);
   navigate('welcome');
@@ -2034,21 +2040,16 @@ let rosterGeneration = 0, roster, rosterRoom, rosterAt = 0, candidates = [], sel
 
 // Membership comes from room_access, never from the account directory,
 // mention autocomplete's first 16 matches, or the loaded message window.
-function clearRoomParticipants() {
-  $('participant-count').textContent = '';
-  $('participant-status').replaceChildren();
-  $('room-participants').replaceChildren();
+function clearRoomParticipants(state) {
+  roomInfoView.setParticipants(undefined, undefined, state);
 }
 function loadRoomParticipants() {
   if (!active) return;
   roster = null;
-  if (roomInfo.visible) {
-    clearRoomParticipants();
-    $('participant-status').textContent = '読み込み中…';
-  }
+  if (roomInfo.visible) clearRoomParticipants('loading');
   void participants(true, active.id).catch(() => {}); // Render errors inline below.
 }
-function roomPerson(person, action) {
+function inviteePerson(person, action) {
   const row = el('div', 'room-person');
   const who = el('span', 'who');
   const meta = el('span', 'participant-meta');
@@ -2058,45 +2059,24 @@ function roomPerson(person, action) {
   meta.append(handle(person), role);
   who.append(nameLabel(person), meta);
   row.append(portrait(person.id), who);
-  if (action) row.append(action);
+  row.append(action);
   return row;
 }
 function renderRoomParticipants(people) {
   const list = $('room-participants');
-  const order = { owner: 0, member: 1, agent: 2 };
-  const agents = people.filter(p => p.role === 'agent').length;
   const edit = roomEdit?.invite ? null : roomEdit;
   const focused = document.activeElement;
   const focusID = list.contains(focused) && focused.dataset.seat;
-  let kept = false;
-  const rows = [...people].sort((a, b) => order[a.role] - order[b.role]).map(person => {
-    const row = el('li', 'room-participant');
-    row.dataset.role = person.role;
-    const trigger = canManageRoom() && ['member','agent'].includes(person.role) && person.id !== me.id
-      ? roomPermissionButton(person) : null;
-    row.append(roomPerson(person, trigger));
-    if (trigger && edit?.id === person.id) {
-      // A profile or membership change elsewhere in the list should not
-      // discard the open form or the owner's unsaved radio selection.
-      kept = true;
-      edit.trigger = trigger;
-      trigger.setAttribute('aria-expanded', 'true');
-      trigger.setAttribute('aria-controls', edit.panel.id);
-      row.append(edit.panel);
-    }
-    return row;
-  });
-  list.replaceChildren(...rows);
-  if (edit && !kept && !edit.saving) {
+  roomInfoView.setParticipants(people, canManageRoom() ? me.id : undefined);
+  const trigger = edit && permissionButton(edit.id);
+  if (edit && trigger !== edit.trigger && !edit.saving) {
     closeRoomEditor(true);
     $('participant-change').textContent = 'この部屋の参加者が変わりました。';
-  } else if (focusID) {
+  } else if (focusID && document.activeElement !== focused) {
     (permissionButton(focusID) || $('room-invite')).focus({ preventScroll: true });
-  } else if (kept && edit.panel.contains(focused)) {
+  } else if (trigger && edit.panel.contains(focused) && document.activeElement !== focused) {
     focused.focus({ preventScroll: true });
   }
-  $('participant-status').replaceChildren();
-  $('participant-count').textContent = (people.length - agents) + '人' + (agents ? '・AI ' + agents + '体' : '');
 }
 async function participants(force = false, room_id = active?.id) {
   if (active?.archive && room_id === active.id) return [];
@@ -2112,8 +2092,7 @@ async function participants(force = false, room_id = active?.id) {
     if (current() && room_id) {
       roster = null;
       if (roomEdit && !roomEdit.invite && !roomEdit.saving) closeRoomEditor(true);
-      clearRoomParticipants();
-      if (!$('room-info').hidden) $('participant-status').append('参加者を取得できません。', button('再試行', 'mini', loadRoomParticipants));
+      clearRoomParticipants(roomInfo.visible ? 'error' : 'idle');
     }
     throw error;
   }
@@ -2144,7 +2123,7 @@ function syncDisplayNames(view, people) {
     const value = handles.get(label.dataset.handleId);
     if (value && label.textContent !== '@' + value) drawHandle(label, value);
   }
-  $('context-author').textContent = '@' + (handles.get(view.room.created_by) || view.room.created_by);
+  roomInfoView.setAuthor('@' + (handles.get(view.room.created_by) || view.room.created_by));
   for (const label of all('[data-display-id]')) {
     const name = names.get(label.dataset.displayId);
     if (name && label.textContent !== name) label.textContent = name;
@@ -4580,14 +4559,15 @@ function renderWindow(view, items) {
 }
 
 function updateRoomMeta(room) {
-  $('room-invite').hidden = !isOwner() || room.archived;
   $('title').textContent = room.name;
   $('description').textContent = room.topic;
-  $('context-name').textContent = room.name;
-  $('context-visibility').replaceChildren(icon(room.visibility === 'private' ? 'lock-icon' : 'people'), scope(room));
-  $('context-topic').textContent = room.topic;
-  $('context-author').textContent = '@' + (active?.handles?.get(room.created_by) || room.created_by);
-  $('context-date').textContent = new Date(room.created_at * 1000).toLocaleDateString('ja-JP');
+  roomInfoView.setRoom({
+    name: room.name,
+    topic: room.topic,
+    isPrivate: room.visibility === 'private',
+    createdOn: new Date(room.created_at * 1000).toLocaleDateString('ja-JP'),
+    inviteEnabled: isOwner() && !room.archived
+  }, '@' + (active?.handles?.get(room.created_by) || room.created_by));
 }
 
 function backToArchive(view, message) {
@@ -5706,16 +5686,6 @@ function editingRoom(edit) {
 function permissionButton(id) {
   return [...all('#room-participants [data-seat]')].find(b => b.dataset.seat === id);
 }
-function roomPermissionButton(person) {
-  const trigger = el('button', 'seat-permission', '権限');
-  trigger.type = 'button';
-  trigger.dataset.seat = person.id;
-  trigger.setAttribute('aria-label', '権限：' + person.display_name + ' (@' + publicID(person) + ')');
-  trigger.setAttribute('aria-expanded', 'false');
-  trigger.append(icon('down-icon'));
-  trigger.onclick = () => openRoomEditor(trigger, person.id);
-  return trigger;
-}
 function closeRoomEditor(restore = false) {
   if (!roomEdit) return;
   const { trigger, invite, panel } = roomEdit;
@@ -5815,7 +5785,7 @@ function drawInvitees(edit) {
       action.setAttribute('aria-label', person.display_name + ' (@' + publicID(person) + ') を選ぶ');
       action.setAttribute('aria-expanded', 'false');
       action.append(icon('down-icon'));
-      row.append(roomPerson(person, action));
+      row.append(inviteePerson(person, action));
       action.onclick = () => {
         if (!editingRoom(edit) || edit.saving) return;
         const wasOpen = action.getAttribute('aria-expanded') === 'true';
@@ -5933,8 +5903,7 @@ function discardAccess(removed, changed = false) {
     if (!changed) notice('この部屋には参加できなくなりました。');
   }
   $('body').value = '';
-  for (const id of ['title','description','messages','reply-label','context-name','context-topic',
-    'context-visibility','context-author','context-date','speakers','speaker-count','turn-count',
+  for (const id of ['title','description','messages','reply-label','speakers','speaker-count','turn-count',
     'turn-segments','draft-files','file-error']) $(id).replaceChildren();
 }
 

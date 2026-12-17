@@ -106,6 +106,9 @@ def run(cloud, webkit):
         post(owner, "admin_grant", room_id=room, id=member, permission="none")
         expect(panel).to_be_hidden()
         expect(roster).to_be_empty()
+        expect(panel.locator("#context-name")).to_be_empty()
+        expect(panel.locator("#context-visibility")).to_be_empty()
+        expect(panel.locator("#room-invite")).to_be_hidden()
         post(reader, "chat_participants", room_id=room, status=404)
 
         # The wide room page shows everyone, not only the first 16 mention

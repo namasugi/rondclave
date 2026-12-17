@@ -59,7 +59,7 @@ def exercise(page, session):
                 overflow:room.scrollWidth - room.clientWidth, ink, sketchBottom:sketch.bottom,
             };
         }""")
-        assert geometry["font"] >= 31, geometry
+        assert 31 <= geometry["font"] <= 42, geometry
         assert geometry["font"] > float(before.removesuffix("px")) + 8, geometry
         assert geometry["overflow"] <= 1, geometry
         assert geometry["ink"] and all(

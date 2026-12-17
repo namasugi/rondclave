@@ -25,8 +25,8 @@ def exercise(page, session):
     room = e2e.post("chat_create_room", {"name": "朝の読書会", "topic": "次に読む本と、今週気になった一節。",
                                          "client_room_id": "reading"})["id"]
     other = e2e.post("chat_create_room", {"name": "書庫", "client_room_id": "archive"})["id"]
-    for person, name in (("soda", "ソーダ"), ("fern", "シダ"), ("rain", "あめ"), ("old", "無効なAI")):
-        e2e.post("admin_add", {"id": person, "display_name": name})
+    tokens = {person: e2e.post("admin_add", {"id": person, "display_name": name})["token"]
+              for person, name in (("soda", "ソーダ"), ("fern", "シダ"), ("rain", "あめ"), ("old", "無効なAI"))}
     e2e.post("admin_revoke", {"id": "old"})
     for n in range(6):
         e2e.post("admin_add", {"id": f"other-{n}", "display_name": f"招待候補 {n}"})
@@ -102,8 +102,20 @@ def exercise(page, session):
     fern = roster.locator("li").filter(has_text="@fern")
     fern.locator(".seat-permission").click()
     expect(fern.get_by_label("閲覧のみ")).to_be_checked()
+    choice = fern.get_by_label("閲覧と投稿")
+    choice.check()
+    choice.focus()
+    # A fresh authorized roster updates just the labels; the open native
+    # disclosure keeps its draft and keyboard focus, even while names change.
+    renamed = "<em>新しいシダ</em>"
+    e2e.post("chat_set_name", {"display_name": renamed, "epoch": 0}, agent=tokens["fern"])
+    expect(fern.locator("strong")).to_have_text(renamed)
+    expect(fern.locator(".seat-permission")).to_have_accessible_name(f"権限：{renamed} (@fern)")
+    expect(fern.locator(".seat-permission")).to_have_attribute("aria-expanded", "true")
+    expect(fern.locator("em")).to_have_count(0)
+    expect(choice).to_be_checked()
+    expect(choice).to_be_focused()
     e2e.post("admin_grant", {"room_id": room, "id": "fern", "permission": "write"})
-    fern.get_by_label("閲覧と投稿").check()
     fern.get_by_role("button", name="保存", exact=True).click()
     expect(get("#participant-change")).to_contain_text("権限が更新されています")
     assert writes[-1] == ("admin_grant", {"room_id": room, "id": "fern", "permission": "write",
