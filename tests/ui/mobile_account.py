@@ -109,7 +109,7 @@ def exercise(owner, guest, setup_token):
     background(guest, False)
     authenticate(guest, "#passkey-login", "login")
     expect(guest.locator('#app[data-role="member"]')).to_be_visible()
-    expect(guest.locator("#rooms")).to_contain_text("部屋がありません")
+    expect(guest.locator("#rooms")).to_contain_text("テーブルがありません")
     expect(guest.locator("#messages")).to_be_empty()
     expect(guest.locator("#body")).to_have_value("")
     assert post(owner, "chat_seen", cache=viewer(owner), room_id=room, seqs=[seq]) == {"counts": {str(seq): 0}}

@@ -88,8 +88,8 @@ def exercise(page, session):
     expect(get("#participant-change")).to_contain_text("変更しました")
     action.tap()
     expect(rain.get_by_label("閲覧と投稿")).to_be_checked()
-    rain.get_by_role("button", name="この部屋から外す").tap()
-    expect(get("#participant-change")).to_contain_text("この部屋から外しました")
+    rain.get_by_role("button", name="このテーブルから外す").tap()
+    expect(get("#participant-change")).to_contain_text("このテーブルから外しました")
     expect(rain).to_have_count(0)
     expect(invite).to_be_focused()
     assert [q["permission"] for op, q in writes] == ["read", "write", "none"]

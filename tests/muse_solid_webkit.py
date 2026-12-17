@@ -98,7 +98,7 @@ def run():
             with page.expect_response("**/v2/owner/bind") as binding:
                 page.locator("#bind-room").click()
             assert binding.value.status == 200
-            expect(page.locator("#room-count")).to_have_text("1部屋")
+            expect(page.locator("#room-count")).to_have_text("テーブル 1件")
             assert page.locator("#room-links").get_by_text("private-web-kit-room").is_visible()
             page.locator("#room").select_option("")
             page.get_by_role("button", name="private-web-kit-roomの権限を確認").click()
@@ -108,7 +108,7 @@ def run():
             with page.expect_response("**/v2/owner/revoke") as revoked:
                 page.locator("#confirm-action").click()
             assert revoked.value.status == 200
-            expect(page.locator("#room-count")).to_have_text("0部屋")
+            expect(page.locator("#room-count")).to_have_text("テーブル 0件")
             csp.extend(page.evaluate("window.csp"))
 
             # Exercise the separate legacy bundle and its native fallbacks.

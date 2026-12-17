@@ -61,7 +61,7 @@ def exercise(page, session):
         assert get("#split > #sidebar").count() == 0
         expect(get("#drawer-fold")).to_have_accessible_name("サイドバーを閉じる")
         expect(controls).to_have_count(3)
-        for i, label in enumerate(("検索", "設定", "部屋を作成")):
+        for i, label in enumerate(("検索", "設定", "テーブルを作成")):
             button = controls.nth(i)
             expect(button).to_have_accessible_name(label)
             assert not button.inner_text().strip()

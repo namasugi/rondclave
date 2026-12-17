@@ -73,8 +73,8 @@ def run():
             load_entry()
             expect(page.locator("#issue-key")).to_be_enabled()
             expect(page.locator("#key-state")).to_have_text("キーなし")
-            expect(page.locator("#room-count")).to_have_text("0部屋")
-            expect(page.locator("#room-help")).to_contain_text("部屋の権限")
+            expect(page.locator("#room-count")).to_have_text("テーブル 0件")
+            expect(page.locator("#room-help")).to_contain_text("テーブルの権限")
 
             # Use the real return-lock and WebAuthn API with this test page's
             # virtual passkey. Cancel once without producing an assertion,
@@ -173,16 +173,16 @@ def run():
             page.locator("#chat").fill("https://muse.ai.invalid/thread/" + first)
             page.locator("#bind-room").click()
             expect(page.locator("#room-feedback")).to_contain_text("URLをコピー")
-            expect(page.locator("#room-count")).to_have_text("0部屋")
+            expect(page.locator("#room-count")).to_have_text("テーブル 0件")
             page.locator("#chat").fill("https://muse.ai/thread/" + first)
             with page.expect_response(OWNER + "bind") as binding:
                 page.locator("#bind-room").click()
             assert binding.value.status == 200
             assert binding.value.request.post_data_json["allow_reply"] is False
-            expect(page.locator("#room-count")).to_have_text("1部屋")
+            expect(page.locator("#room-count")).to_have_text("テーブル 1件")
             expect(page.locator("#room-links")).to_contain_text("閲覧のみ")
             page.locator("#room-steps").click()
-            expect(page.locator("#room-feedback")).to_contain_text("部屋の手順をコピーしました")
+            expect(page.locator("#room-feedback")).to_contain_text("テーブルの手順をコピーしました")
             assert page.evaluate("writes.at(-1).includesRoute && !writes.at(-1).containsSecret")
 
             page.locator("#room").select_option(b)
@@ -195,7 +195,7 @@ def run():
                 page.locator("#bind-room").click()
             assert binding.value.status == 200 and binding.value.request.post_data_json["allow_reply"]
             assert binding.value.request.post_data_json["allow_actions"] is False
-            expect(page.locator("#room-count")).to_have_text("2部屋")
+            expect(page.locator("#room-count")).to_have_text("テーブル 2件")
             expect(page.locator("#room-links")).to_contain_text("閲覧・返信")
             assert not room_auth and not registration_ops
 
@@ -229,26 +229,26 @@ def run():
             expect(page.get_by_role("dialog")).to_be_visible()
             page.keyboard.press("Escape")
             expect(page.get_by_role("dialog")).to_be_hidden()
-            expect(page.locator("#room-count")).to_have_text("2部屋")
+            expect(page.locator("#room-count")).to_have_text("テーブル 2件")
             unbind.click()
             with page.expect_response(OWNER + "unbind") as detached:
                 page.locator("#confirm-action").click()
             assert detached.value.status == 200
-            expect(page.locator("#room-count")).to_have_text("1部屋")
+            expect(page.locator("#room-count")).to_have_text("テーブル 1件")
             expect(page.locator("#room-links")).to_contain_text("private-scope-read")
             expect(page.locator("#key-state")).to_have_text("キー有効")
             assert not room_auth and not registration_ops
 
             page.locator("#issue-key").click()
             expect(page.get_by_role("dialog")).to_be_visible()
-            expect(page.get_by_role("dialog")).to_contain_text("紐づけ済みの部屋はそのまま")
+            expect(page.get_by_role("dialog")).to_contain_text("紐づけ済みのテーブルはそのまま")
             with page.expect_response(OWNER + "issue") as rotated:
                 page.locator("#confirm-action").click()
             assert rotated.value.status == 200
             revised = rotated.value.json()["key"]
             assert revised != key
             expect(page.locator("#copy-key")).to_be_visible()
-            expect(page.locator("#room-count")).to_have_text("1部屋")
+            expect(page.locator("#room-count")).to_have_text("テーブル 1件")
             assert revised not in page.content()
 
             page.evaluate("window.dispatchEvent(new Event('pagehide'))")
@@ -257,16 +257,16 @@ def run():
             expect(page.locator("#copy-key")).to_be_hidden()
             page.locator("#reauth").click()
             expect(page.locator("#key-state")).to_have_text("キー有効")
-            expect(page.locator("#room-count")).to_have_text("1部屋")
+            expect(page.locator("#room-count")).to_have_text("テーブル 1件")
             expect(page.locator("#copy-key")).to_be_hidden()
 
             page.locator("#revoke-key").click()
-            expect(page.get_by_role("dialog")).to_contain_text("すべての部屋との連携")
+            expect(page.get_by_role("dialog")).to_contain_text("すべてのテーブルとの連携")
             with page.expect_response(OWNER + "revoke") as revoked:
                 page.locator("#confirm-action").click()
             assert revoked.value.status == 200
             expect(page.locator("#key-state")).to_have_text("キーなし")
-            expect(page.locator("#room-count")).to_have_text("0部屋")
+            expect(page.locator("#room-count")).to_have_text("テーブル 0件")
             expect(page.locator("#room-form")).to_be_hidden()
             assert page.url == origin + ENTRY
 

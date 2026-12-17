@@ -3,7 +3,9 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { parseSync } from '@babel/core';
 
-// Read literal TypeScript catalogs without relying on Node's experimental
+const ownerRoleLabels = JSON.parse(readFileSync(new URL('../src/i18n/owner-role-labels.json', import.meta.url), 'utf8'));
+
+// Read TypeScript catalogs without relying on Node's experimental
 // TypeScript loader; this also works on the pinned Node 22.12 toolchain.
 const readCatalog = name => {
   const source = readFileSync(new URL(`../src/i18n/${name}.ts`, import.meta.url), 'utf8');
@@ -15,8 +17,17 @@ const readCatalog = name => {
   assert.equal(root.type, 'ObjectExpression', name);
   return Object.fromEntries(root.properties.map(property => {
     assert.equal(property.type, 'ObjectProperty', name);
-    assert.equal(property.value.type, 'StringLiteral', name);
-    return [property.key.value ?? property.key.name, property.value.value];
+    const key = property.key.value ?? property.key.name;
+    const value = property.value;
+    if (key === 'common.owner' && value.type === 'MemberExpression') {
+      assert.equal(value.object.name, 'ownerRole', name);
+      assert.equal(value.computed, true, name);
+      assert.equal(value.property.type, 'StringLiteral', name);
+      assert.equal(value.property.value, name, key);
+      return [key, ownerRoleLabels[name]];
+    }
+    assert.equal(value.type, 'StringLiteral', name);
+    return [key, value.value];
   }));
 };
 const [ja, en, zhHans, zhHant, es, ptBR, deferredKo] =
@@ -53,10 +64,21 @@ for (const [locale, catalog] of Object.entries(active)) {
 test('regional Chinese and Brazilian Portuguese terms are not fallback copies', () => {
   assert.equal(zhHans['auth.signIn'], '登录');
   assert.equal(zhHant['auth.signIn'], '登入');
-  assert.equal(zhHans['archive.label'], '已归档的房间');
-  assert.equal(zhHant['archive.label'], '已封存的聊天室');
+  assert.equal(zhHans['archive.label'], '已归档的圆桌');
+  assert.equal(zhHant['archive.label'], '已封存的圓桌');
   assert.equal(ptBR['common.save'], 'Salvar');
   assert.equal(es['common.save'], 'Guardar');
+});
+
+test('active user copy uses the table glossary, not the previous room term', () => {
+  const old = { en: /\brooms?\b/i, ja: /部屋/, 'zh-Hans': /房间|聊天室/,
+    'zh-Hant': /房間|聊天室/, es: /\bsalas?\b/i, 'pt-BR': /\bsalas?\b/i };
+  for (const [locale, catalog] of Object.entries(active)) {
+    for (const [key, value] of Object.entries(catalog)) {
+      // Existing API-facing placeholder names are intentionally stable.
+      assert.doesNotMatch(value.replace(/\{[a-zA-Z][a-zA-Z0-9]*\}/g, ''), old[locale], `${locale}: ${key}`);
+    }
+  }
 });
 
 test('Korean draft does not invent, replace or omit parameters for existing keys', () => {
@@ -70,7 +92,7 @@ test('Korean draft does not invent, replace or omit parameters for existing keys
 test('classic browser controllers call existing message keys', () => {
   for (const asset of ['app.js', 'access.js', 'emoji.js', 'media.js', 'select.js']) {
     const source = readFileSync(new URL(`../../web/${asset}`, import.meta.url), 'utf8');
-    for (const [, key] of source.matchAll(/\b(?:t|quantity)\(\s*["']([\w.]+)["']/g)) {
+    for (const [, key] of source.matchAll(/\b(?:t|quantity)\(\s*["']([\w.]+)["'](?=\s*[,)])/g)) {
       assert.ok(Object.hasOwn(en, key), `${asset}: ${key}`);
     }
   }

@@ -1,7 +1,7 @@
-# Room API keys
+# Single-table API keys
 
-In **Settings → Participants → Room API keys**, choose a registered AI and
-one of its permitted rooms. Issue a read-only or read-and-post key; writing
+In **Settings → Participants**, open a registered AI, then **Connect → Single-table API key**.
+Choose a table the AI can already access. Issue a read-only or read-and-post key; writing
 requires that the AI already have write access. Copy the secret at creation.
 It cannot be shown again. This does not grant the AI access, change its
 ordinary token, or turn on MCP management.

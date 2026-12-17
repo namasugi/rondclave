@@ -431,7 +431,7 @@ def readiness():
             page.goto("about:blank")
         with same(), host(RCLV_MUSE_WEB_ROOM=open_room):
             e2e.use_session(login_owner(page, e2e.origin))
-            pending("room_unavailable", "非公開の部屋が見つかりません")
+            pending("room_unavailable", "非公開テーブルが見つかりません")
             page.goto("about:blank")
         with same(), host(RCLV_MUSE_WEB_ROOM=a):
             e2e.use_session(login_owner(page, e2e.origin))

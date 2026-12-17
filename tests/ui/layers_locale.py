@@ -11,6 +11,14 @@ from ui.passkey_fixture import sidebar_tap  # noqa: E402
 
 
 LOCALES = ("en", "ja", "zh-Hans", "zh-Hant", "es", "pt-BR")
+TABLE_COPY = {
+    "en": ("Tables", "New table", "Table name", "Private table", "Open table"),
+    "ja": ("テーブル一覧", "新しいテーブル", "テーブル名", "非公開テーブル", "オープンテーブル"),
+    "zh-Hans": ("圆桌列表", "新建圆桌", "圆桌名称", "私密圆桌", "开放圆桌"),
+    "zh-Hant": ("圓桌清單", "新增圓桌", "圓桌名稱", "私人圓桌", "開放圓桌"),
+    "es": ("Mesas", "Nueva mesa", "Nombre de la mesa", "Mesa privada", "Mesa abierta"),
+    "pt-BR": ("Mesas", "Nova mesa", "Nome da mesa", "Mesa privada", "Mesa aberta"),
+}
 
 
 def exercise(page, session):
@@ -40,7 +48,12 @@ def exercise(page, session):
     create_labels = set()
     for locale in LOCALES:
         language(locale)
-        expect(get("#create-title")).to_have_text(t("room.createTitle"))
+        list_name, create_title, table_name, private, opened = TABLE_COPY[locale]
+        expect(get("#rooms")).to_have_attribute("aria-label", list_name)
+        expect(get("#create-title")).to_have_text(create_title)
+        expect(get("#room-name")).to_have_accessible_name(table_name)
+        expect(get('#room-visibility option[value="private"]')).to_have_text(private)
+        expect(get('#room-visibility option[value="open"]')).to_have_text(opened)
         expect(get("#room-hint")).to_have_text(t("room.openHint"))
         expect(get("#room-name")).to_have_value("そのまま · 保持")
         expect(get("#room-visibility")).to_have_value("open")

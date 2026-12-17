@@ -162,7 +162,7 @@ def play(page, member):
     with page.expect_response("**/api/admin_archive_room") as conflict:
         held.pop().continue_()
     assert conflict.value.status == 409
-    expect(get("#archive-status")).to_have_text("部屋の状態が変わりました。一覧を確認してください。")
+    expect(get("#archive-status")).to_have_text("テーブルの状態が変わりました。一覧を確認してください。")
     expect(restore(isolated)).not_to_have_attribute("aria-disabled", "true")
     assert next(r["room_version"] for r in post("admin_archived_rooms") if r["id"] == isolated) == 3
     expect(tile(isolated, "#rooms")).to_have_count(0)
@@ -172,7 +172,7 @@ def play(page, member):
     # twice or claim success based solely on a missing archive row.
     page.route("**/api/admin_archive_room", e2e.lose_ack, times=1)
     restore(isolated).tap()
-    expect(get("#archive-status")).to_have_text("アーカイブの解除を確認できませんでした。部屋一覧を確認してください。")
+    expect(get("#archive-status")).to_have_text("アーカイブの解除を確認できませんでした。テーブル一覧を確認してください。")
     check_payload(isolated, 3)
     expect(tile(isolated)).to_have_count(0)
     expect(tile(isolated, "#rooms")).to_have_count(1)
@@ -195,7 +195,7 @@ def play(page, member):
     expect(get("#body")).to_have_value("送信しない下書き")
     archive_screen()
     expect(get("#archive-status")).to_be_empty()
-    expect(get(".archive-list")).to_contain_text("保管した部屋はありません。")
+    expect(get(".archive-list")).to_contain_text("アーカイブ済みのテーブルはありません。")
     assert len(writes) == 4 and not deletes and not posts and not errors, (writes, deletes, posts, errors)
 
 def main():

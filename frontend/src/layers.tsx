@@ -51,11 +51,11 @@ function CreateRoom(props: { hint(): MessageKey; submitLabel(): MessageKey }) {
         <svg id="create-mark" class="icon surface-header-mark" aria-hidden="true"><use href="#plus"/></svg>
         <h2 id="create-title" tabindex="-1" autofocus>{t("room.createTitle")}</h2>
       </div>
-      <label>{t("common.name")}<input id="room-name" maxlength="80" required autocomplete="off" /></label>
+      <label>{t("room.name")}<input id="room-name" maxlength="80" required autocomplete="off" /></label>
       <label>{t("room.topicOptional")}<textarea id="topic" maxlength="500" rows="2"></textarea></label>
       <label>{t("room.visibility")}<select id="room-visibility">
-        <option value="private">{t("room.private")}</option>
-        <option value="open">{t("room.open")}</option>
+        <option value="private">{t("room.privateTable")}</option>
+        <option value="open">{t("room.openTable")}</option>
       </select></label>
       <p id="room-hint">{t(props.hint())}</p>
       <p id="create-error" class="danger" role="alert" hidden>{t("room.createUnknown")}</p>

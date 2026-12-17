@@ -136,7 +136,7 @@ def exercise(page, session):
     expect(actions.locator('[data-room-op="rename"]')).to_have_count(0)
     open_confirmation(actions.locator('[data-room-op="delete"]'), confirm)
     expect(actions).to_be_hidden()
-    expect(confirm).to_have_accessible_name("部屋を削除")
+    expect(confirm).to_have_accessible_name("テーブルを削除")
     expect(confirm).to_have_accessible_description("旅のメモ 会話と添付を開けなくなります。元には戻せません。")
     no_frame(confirm.locator(".room-cancel"), "touch opens the room confirmation")
     hold = get("#hold-room-delete")

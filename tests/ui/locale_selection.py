@@ -72,7 +72,7 @@ def exercise(page, session):
     expect(get("#body")).to_have_value("draft stays unchanged")
     expect(get("#attach")).to_have_accessible_name("ファイルを添付（原本のまま合計20 MiBまで、最大4個）")
     expect(get("#messages .more")).to_have_accessible_name("メッセージ #1 の操作（返信・引用・リアクション・削除）")
-    expect(get("#rooms .room-link")).to_have_attribute("title", "プライベート・<紙の地図>")
+    expect(get("#rooms .room-link")).to_have_attribute("title", "非公開・<紙の地図>")
     page.reload(wait_until="networkidle")
     expect(get("html")).to_have_attribute("lang", "ja")
     sidebar_tap(page, "#sidebar-manage")

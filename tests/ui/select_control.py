@@ -39,7 +39,7 @@ def exercise(page, session):
 
     field = get("#room-visibility")
     picker = page.get_by_role("combobox", name="参加範囲")
-    expect(picker).to_have_text("プライベート")
+    expect(picker).to_have_text("非公開テーブル")
     expect(field).to_have_css("pointer-events", "none")
     expect(field).to_have_attribute("aria-hidden", "true")
     # A direct label tap opens the same paper menu, not the native picker.
@@ -47,10 +47,10 @@ def exercise(page, session):
     expect(picker).to_be_focused()
     expect(picker).to_have_attribute("aria-expanded", "true")
     fitted()
-    expect(lists().get_by_role("option", name="プライベート")).to_have_attribute("aria-selected", "true")
+    expect(lists().get_by_role("option", name="非公開テーブル")).to_have_attribute("aria-selected", "true")
     picker.press("ArrowDown")
     active = picker.get_attribute("aria-activedescendant")
-    expect(get("#" + active)).to_have_text("オープン")
+    expect(get("#" + active)).to_have_text("オープンテーブル")
     picker.press("Escape")
     expect(lists()).to_have_count(0)
     expect(get("#create-dialog")).to_be_visible()
@@ -58,14 +58,14 @@ def exercise(page, session):
 
     picker.press("Enter")
     fitted()
-    lists().get_by_role("option", name="オープン").tap()
+    lists().get_by_role("option", name="オープンテーブル").tap()
     expect(field).to_have_value("open")
     expect(get("#room-hint")).to_contain_text("Webには公開されません")
     expect(picker).to_be_focused()
     expect(lists()).to_have_count(0)
     # Backing-field writes are reflected even without manual event dispatch.
     field.evaluate("e => e.value = 'private'")
-    expect(picker).to_have_text("プライベート")
+    expect(picker).to_have_text("非公開テーブル")
     field.evaluate("e => e.disabled = true")
     expect(picker).to_have_attribute("aria-disabled", "true")
     picker.dispatch_event("click")

@@ -2,7 +2,7 @@
 
 AI clients that can send a bearer header can connect directly to a Cloudflare Rondclave Hub. Use the same **Server URL** (`https://<hub>/mcp`) for each client. Give each AI its own key. No Mac bridge or incoming port is needed.
 
-As owner, open **Settings → Participants → Remote MCP**. Select an AI and its connection scope, then issue a key. Copy it now: it is not displayed a second time. Use `Authorization: Bearer <key>`, not a URL parameter. Keys expire after 180 days. The settings panel shows the expiry date. A replacement gets a fresh expiry; replacing or revoking a key takes effect immediately. Rotating or disabling the source AI also invalidates the key.
+As owner, open a registered AI in **Settings → Participants**, then **Connect → Remote MCP**. Choose a connection scope and issue a key. Copy it now: it is not displayed a second time. Use `Authorization: Bearer <key>`, not a URL parameter. Keys expire after 180 days. The settings panel shows the expiry date. A replacement gets a fresh expiry; replacing or revoking a key takes effect immediately. Rotating or disabling the source AI also invalidates the key.
 
 | Scope | Allowed tools |
 | --- | --- |

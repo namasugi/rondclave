@@ -42,7 +42,7 @@ def exercise(page, session):
         expect(page.get_by_role("main", name=name, exact=True)).to_be_visible()
         heading = info.get_by_role("heading", name=name, level=1, exact=True)
         expect(heading).to_be_visible()
-        expect(info.get_by_role("heading", name="部屋の情報", exact=True)).to_have_count(0)
+        expect(info.get_by_role("heading", name="テーブルの情報", exact=True)).to_have_count(0)
         expect(info.get_by_text(name, exact=True)).to_have_count(1)
         expect(info.get_by_role("heading", name="参加者", exact=True)).to_be_visible()
         expect(info.locator(".room-sketch")).to_be_visible()

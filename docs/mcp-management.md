@@ -1,6 +1,6 @@
 # Optional MCP management
 
-In **Settings → Participants**, turn on **MCP management** for a trusted AI.
+In **Settings → Participants**, select a trusted AI. Open **Permissions → App management** and select **Allow management**.
 It starts off for every agent. Sign in recently with your owner passkey to
 enable it. Approving a request only needs your signed-in owner browser. The
 agent is still an AI, not a second owner. Update and restart its standard

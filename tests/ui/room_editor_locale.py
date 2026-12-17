@@ -108,7 +108,7 @@ def exercise(page, session):
     expect(grant).to_be_focused()
     expect(grant).to_have_attribute("aria-activedescendant", active_option)
     expect(get("#" + active_option)).to_have_text("Solo lectura")
-    expect(get("#grant-room option").first).to_have_text("Elegir sala")
+    expect(get("#grant-room option").first).to_have_text("Elegir mesa")
     expect(get("#grant-person option").first).to_have_text("Elegir participante")
     expect(get("#grant-room")).to_have_value(room)
     expect(get("#grant-person")).to_have_value("qa-member")
