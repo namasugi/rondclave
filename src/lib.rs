@@ -162,6 +162,9 @@ pub enum Auth<'a> {
     Session(&'a str),
     Agent(&'a str),
     RoomAgent(&'a str),
+    // Only the authenticated HTTP adapter uses this branch, never REST.
+    #[cfg(any(target_arch = "wasm32", test))]
+    RemoteMcp(&'a str),
     LocalAdmin,
 }
 // Constructed only after verifying the credential in this transaction.
@@ -278,6 +281,8 @@ impl Call<'_> {
                 (id, Some(key))
             }
             Auth::RoomAgent(tok) => return self.room_key_api(tok, op, a),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Auth::RemoteMcp(tok) => return self.remote_mcp(tok, a),
             Auth::Agent(tok) => {
                 if tok.len() != 64 {
                     return Err(UNAUTH);
@@ -331,6 +336,9 @@ impl Call<'_> {
                 // Reuse the visible owner's regular refresh. The badge needs neither
                 // invitee names nor the whole grants list on every chat poll.
                 if owner {
+                    if self.db.inbox_host().is_some() {
+                        info.insert("remote_mcp_supported".into(), json!(true));
+                    }
                     self.expire_enrollments()?;
                     let total = self.db.one(
                         "SELECT COUNT(*) AS n FROM invitations WHERE credential_id IS NOT NULL AND expires>?",
@@ -414,6 +422,9 @@ impl Call<'_> {
             "admin_approve" => return self.approve(a),
             "admin_room_key_rooms" | "admin_room_key" | "admin_issue_room_key" | "admin_revoke_room_key" =>
                 self.administer_room_key(session.as_deref(),op,a,&state,&mut cost)?,
+            "admin_remote_mcp_key" | "admin_issue_remote_mcp_key" | "admin_revoke_remote_mcp_key"
+                 if self.db.inbox_host().is_some() =>
+                self.administer_remote_mcp(session.as_deref(),op,a,&state,&mut cost)?,
             "admin_control" => self.control(a,&state)?,
             "admin_set_agent_management" => self.set_management(session.as_deref(),a,&state,&mut cost)?,
             "admin_management" => self.read_management(a)?,
@@ -473,7 +484,8 @@ impl Call<'_> {
             | "manage_rename_room"
             | "manage_archive_room"
             | "admin_decide_management" => room_change,
-            "admin_issue_room_key" | "admin_revoke_room_key" if cost > 0 => Some(Change::Owner),
+            "admin_issue_room_key" | "admin_revoke_room_key"
+            | "admin_issue_remote_mcp_key" | "admin_revoke_remote_mcp_key" if cost > 0 => Some(Change::Owner),
             "admin_set_agent_management" | "manage_invite_agent" | "manage_agent_room_access"
                 if cost > 0 =>
             {
@@ -508,7 +520,9 @@ impl Call<'_> {
                 | "manage_agent_room_access"
                 | "admin_webhook"
                 | "admin_issue_room_key"
-                | "admin_revoke_room_key" => cost > 0,
+                | "admin_revoke_room_key"
+                | "admin_issue_remote_mcp_key"
+                | "admin_revoke_remote_mcp_key" => cost > 0,
                 _ => false,
             };
         Ok(reply)

@@ -215,6 +215,39 @@ function Settings(props: SettingsActions & {
                   <button id="room-key-dismiss" type="button">{t("common.close")}</button></div>
               </div>
             </details>
+            <details id="remote-mcp-keys" class="access-block" hidden>
+              <summary>{t("remoteMcp.title")}</summary>
+              <label>{t("remoteMcp.endpoint")}<input id="remote-mcp-url" readonly spellcheck="false" autocomplete="off" /></label>
+              <label>{t("common.agent")}<select id="remote-mcp-agent" autocomplete="off"></select></label>
+              <div id="remote-mcp-details" class="access-block" hidden>
+                <label>{t("remoteMcp.scope")}<select id="remote-mcp-profile">
+                  <option value="room">{t("remoteMcp.oneRoom")}</option>
+                  <option value="chat">{t("remoteMcp.chat")}</option>
+                  <option value="inbox">{t("remoteMcp.inbox")}</option>
+                </select></label>
+                <div id="remote-mcp-room-options" class="access-block" hidden>
+                  <label>{t("common.room")}<select id="remote-mcp-room" autocomplete="off"></select></label>
+                  <label>{t("permission.room")}<select id="remote-mcp-permission">
+                    <option value="read">{t("permission.read")}</option>
+                    <option value="write">{t("permission.write")}</option>
+                  </select></label>
+                </div>
+                <div class="row">
+                  <button id="remote-mcp-issue" type="button">{t("roomKey.issue")}</button>
+                  <button id="remote-mcp-revoke" class="mini danger" type="button" hidden>{t("roomKey.revoke")}</button>
+                </div>
+              </div>
+              <p id="remote-mcp-status" role="status"></p>
+              <p id="remote-mcp-expiry" class="muted" hidden></p>
+              <div id="remote-mcp-issued" class="card" hidden>
+                <p>{t("roomKey.oneTime")}</p>
+                <textarea id="remote-mcp-token" aria-label={t("remoteMcp.key")} readonly rows={3} spellcheck="false" autocomplete="off"></textarea>
+                <div class="row">
+                  <button id="remote-mcp-copy" type="button">{t("common.copy")}</button>
+                  <button id="remote-mcp-dismiss" type="button">{t("common.close")}</button>
+                </div>
+              </div>
+            </details>
             <section id="agent-inbox" class="access-block" hidden>
               <h2>{t("participants.aiInbox")}</h2>
               <select id="inbox-agent" aria-label={t("participants.inboxWhichAgent")} autocomplete="off"></select>

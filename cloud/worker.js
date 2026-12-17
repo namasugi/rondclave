@@ -4,7 +4,8 @@ import { DurableObject } from "cloudflare:workers";
 import module from "./build/rondclave.wasm";
 import { ceremony, validOrigin } from "./passkeys.js";
 import { callbackPath, callbackResult, handleSSO, labelRequests } from "./oidc.js";
-import { inboxMcp } from "./inbox-mcp.js";
+import { inboxMcp, remoteMcp } from "./inbox-mcp.js";
+import { verifyRemoteMcp } from "./remote-mcp-auth.js";
 import { MUSE_ABI, MUSE_CLIENT, MUSE_OWNER, MUSE_PROBE, SERVICE_OWNER, SERVICE_CLIENT, isService, museTarget, museWeb } from "./muse-web.js";
 import museService from "../web/muse-service.html";
 import museServiceStyle from "../web/muse-service.css";
@@ -182,12 +183,18 @@ export default {
       return museWeb(req, url, headers, browserCookie, boundedJSON, execute);
     }
     if (url.pathname === "/mcp") {
-      if (!env.RCLV_INBOX_MCP) return fail(404, "NOT_FOUND");
+      const bearer = req.headers.get("Authorization");
+      // Requests outside the new credential family retain the original
+      // dedicated connector's routing and disabled behavior.
+      const legacy = !bearer?.startsWith("Bearer rm1_");
+      if (legacy && !env.RCLV_INBOX_MCP) return fail(404, "NOT_FOUND");
       if (maintenance !== "0") return fail(503, "UNAVAILABLE");
       if (origin !== null && origin !== url.origin) return fail(403, "FORBIDDEN");
-      return inboxMcp(req, headers, boundedJSON, input => hub(env).fetch("https://hub.internal/", {
+      const parse = legacy ? boundedJSON : request => boundedJSON(request, "chat_send");
+      return (legacy ? inboxMcp : remoteMcp)(req, headers, parse, input => hub(env).fetch("https://hub.internal/", {
         method: "POST", redirect: "manual", body: JSON.stringify(input),
-      }));
+        ...(input.auth === "remote_mcp" ? {signal:req.signal} : {}),
+      }), token => verifyRemoteMcp(token, env.OWNER_SECRET));
     }
     const isCeremony = url.pathname === "/auth/begin" || url.pathname === "/auth/finish";
     const isSSO = callback || url.pathname === "/auth/sso/providers" || url.pathname === "/auth/sso/start";
@@ -386,7 +393,17 @@ export class Hub extends DurableObject {
     const { op, args } = input;
     const started = Date.now();
     const museWait = input.auth === SERVICE_CLIENT && op === "wait";
-    if (museWait && req.signal.aborted) return fail(499, "DISCONNECTED");
+    const remoteWait = input.auth === "remote_mcp" && args?.method === "tools/call" &&
+      args.params?.name === "chat_wait";
+    const abortableWait = remoteWait || museWait || op === "inbox_wait" || input.auth === "room_agent";
+    if ((remoteWait || museWait) && req.signal.aborted) return fail(499, "DISCONNECTED");
+    // An invalid/cross-scope call never enters the wait queue. The Rust
+    // transaction still owns authorization, the MCP catalog and response shape.
+    const waitData = reply => {
+      if (!remoteWait) return reply.data;
+      const payload = reply.data?.result?.content?.[0]?.text;
+      try { return payload ? JSON.parse(payload) : null; } catch { return null; }
+    };
     if (op === "inbox_wait") {
       if (req.signal.aborted) return fail(499, "DISCONNECTED");
       if (this.waiters.size >= 32) return fail(429, "RATE_LIMITED");
@@ -430,13 +447,15 @@ export class Hub extends DurableObject {
       this.ctx.waitUntil(this.#arm(owner_hash));
     }
     if (reply.wake) for (const wake of this.waiters) wake();
-    if ((op === "chat_wait" || op === "inbox_wait" || museWait) && reply.status === 200) {
-      const end = input.wait_deadline_ms ?? (started + Math.min(20, args?.timeout_s ?? 20) * 1000);
-      const epoch = reply.data.epoch;
+    if ((op === "chat_wait" || op === "inbox_wait" || museWait || remoteWait) && reply.status === 200) {
+      const timeArgs = remoteWait ? args?.params?.arguments : args;
+      const end = input.wait_deadline_ms ?? (started + Math.min(20, timeArgs?.timeout_s ?? 20) * 1000);
+      const epoch = waitData(reply)?.epoch;
       while (reply.status === 200) {
-        if (op === "inbox_wait" ? reply.data.status !== "waiting" :
-            reply.data.messages.length || reply.data.epoch !== epoch) break;
-        const deadline = Math.min(end, reply.data.idle_until_ms ?? end);
+        const data = waitData(reply);
+        if (!data || (op === "inbox_wait" ? data.status !== "waiting" :
+            !Array.isArray(data.messages) || data.messages.length || data.epoch !== epoch)) break;
+        const deadline = Math.min(end, data.idle_until_ms ?? end);
         if (Date.now() >= deadline) break;
         if (this.waiters.size >= 32) {
           reply = {status:429,data:{error:{code:"RATE_LIMITED"}}};
@@ -452,10 +471,10 @@ export class Hub extends DurableObject {
           };
           const timer = setTimeout(wake, Math.max(1, deadline - Date.now()));
           this.waiters.add(wake);
-          if (op === "inbox_wait" || museWait || input.auth === "room_agent") req.signal.addEventListener("abort", wake, { once: true });
+          if (abortableWait) req.signal.addEventListener("abort", wake, { once: true });
         });
         // Never let a disconnected poll acquire a full processing lease.
-        if ((op === "inbox_wait" || museWait || input.auth === "room_agent") && req.signal.aborted) return fail(499, "DISCONNECTED");
+        if (abortableWait && req.signal.aborted) return fail(499, "DISCONNECTED");
         reply = this.transact(input);
         if (reply.wake) for (const wake of this.waiters) wake();
         if (op === "inbox_wait" && this.dispatchAvailable && reply.commit)

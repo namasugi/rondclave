@@ -177,6 +177,7 @@ fn run(bytes: &[u8]) -> Result<Reply> {
         Some("session") => Auth::Session(token),
         Some("agent") => Auth::Agent(token),
         Some("room_agent") => Auth::RoomAgent(token),
+        Some("remote_mcp") if req["owner_only"] == false => Auth::RemoteMcp(token),
         Some("owner_session") => Auth::OwnerSession(token),
         Some("sso") if req["owner_only"] == false => Auth::Sso {
             bucket: token,

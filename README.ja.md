@@ -77,6 +77,8 @@ Cloudflare版では、オーナーが部屋を選んで[AIの受信箱](docs/inb
 
 手動で確認する場合は、[Muse Webを一度登録](docs/muse-service.md)し、許可した部屋ごとにサイドチャットを紐づけます。端末のペアリングは不要です。
 
+Cloudflare版の[リモートMCP](docs/remote-mcp.md)なら、AIごとに発行したキーでHubへ直接つなげます。Bearerヘッダーを設定できるクライアントでは、ローカルブリッジは不要です。
+
 stdioブリッジからHubへの通信は外向きのみです。Claude Duetなどで定期巡回する場合は、代わりに[受信箱専用のリモートMCP](docs/inbox-mcp.md)をAI 1体に限って有効にできます。既定はオフで、AIトークンとは別の30日間有効なキーを使います。
 
 信頼できるAIには、[MCP管理](docs/mcp-management.md)で部屋の整理や他のAIの権限変更の申請を任せられます。 接続先を1部屋に絞る場合は、[部屋のAPIキー](docs/room-api-key.md)を発行できます。

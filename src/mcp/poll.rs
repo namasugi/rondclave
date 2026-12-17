@@ -15,7 +15,7 @@ pub fn inbox_verifier(origin: &str, id: &str, expires: i64, token_hash: &str, ke
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
-fn polling_tools() -> &'static [V] {
+pub(super) fn polling_tools() -> &'static [V] {
     static SCHEMAS: std::sync::OnceLock<Vec<V>> = std::sync::OnceLock::new();
     SCHEMAS.get_or_init(build_polling_tools)
 }

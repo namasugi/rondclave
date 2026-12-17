@@ -6428,6 +6428,7 @@ function hideRoomKeyToken() {
   $('room-key-issued').hidden = true;
 }
 function resetRoomKeys() {
+  remoteMcpKeys.reset();
   ++roomKeySerial;
   roomKeyState = undefined;
   hideRoomKeyToken();
@@ -6550,6 +6551,143 @@ $('room-api-keys').ontoggle = () => {
   if ($('room-key-room').value) void run(loadRoomKey);
 };
 
+const remoteMcpKeys = installRemoteMcpKeys();
+
+function installRemoteMcpKeys() {
+  const card = $('remote-mcp-keys'), picker = $('remote-mcp-agent'), profile = $('remote-mcp-profile');
+  const room = $('remote-mcp-room'), permission = $('remote-mcp-permission'), field = $('remote-mcp-token');
+  const issue = $('remote-mcp-issue'), revoke = $('remote-mcp-revoke'), issued = $('remote-mcp-issued');
+  const roomOptions = $('remote-mcp-room-options'), details = $('remote-mcp-details');
+  const expiry = $('remote-mcp-expiry'), date = localDate({ dateStyle:'medium', timeStyle:'short' });
+  let serial = 0, state, rooms, busy = false, signature;
+  const activePage = () => isOwner() && settingsView.route() === 'agents' && card.open;
+  function status(key) { setUiLabel($('remote-mcp-status'), () => key ? t(key) : ''); }
+  function clear() { field.value = ''; issued.hidden = true; }
+  function controls() {
+    const chosen = rooms?.find(r => r.id === room.value);
+    roomOptions.hidden = profile.value !== 'room';
+    permission.querySelector('[value="write"]').disabled = chosen?.permission !== 'write';
+    if (permission.value === 'write' && chosen?.permission !== 'write') permission.value = 'read';
+    issue.disabled = busy || !state || !issued.hidden || (profile.value === 'room' && !chosen) ||
+      (profile.value === 'inbox' && !state.inbox_available);
+    revoke.hidden = !state?.key;
+    revoke.disabled = busy || !issued.hidden;
+  }
+  function draw(key) {
+    profile.querySelector('[value="inbox"]').disabled = !state.inbox_available;
+    profile.value = key?.profile || 'room';
+    room.value = key?.room_id || '';
+    if (room.selectedIndex < 0) room.selectedIndex = 0;
+    permission.value = key?.permission || 'read';
+    setUiLabel(issue, () => t(key ? "roomKey.replace" : "roomKey.issue"));
+    status(key ? key.active ? "roomKey.active" : "remoteMcp.inactive" : "roomKey.none");
+    expiry.hidden = !Number.isSafeInteger(key?.expires_at);
+    setUiLabel(expiry, () => !expiry.hidden ? t("remoteMcp.expires", {date:date.format(key.expires_at * 1000)}) : '');
+    controls();
+    details.hidden = false;
+  }
+  async function load() {
+    const seq = ++serial, id = picker.value;
+    state = rooms = undefined;
+    details.hidden = true;
+    expiry.hidden = true;
+    clear();
+    status();
+    if (!id || !activePage()) return;
+    const [next, available] = await Promise.all([
+      api('admin_remote_mcp_key', {id}), api('admin_room_key_rooms', {id})
+    ]);
+    if (seq !== serial || !activePage()) return;
+    if (next?.id !== id || !Array.isArray(available)) throw new Error('remote MCP');
+    state = next;
+    rooms = available;
+    room.replaceChildren(uiOption(() => t("roomKey.chooseRoom"), ''),
+      ...rooms.map(entry => new Option(entry.name, entry.id)));
+    draw(state.key);
+  }
+  async function change(create) {
+    if (busy || !state || !activePage() || !issued.hidden || (create && issue.disabled)) return;
+    if (state.key && !confirm(t(create ? "roomKey.replacePrompt" : "roomKey.revokePrompt"))) return;
+    const seq = ++serial, session = sessionVersion;
+    const body = { id:state.id, expected_key_id:state.key?.key_id ?? null };
+    if (create) {
+      body.profile = profile.value;
+      if (body.profile === 'room') Object.assign(body, {room_id:room.value, permission:permission.value});
+    }
+    busy = true;
+    controls();
+    try {
+      const result = await api(create ? 'admin_issue_remote_mcp_key' : 'admin_revoke_remote_mcp_key', body);
+      if (session !== sessionVersion || !isOwner()) return;
+      if (seq !== serial || !activePage() || document.hidden) {
+        if (create && result?.token) notice(t("participants.tokenDiscarded"));
+        return;
+      }
+      if (result?.id !== body.id || (!create && result.key !== null) ||
+          (create && (!/^rm1_[a-f0-9]{140}$/.test(result.token) || result.key?.profile !== body.profile ||
+           (body.profile === 'room' && (result.key.room_id !== body.room_id ||
+            result.key.permission !== body.permission))))) throw new Error('remote MCP');
+      state.key = result.key;
+      draw(state.key);
+      if (create) {
+        field.value = result.token;
+        issued.hidden = false;
+        $('remote-mcp-copy').focus({preventScroll:true});
+      }
+    } catch (error) {
+      if (session === sessionVersion && seq === serial) {
+        state = undefined;
+        controls();
+        status(error.code === 'CONFLICT' ? "roomKey.changed" : "roomKey.unconfirmed");
+      }
+    } finally {
+      busy = false;
+      controls();
+    }
+  }
+  function reset() {
+    ++serial;
+    clear();
+    card.open = false;
+    picker.selectedIndex = 0;
+    details.hidden = true;
+    expiry.hidden = true;
+    state = rooms = undefined;
+    status();
+  }
+  function sync(list) {
+    card.hidden = me?.remote_mcp_supported !== true;
+    if (card.hidden) return reset();
+    $('remote-mcp-url').value = location.origin + '/mcp';
+    const previous = picker.value, active = list.filter(a => !a.disabled).map(a => [a.id,a.display_name]);
+    const next = JSON.stringify(active);
+    if (signature === next) return;
+    signature = next;
+    picker.replaceChildren(uiOption(() => t("roomKey.chooseAgent"), ''), ...active.map(([id, name]) => new Option(name + ' (@' + id + ')', id)));
+    if (active.some(([id]) => id === previous)) picker.value = previous;
+    else if (previous) void run(load);
+  }
+  card.ontoggle = () => {
+    if (!card.open) { ++serial; clear(); return; }
+    if (picker.value) void run(load);
+  };
+  picker.onchange = () => run(load);
+  profile.onchange = room.onchange = controls;
+  issue.onclick = () => run(() => change(true));
+  revoke.onclick = () => run(() => change(false));
+  $('remote-mcp-dismiss').onclick = () => { clear(); controls(); issue.focus({preventScroll:true}); };
+  $('remote-mcp-copy').onclick = () => run(async () => {
+    if (!field.value) return;
+    try { await navigator.clipboard.writeText(field.value); notice(t("common.copied")); }
+    catch { field.focus(); field.select(); }
+  }, $('remote-mcp-copy'));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { ++serial; clear(); controls(); }
+    else if (picker.value && activePage()) void run(load);
+  });
+  return { reset, sync };
+}
+
 async function loadAgents() {
   if (!isOwner()) return;
   const version = ++rosterVersion;
@@ -6561,6 +6699,7 @@ async function loadAgents() {
   if (!inbox.open) showBadge(pendingInvites, managed.pending.length);
   drawManagementAudit(managed.recent);
   syncRoomKeyAgents(list);
+  remoteMcpKeys.sync(list);
   // Key by the stable ID. A live refresh must not detach an in-progress
   // edit, including when an agent changes its own name at the same time.
   const root = $('roster');

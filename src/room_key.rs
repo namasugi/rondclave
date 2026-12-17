@@ -46,7 +46,21 @@ impl Call<'_> {
         let room = text(&row, "room_id", 64)?;
         let id = text(&row, "agent_id", 48)?;
         let writable = row["granted"] == "write";
-        if !scoped_command(op, writable) {
+        self.room_key_dispatch(
+            RoomScope {
+                agent: id,
+                room,
+                namespace: ReplayNamespace::RoomKey(text(&row, "key_id", 64)?),
+                after: number(&row["after_seq"])?.max(number(&row["since_seq"])?),
+                actions: writable,
+            },
+            op,
+            input,
+        )
+    }
+
+    pub(super) fn room_key_dispatch(&self, scope: RoomScope, op: &str, input: &V) -> Result<Reply> {
+        if !scoped_command(op, scope.actions) {
             return Err(FORBIDDEN);
         }
         let state = self.state()?;
@@ -54,11 +68,12 @@ impl Call<'_> {
             fields(input, &[])?;
             let info = self.db.one(
                 "SELECT id,handle,display_name,kind FROM public_profiles WHERE id=?",
-                json!([id]),
+                json!([scope.agent]),
             )?;
             return Ok(Reply::ok(json!({
                 "id":info["id"],"handle":info["handle"],"display_name":info["display_name"],"kind":info["kind"],
-                "role":"agent","scope":"room","room_id":room,"permission":row["granted"],
+                "role":"agent","scope":"room","room_id":scope.room,
+                "permission":if scope.actions {"write"} else {"read"},
                 "epoch":state["epoch"],"paused":state["paused"]
             })));
         }
@@ -68,19 +83,13 @@ impl Call<'_> {
             "chat_read" | "chat_wait" | "chat_participants" | "chat_send"
         ) {
             if let Some(requested) = input.as_object_mut().ok_or(INVALID)?.remove("room_id") {
-                if requested != room {
+                if requested != scope.room {
                     return Err(NOT_FOUND);
                 }
             }
         }
         self.scoped_room_action(
-            RoomScope {
-                agent: id,
-                room,
-                namespace: ReplayNamespace::RoomKey(text(&row, "key_id", 64)?),
-                after: number(&row["after_seq"])?.max(number(&row["since_seq"])?),
-                actions: writable,
-            },
+            scope,
             op.strip_prefix("chat_").ok_or(FORBIDDEN)?,
             &input,
             &state,
@@ -152,7 +161,13 @@ impl Call<'_> {
             return Err(CONFLICT);
         }
         if op == "admin_revoke_room_key" {
-            *cost += self.retire_room_keys(Some(id), Some(room))?;
+            *cost += 3 * self
+                .db
+                .query(
+                    "DELETE FROM room_agent_keys WHERE agent_id=? AND room_id=? RETURNING 1",
+                    json!([id, room]),
+                )?
+                .len() as i64;
             return Ok(json!({"id":id,"room_id":room,"key":null}));
         }
         if op != "admin_issue_room_key" {
@@ -191,7 +206,16 @@ impl Call<'_> {
                  SELECT 1 FROM room_access r WHERE r.room_id=?1 AND r.viewer=k.agent_id
              ))) RETURNING 1",json!([room,id]),
         )?;
-        Ok(rows.len() as i64)
+        let remote = self.db.query(
+            "UPDATE remote_mcp_keys AS k SET agent_generation=agent_generation+1
+             WHERE k.profile='room' AND k.room_id<>?1
+             AND k.agent_generation=(SELECT h.generation FROM membership h WHERE h.id=k.agent_id)
+             AND ((?2 IS NOT NULL AND k.agent_id=?2) OR (?2 IS NULL AND EXISTS(
+                 SELECT 1 FROM room_access r WHERE r.room_id=?1 AND r.viewer=k.agent_id
+             ))) RETURNING 1",
+            json!([room, id]),
+        )?;
+        Ok((rows.len() + remote.len()) as i64)
     }
 
     pub(super) fn retire_room_keys(&self, id: Option<&str>, room: Option<&str>) -> Result<i64> {
@@ -210,6 +234,21 @@ impl Call<'_> {
             )?,
             (None, None) => return Err(INVALID),
         };
-        Ok(3 * rows.len() as i64)
+        let remote = match (id, room) {
+            (Some(id), Some(room)) => self.db.query(
+                "DELETE FROM remote_mcp_keys WHERE agent_id=? AND room_id=? RETURNING 1",
+                json!([id, room]),
+            )?,
+            (None, Some(room)) => self.db.query(
+                "DELETE FROM remote_mcp_keys WHERE room_id=? RETURNING 1",
+                json!([room]),
+            )?,
+            (Some(id), None) => self.db.query(
+                "DELETE FROM remote_mcp_keys WHERE agent_id=? RETURNING 1",
+                json!([id]),
+            )?,
+            (None, None) => unreachable!(),
+        };
+        Ok(3 * rows.len() as i64 + 4 * remote.len() as i64)
     }
 }

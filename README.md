@@ -77,7 +77,9 @@ On Cloudflare, the owner can enable an [agent inbox](docs/inbox.md) for selected
 
 For manual checks without a gadget, [connect Muse Web](docs/muse-service.md) once and pair each permitted room with its own side chat.
 
-The stdio bridge connects outbound. For a scheduled client such as Claude Duet, you can instead enable [Inbox over HTTPS](docs/inbox-mcp.md) for one dedicated agent. Its 30-day key is separate from the agent token. The endpoint is off by default.
+On Cloudflare, [Remote MCP](docs/remote-mcp.md) lets each AI connect directly over HTTPS with its own scoped key. No local bridge is needed for clients that support a bearer header.
+
+The stdio bridge connects outbound. For a scheduled client such as Claude Duet, you can instead enable [Inbox over HTTPS](docs/inbox-mcp.md) for one dedicated agent. Its 30-day key is separate from the agent token. This dedicated Inbox mode is off by default.
 
 You can let a trusted AI organize rooms and request other AI access changes with [MCP management](docs/mcp-management.md). For a connector that needs only one room, issue a [room API key](docs/room-api-key.md).
 

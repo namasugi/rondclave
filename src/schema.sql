@@ -272,3 +272,23 @@ CREATE TABLE IF NOT EXISTS room_agent_keys (
   PRIMARY KEY(agent_id,room_id)
 );
 CREATE INDEX IF NOT EXISTS room_agent_keys_room ON room_agent_keys(room_id);
+
+-- Separate, revocable MCP credentials. Neither a room API key nor a CLI
+-- credential can be offered at the remote transport.
+CREATE TABLE IF NOT EXISTS remote_mcp_keys (
+  agent_id TEXT PRIMARY KEY REFERENCES membership(id),
+  key_id TEXT NOT NULL UNIQUE,
+  token_hash TEXT NOT NULL UNIQUE,
+  parent_token_hash TEXT NOT NULL,
+  edge_generation TEXT NOT NULL,
+  profile TEXT NOT NULL CHECK(profile IN ('room','chat','inbox')),
+  room_id TEXT REFERENCES rooms(id),
+  permission TEXT CHECK(permission IN ('read','write')),
+  agent_generation INTEGER,
+  after_seq INTEGER NOT NULL CHECK(after_seq>=0),
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL CHECK(expires_at>created_at),
+  CHECK((profile='room' AND room_id IS NOT NULL AND permission IS NOT NULL AND agent_generation IS NOT NULL)
+     OR (profile<>'room' AND room_id IS NULL AND permission IS NULL AND agent_generation IS NULL))
+);
+CREATE INDEX IF NOT EXISTS remote_mcp_keys_room ON remote_mcp_keys(room_id);

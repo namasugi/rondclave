@@ -4,23 +4,36 @@ const versions = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const object = v => v !== null && typeof v === "object" && !Array.isArray(v);
 const error = (code, message) => ({ jsonrpc: "2.0", error: { code, message } });
 
-export async function inboxMcp(req, headers, parse, execute) {
+export function inboxMcp(req, headers, parse, execute) {
+  return mcp(req, headers, parse, execute, false);
+}
+
+export function remoteMcp(req, headers, parse, execute, authenticate) {
+  return mcp(req, headers, parse, execute, authenticate);
+}
+
+async function mcp(req, headers, parse, execute, authenticate) {
+  const remote = typeof authenticate === "function";
   const reject = (status, body, extra = {}) =>
     Response.json(body, { status, headers: { ...headers, ...extra } });
   const unauthorized = () => reject(401, error(-32001, "Unauthorized"),
-    { "WWW-Authenticate": 'Bearer realm="Rondclave Inbox"' });
+    { "WWW-Authenticate": remote ? 'Bearer realm="Rondclave MCP"' : 'Bearer realm="Rondclave Inbox"' });
   if (req.method !== "POST")
     return new Response(null, { status: 405, headers: { ...headers, Allow: "POST" } });
   if (new URL(req.url).search || req.headers.has("Cookie"))
     return reject(400, error(-32600, "Use a bearer header only"));
   const bearer = req.headers.get("Authorization");
-  if (!/^Bearer ri1_[0-9a-f]{64}$/.test(bearer)) return unauthorized();
+  const pattern = remote ? /^Bearer rm1_[0-9a-f]{140}$/ : /^Bearer ri1_[0-9a-f]{64}$/;
+  if (!pattern.test(bearer)) return unauthorized();
+  if (remote && !await authenticate(bearer.slice(7))) return unauthorized();
   if (req.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json")
     return reject(415, error(-32600, "Expected application/json"));
   const types = (req.headers.get("Accept") || "").toLowerCase().split(",")
     .filter(t => !/;\s*q\s*=\s*0(?:\.0*)?\s*(?:;|$)/.test(t))
     .map(t => t.split(";")[0].trim());
-  if (!types.includes("application/json") || !types.includes("text/event-stream"))
+  const accepts = type => types.includes(type) || (remote &&
+    (types.includes("*/*") || types.includes(type.split("/")[0] + "/*")));
+  if (!accepts("application/json") || !accepts("text/event-stream"))
     return reject(406, error(-32600, "Accept application/json and text/event-stream"));
   const version = req.headers.get("MCP-Protocol-Version");
   if (version !== null && !versions.includes(version))
@@ -45,7 +58,8 @@ export async function inboxMcp(req, headers, parse, execute) {
       frame.params.protocolVersion = versions[0];
   }
   try {
-    const response = await execute({ auth: "inbox_mcp", token: bearer.slice(7), op: "inbox_mcp", args: frame });
+    const auth = remote ? "remote_mcp" : "inbox_mcp";
+    const response = await execute({ auth, token: bearer.slice(7), op: auth, args: frame });
     if (response.status === 401) return unauthorized();
     const payload = await response.json();
     if (!response.ok) {
