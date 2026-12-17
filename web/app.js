@@ -5976,6 +5976,64 @@ viewport?.addEventListener('resize', fitScreen);
 viewport?.addEventListener('scroll', fitScreen);
 window.addEventListener('resize', fitScreen);
 window.addEventListener('pageshow', fitScreen);
+// One-shot local geometry for standalone WebKit reports. Neither room
+// contents nor browser/identity metadata are read, saved or transmitted.
+$('copy-layout-check').onclick = async () => {
+  if (!isOwner()) return;
+  const output = $('layout-check-result'), fallback = $('layout-check-text');
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:fixed;inset:0;visibility:hidden;pointer-events:none;' +
+    'padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)';
+  document.body.append(probe);
+  const css = getComputedStyle(probe);
+  const integer = n => Number.isFinite(n) ? Math.round(n) : null;
+  // The drawer turns the chat with a 3D transform. Offsets still describe
+  // its untransformed vertical geometry when the management sheet is open.
+  function layoutBottom(node) {
+    let y = node.offsetHeight;
+    for (let current = node; current; current = current.offsetParent) y += current.offsetTop;
+    return y;
+  }
+  const app = $('app'), room = $('room'), composer = $('composer');
+  const line = composer.querySelector('.write-line');
+  const roomShown = !room.hidden && !composer.hidden;
+  const build = typeof runningAppRelease !== 'undefined' ? runningAppRelease?.build : null;
+  const sizes = {
+    build: /^[a-f0-9]{64}$/.test(build || '') ? build.slice(0, 12) : null,
+    launch: (installed.matches || navigator.standalone === true) ? 'home' : 'browser',
+    screen: [integer(screen.width), integer(screen.height)],
+    dpr: integer(devicePixelRatio * 100) / 100,
+    inner: [integer(innerWidth), integer(innerHeight)],
+    client: integer(root.clientHeight),
+    visual: viewport ? [integer(viewport.height), integer(viewport.offsetTop), integer(viewport.scale * 100) / 100] : null,
+    safe: [integer(parseFloat(css.paddingTop)), integer(parseFloat(css.paddingBottom))],
+    fixed: integer(probe.offsetHeight),
+    app: [integer(app.offsetTop), integer(app.offsetHeight)],
+    scrollY: integer(scrollY),
+    typing: root.hasAttribute('data-typing'),
+    // [gap inside app, gap inside room, computed form padding]
+    composer: roomShown ? [integer(layoutBottom(app) - layoutBottom(line)),
+      integer(layoutBottom(room) - layoutBottom(line)), integer(parseFloat(getComputedStyle(composer).paddingBottom))] : null
+  };
+  probe.remove();
+  const report = 'Rondclave layout v1 ' + JSON.stringify(sizes);
+  fallback.hidden = true;
+  fallback.textContent = '';
+  try {
+    await navigator.clipboard.writeText(report);
+    if (management.open) output.textContent = 'コピーしました';
+  } catch {
+    if (!management.open) return;
+    output.textContent = '下の診断結果をコピーしてください';
+    fallback.textContent = report;
+    fallback.hidden = false;
+  }
+};
+management.addEventListener('close', () => {
+  $('layout-check-result').textContent = $('layout-check-text').textContent = '';
+  $('layout-check-text').hidden = true;
+});
+
 installed.addEventListener('change', fitScreen);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) fitScreen(); });
 fitScreen();
