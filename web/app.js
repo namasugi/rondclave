@@ -411,7 +411,7 @@ function clearToken() {
   $('issued').hidden = true;
 }
 
-let managePanel, titleTimer;
+let managePanel, titleTimer, managementPageEntry;
 const management = $('management'), createDialog = $('create-dialog');
 const inbox = $('notifications');
 const createMotion = sheetMotion($('create'), $('create-grip'), dismissCreate, {
@@ -424,8 +424,11 @@ const inboxMotion = sheetMotion($('inbox-card'), $('inbox-grip'), closeInbox, {
 
 const manageMotion = sheetMotion($('manage-card'), $('manage-grip'), closeManagement, {
   scroll: $('manage-card'), shade: management.querySelector('.layer-shade'), origin: () => $('sidebar-manage'),
-  canBack: () => !!managePanel && managePanel !== 'settings',
-  back: () => showManagement('settings')
+  canBack: () => !!managePanel && managePanel !== 'settings' && !settingsBack.settling,
+  back: {
+    preview: distance => settingsBack.reveal(distance),
+    settle: accepted => settingsBack.settle(accepted)
+  }
 });
 
 // Sheets and rooms are in-page state. There is no synthetic navigation
@@ -448,14 +451,80 @@ const settingsPages = {
   'settings-archive': { title: 'アーカイブ', trigger: 'open-settings-archive', owner: true },
   'settings-data': { title: 'ログとAI投稿', trigger: 'open-settings-data', owner: true }
 };
+// Keep the outgoing child mounted and interactive until the swipe owns
+// the gesture. Then show the inert parent underneath it, without changing
+// the current page or its focus until the turn finishes.
+const settingsBack = installSettingsBack();
+function installSettingsBack() {
+  const pages = $('settings-pages'), parent = $('settings');
+  let child, outgoing, incoming, progress = 0;
+  function cleanup() {
+    if (!child) return;
+    if (outgoing) outgoing.onfinish = null;
+    outgoing?.cancel();
+    incoming?.cancel();
+    outgoing = incoming = null;
+    child.removeAttribute('data-settings-sliding');
+    child.style.removeProperty('translate');
+    parent.style.removeProperty('translate');
+    parent.style.removeProperty('opacity');
+    parent.hidden = managePanel !== 'settings';
+    parent.inert = false;
+    parent.removeAttribute('aria-hidden');
+    pages.removeAttribute('data-settings-settling');
+    child = null;
+    progress = 0;
+  }
+  function frames(value) {
+    return [
+      { translate: value * 100 + '% 0' },
+      { translate: (value - 1) * 17 + '% 0', opacity: .82 + .18 * value }
+    ];
+  }
+  function reveal(distance) {
+    if (reducedInkMotion.matches || !pages.animate || !pages.clientWidth || outgoing) return;
+    if (!child) {
+      child = $(managePanel);
+      managementPageEntry?.cancel();
+      child.setAttribute('data-settings-sliding', '');
+      parent.inert = true;
+      parent.setAttribute('aria-hidden', 'true');
+      parent.hidden = false;
+    }
+    progress = Math.max(0, Math.min(1, distance / pages.clientWidth));
+    const [front, under] = frames(progress);
+    Object.assign(child.style, front);
+    Object.assign(parent.style, under);
+  }
+  function settle(accepted) {
+    const end = accepted ? 1 : 0;
+    function done() {
+      cleanup();
+      if (accepted) showManagement('settings', undefined, false);
+    }
+    if (!child || reducedInkMotion.matches || document.hidden || end === progress) return done();
+    const startFrames = frames(progress), endFrames = frames(end);
+    pages.setAttribute('data-settings-settling', '');
+    const timing = { duration: 110 + 170 * Math.abs(end - progress),
+      easing: 'cubic-bezier(.2,.78,.26,1)', fill: 'forwards' };
+    outgoing = child.animate([startFrames[0], endFrames[0]], timing);
+    incoming = parent.animate([startFrames[1], endFrames[1]], timing);
+    outgoing.onfinish = done;
+  }
+  phone.addEventListener('change', cleanup);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) cleanup(); });
+  return { reveal, settle, reset: cleanup, get settling() { return !!outgoing; } };
+}
 function leaveManagementPage() {
   if (managePanel === 'agents') { clearToken(); clearInvite(); clearAccess(); }
   else if (managePanel === 'settings') { resetProfileForm(); closeProfileEditor(); }
   else if (managePanel === 'settings-archive') roomManagement.leaveArchive();
 }
-function showManagement(next, toolbarSource) {
+function showManagement(next, toolbarSource, animateEntry = true) {
   const page = settingsPages[next];
   if (!me || !page || (page.owner && !isOwner()) || manageMotion.closing || managePanel === next) return;
+  settingsBack.reset();
+  managementPageEntry?.cancel();
   ++pageVersion;
   const previous = managePanel, returning = next === 'settings' && !!previous;
   leaveManagementPage();
@@ -476,14 +545,16 @@ function showManagement(next, toolbarSource) {
       const trigger = $(settingsPages[previous].trigger);
       (trigger?.getClientRects().length ? trigger : title).focus();
     } else title.focus({ preventScroll: true });
-    inkMotion(content, [{ translate: returning ? '-22px 0' : '22px 0', opacity: .36 },
-      { translate: '0 0', opacity: 1 }], 210);
+    if (animateEntry) managementPageEntry = inkMotion(content,
+      [{ translate: returning ? '-22px 0' : '22px 0', opacity: .36 }, { translate: '0 0', opacity: 1 }], 210);
   }
   if (next === 'agents') void run(loadAgents);
   else if (next === 'settings-security') void loadKeys();
   else if (next === 'settings-archive') void roomManagement.loadArchived();
 }
 function clearManagement() {
+  settingsBack.reset();
+  managementPageEntry?.cancel();
   manageMotion.reset();
   if (!managePanel) return;
   ++pageVersion;
@@ -495,6 +566,7 @@ function clearManagement() {
   placeAlert();
 }
 function closeManagement() {
+  settingsBack.reset();
   manageMotion.close(() => {
     clearManagement();
     if (active) void run(() => mark(active));
@@ -6515,6 +6587,11 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
   }
   function cancel() {
     if (closing || !start) return;
+    if (start.goBack) {
+      start = null;
+      back.settle(false);
+      return;
+    }
     if (!start.drag) { start = null; return; }
     const current = presented();
     const alpha = shade ? getComputedStyle(shade).opacity : 1;
@@ -6529,7 +6606,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
   }
   function begin(target, point, time) {
     if (closing || blocked?.() || root.hasAttribute('data-zoomed')) return;
-    const interactive = target.closest('input,textarea,button,select,summary,a,label,[contenteditable],[data-rclv-select],.rclv-select-popup');
+    const interactive = target.closest('input,textarea,button,select,summary,a,label,[contenteditable],[data-rclv-select],.rclv-select-popup,[data-avatar-picker]');
     // Archive rows cover most of the sheet. Let a deliberate side swipe
     // start on a row while leaving taps and the action menu independent.
     const archiveRow = interactive?.matches('.archive-view');
@@ -6554,6 +6631,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
       if (start.goBack || (start.rightward && right >= 14 && right > Math.abs(dy) * 1.3)) {
         start.goBack = true;
         e.preventDefault();
+        back.preview(right);
         return;
       }
       if (!start.downward) {
@@ -6596,7 +6674,8 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mobi
     if (start.goBack) {
       if (e.cancelable) e.preventDefault();
       start = null;
-      if (!blocked?.() && canBack?.() && right >= 52 && right >= Math.abs(dy) * 1.3) back();
+      back.settle(!blocked?.() && mobile.matches && !document.hidden &&
+        canBack?.() && right >= 52 && right >= Math.abs(dy) * 1.3);
       return;
     }
     if (!start.drag) return cancel();

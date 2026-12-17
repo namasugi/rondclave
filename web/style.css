@@ -1052,7 +1052,15 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #inbox-card { min-height:min(154px,var(--panel-height,100%)) }
 
 #manage-card { width:min(724px,100%); height:min(860px,100%); max-height:100% }
-#manage-card .pane { grid-template-rows:minmax(0,1fr); flex:auto; height:auto; background:var(--ink) }
+#settings-pages {
+  display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); flex:1 1 auto;
+  min-height:0; isolation:isolate; overflow:hidden; background:var(--ink);
+}
+#settings-pages > .pane {
+  grid-area:1 / 1; grid-template-rows:minmax(0,1fr); height:auto; background:var(--ink);
+}
+#settings-pages > .pane[data-settings-sliding] { z-index:1; box-shadow:-12px 0 32px #0002 }
+#settings-pages[data-settings-settling] { pointer-events:none }
 #settings-title { margin-block:0 }
 #manage-back { margin-left:-10px; margin-right:6px }
 #inbox-scroll { flex:1 1 auto; padding:16px 24px 8px; overflow:auto; overscroll-behavior:contain; background:var(--ink) }
