@@ -1,6 +1,6 @@
 import { createSignal, flush } from "solid-js";
 import { render } from "@solidjs/web";
-import { quantity, t } from "./i18n";
+import { locale, quantity, t } from "./i18n";
 import { Composer, blankComposer, type ComposerState } from "./composer";
 
 export interface NoticeBadge {
@@ -10,7 +10,7 @@ export interface NoticeBadge {
 }
 export function noticeSummary(key: "notice.title" | "sidebar.open", badge: NoticeBadge) {
   return [t(key), badge.pending ? quantity("notice.pendingCount", badge.pending) : "",
-    badge.update ? t("release.available") : ""].filter(Boolean).join(" · ");
+    badge.update ? t("release.available") : ""].filter(Boolean).join(locale() === "ja" ? "・" : " · ");
 }
 
 type Access = "writer" | "reader" | "archive";
