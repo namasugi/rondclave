@@ -665,7 +665,7 @@ function installSettingsBack() {
   return { reveal, settle, reset: cleanup, get settling() { return !!outgoing; } };
 }
 function leaveManagementPage() {
-  if (settingsView.route() === 'agents') { clearToken(); clearInvite(); clearAccess(); }
+  if (settingsView.route() === 'agents') { clearToken(); clearInvite(); clearAccess(); resetRoomKeys(); }
   else if (settingsView.route() === 'settings') { resetProfileForm(); closeProfileEditor(); }
   else if (settingsView.route() === 'settings-archive') roomManagement.leaveArchive();
 }
@@ -999,6 +999,7 @@ function endSession(message) {
   clearNotice();
   controlNote('');
   clearToken();
+  resetRoomKeys();
   clearAccess();
   appUpdate.reset();
   showBadge(0, 0);
@@ -6285,6 +6286,137 @@ function editAgentName(line, id) {
   field.select();
 }
 
+let roomKeySerial = 0, roomKeyState, roomKeyBusy = false;
+function roomKeyStatus(key, params) {
+  setUiLabel($('room-key-status'), () => key ? t(key, params) : '');
+}
+function hideRoomKeyToken() {
+  $('room-key-token').value = '';
+  $('room-key-issued').hidden = true;
+}
+function resetRoomKeys() {
+  ++roomKeySerial;
+  roomKeyState = undefined;
+  hideRoomKeyToken();
+  $('room-api-keys').open = false;
+  $('room-key-agent').selectedIndex = 0;
+  $('room-key-room').replaceChildren();
+  $('room-key-room').disabled = true;
+  $('room-key-details').hidden = true;
+  roomKeyStatus();
+}
+function syncRoomKeyAgents(list) {
+  const select = $('room-key-agent');
+  const current = select.value;
+  const items = list.filter(a => !a.disabled).map(a => [a.id, a.display_name]);
+  const signature = JSON.stringify(items);
+  if (select.dataset.signature === signature) return;
+  select.dataset.signature = signature;
+  select.replaceChildren(uiOption(() => t("roomKey.chooseAgent"), ''), ...items.map(([id, name]) => new Option(name + ' (@' + id + ')', id)));
+  if (items.some(([id]) => id === current)) select.value = current;
+  else if (current) void run(loadRoomKeyRooms);
+}
+async function loadRoomKeyRooms() {
+  const sequence = ++roomKeySerial;
+  const id = $('room-key-agent').value;
+  const rooms = $('room-key-room');
+  roomKeyState = undefined;
+  rooms.replaceChildren(uiOption(() => t("roomKey.chooseRoom"), ''));
+  rooms.disabled = true;
+  $('room-key-details').hidden = true;
+  hideRoomKeyToken();
+  roomKeyStatus();
+  if (!id || !isOwner()) return;
+  const records = await api('admin_room_key_rooms', {id});
+  if (sequence !== roomKeySerial || !isOwner()) return;
+  if (!Array.isArray(records)) throw new Error('room keys');
+  rooms.append(...records.map(room => new Option(room.name, room.id)));
+  rooms.disabled = !records.length;
+  if (!records.length) roomKeyStatus("roomKey.noRooms");
+}
+function renderRoomKeyStatus(state) {
+  roomKeyState = state;
+  $('room-key-details').hidden = !state;
+  if (!state) return;
+  const permission = $('room-key-permission');
+  permission.querySelector('[value="write"]').disabled = state.room_permission !== 'write';
+  permission.value = state.key?.permission || 'read';
+  $('room-key-revoke').hidden = !state.key;
+  setUiLabel($('room-key-issue'), () => t(state.key ? "roomKey.replace" : "roomKey.issue"));
+  roomKeyStatus(state.key ? "roomKey.active" : "roomKey.none");
+}
+async function loadRoomKey() {
+  const sequence = ++roomKeySerial;
+  const id = $('room-key-agent').value, room_id = $('room-key-room').value;
+  renderRoomKeyStatus();
+  hideRoomKeyToken();
+  roomKeyStatus();
+  if (!room_id || !id || !isOwner()) return;
+  const state = await api('admin_room_key', {id, room_id});
+  if (sequence !== roomKeySerial || !isOwner()) return;
+  if (state?.id !== id || state?.room_id !== room_id) throw new Error('room key');
+  renderRoomKeyStatus(state);
+}
+async function changeRoomKey(issue) {
+  const state = roomKeyState;
+  if (roomKeyBusy || !state || !isOwner() || settingsView.route() !== 'agents') return;
+  if (!$('room-key-issued').hidden) return;
+  if (state.key && !confirm(t(issue ? "roomKey.replacePrompt" : "roomKey.revokePrompt"))) return;
+  const sequence = ++roomKeySerial, session = sessionVersion;
+  const {id, room_id} = state;
+  const body = {id, room_id, expected_key_id: state.key?.key_id ?? null};
+  if (issue) body.permission = $('room-key-permission').value;
+  roomKeyBusy = true;
+  $('room-key-revoke').disabled = $('room-key-issue').disabled = true;
+  try {
+    const result = await api(issue ? 'admin_issue_room_key' : 'admin_revoke_room_key', body);
+    if (session !== sessionVersion || !isOwner()) return;
+    if (sequence !== roomKeySerial || settingsView.route() !== 'agents' || !$('room-api-keys').open || document.hidden) {
+      if (issue && result?.token) notice(t("participants.tokenDiscarded"));
+      return;
+    }
+    if (result?.id !== id || result?.room_id !== room_id || (issue &&
+        (!/^rclv_room_[a-f0-9]{64}$/.test(result.token) || result.key?.permission !== body.permission)) ||
+        (!issue && result.key !== null)) throw new Error('room key');
+    renderRoomKeyStatus({...state, key: result.key});
+    if (issue) {
+      $('room-key-token').value = result.token;
+      $('room-key-issued').hidden = false;
+      $('room-key-copy').focus({preventScroll:true});
+    }
+  } catch (error) {
+    if (session === sessionVersion && sequence === roomKeySerial) {
+      renderRoomKeyStatus();
+      roomKeyStatus(["CONFLICT","FORBIDDEN","NOT_FOUND"].includes(error.code) ? "roomKey.changed" : "roomKey.unconfirmed");
+    }
+  } finally {
+    roomKeyBusy = false;
+    $('room-key-revoke').disabled = $('room-key-issue').disabled = false;
+  }
+}
+$('room-key-agent').onchange = () => run(loadRoomKeyRooms);
+$('room-key-room').onchange = () => run(loadRoomKey);
+$('room-key-issue').onclick = () => run(() => changeRoomKey(true));
+$('room-key-revoke').onclick = () => run(() => changeRoomKey(false));
+$('room-key-dismiss').onclick = () => {
+  hideRoomKeyToken();
+  $('room-key-issue').focus({preventScroll:true});
+};
+$('room-key-copy').onclick = () => run(async () => {
+  const field = $('room-key-token');
+  if (!field.value) return;
+  try { await navigator.clipboard.writeText(field.value); notice(t("common.copied")); }
+  catch { field.focus(); field.select(); }
+}, $('room-key-copy'));
+document.addEventListener('visibilitychange', () => { if (document.hidden) hideRoomKeyToken(); });
+$('room-api-keys').ontoggle = () => {
+  if (!$('room-api-keys').open) {
+    hideRoomKeyToken();
+    return;
+  }
+  if ($('room-key-room').value) void run(loadRoomKey);
+};
+
 async function loadAgents() {
   if (!isOwner()) return;
   const version = ++rosterVersion;
@@ -6295,6 +6427,7 @@ async function loadAgents() {
   drawAccess(access, list);
   if (!inbox.open) showBadge(pendingInvites, managed.pending.length);
   drawManagementAudit(managed.recent);
+  syncRoomKeyAgents(list);
   // Key by the stable ID. A live refresh must not detach an in-progress
   // edit, including when an agent changes its own name at the same time.
   const root = $('roster');

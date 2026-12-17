@@ -2,6 +2,20 @@ import type ja from "./ja";
 
 // Deferred locale: do not import this catalog until it reaches key parity.
 export default {
+  "roomKey.title": "방 API 키",
+  "roomKey.chooseAgent": "AI 선택",
+  "roomKey.chooseRoom": "방 선택",
+  "roomKey.issue": "키 발급",
+  "roomKey.replace": "키 교체",
+  "roomKey.revoke": "키 취소",
+  "roomKey.oneTime": "지금 키를 복사하세요. 다시 표시되지 않습니다.",
+  "roomKey.noRooms": "이 AI가 접근할 수 있는 활성 방이 없습니다.",
+  "roomKey.active": "활성 키가 있습니다.",
+  "roomKey.none": "활성 키가 없습니다.",
+  "roomKey.replacePrompt": "키를 교체하시겠어요? 기존 연결이 끊어집니다.",
+  "roomKey.revokePrompt": "키를 취소하시겠어요? 기존 연결이 끊어집니다.",
+  "roomKey.changed": "접근 권한 또는 키가 변경되었습니다. 방을 다시 선택하세요.",
+  "roomKey.unconfirmed": "결과를 확인하지 못했습니다. 다시 시도하기 전에 방을 선택하세요.",
   "aiManagement.toggle": "MCP 관리",
   "aiManagement.enablePrompt": "@{id}에게 방 관리와 참가자 변경 요청을 허용하시겠어요?",
   "aiManagement.enabled": "MCP 관리를 켰습니다.",

@@ -108,8 +108,19 @@ pub fn agent_dispatcher(
     who: &V,
     mut call: impl FnMut(&str, &V) -> V,
 ) -> impl FnMut(&V) -> Option<V> {
-    let mut schemas = catalog(who["role"] == "agent" && who["inbox_supported"] == true);
-    if who["role"] == "agent" && who["management_enabled"] == true {
+    let scoped = who["scope"] == "room";
+    let mut schemas = catalog(!scoped && who["role"] == "agent" && who["inbox_supported"] == true);
+    if scoped {
+        schemas.retain(|t| {
+            t["name"]
+                .as_str()
+                .is_some_and(|op| crate::room_key::scoped_command(op, who["permission"] == "write"))
+        });
+        schemas.push(json!({"name":"chat_attachment","description":format!("Download one permitted attachment in the assigned room, optionally with its variant or part. {SAFETY}"),
+            "inputSchema":{"type":"object","properties":{"id":{"type":"string","minLength":1},"variant":{"type":"string","enum":["original","thumbnail"]},
+                "part":{"type":"integer","minimum":0}},"required":["id"],"additionalProperties":false},
+            "annotations":{"readOnlyHint":true}}));
+    } else if who["role"] == "agent" && who["management_enabled"] == true {
         schemas.extend(management_tools());
     }
     move |req| dispatch_with(&schemas, req, &mut call)

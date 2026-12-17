@@ -202,8 +202,9 @@ export default {
       if (isCeremony || isSSO) return fail(401, "UNAUTHORIZED");
       if (op === "chat_upload" || op === "chat_cancel_upload") return fail(403, "FORBIDDEN");
       if (maintenance === "owner-only") return fail(503, "UNAVAILABLE");
-      if (!/^Bearer [a-f0-9]{64}$/.test(bearer)) return fail(401, "UNAUTHORIZED");
-      auth = "agent";
+      if (/^Bearer [a-f0-9]{64}$/.test(bearer)) auth = "agent";
+      else if (/^Bearer rclv_room_[a-f0-9]{64}$/.test(bearer)) auth = "room_agent";
+      else return fail(401, "UNAUTHORIZED");
       token = bearer.slice(7);
     } else {
       if (!callback && origin !== url.origin) return fail(403, "FORBIDDEN");
@@ -231,10 +232,10 @@ export default {
     catch (e) { return e instanceof RangeError ? fail(413, "TOO_LONG") : fail(400, "INVALID_INPUT"); }
     try {
       const reply = await hub(env).fetch("https://hub.internal/", {
-        signal: op === "inbox_wait" ? req.signal : undefined,
+        signal: op === "inbox_wait" || (auth === "room_agent" && op === "chat_wait") ? req.signal : undefined,
         method: "POST", redirect: "manual", body: JSON.stringify({ op, args, auth, token, browser, session: isCeremony || isSSO ? session : undefined }),
       });
-      if (op !== "chat_whoami" || auth === "agent" || !reply.ok) return reply;
+      if (op !== "chat_whoami" || ["agent","room_agent"].includes(auth) || !reply.ok) return reply;
       // Identify the web build actually served at this edge, not the Hub ABI.
       const h = new Headers(reply.headers);
       h.set("X-Rondclave-Release", JSON.stringify(webRelease));
@@ -444,10 +445,10 @@ export class Hub extends DurableObject {
           };
           const timer = setTimeout(wake, Math.max(1, deadline - Date.now()));
           this.waiters.add(wake);
-          if (op === "inbox_wait" || museWait) req.signal.addEventListener("abort", wake, { once: true });
+          if (op === "inbox_wait" || museWait || input.auth === "room_agent") req.signal.addEventListener("abort", wake, { once: true });
         });
         // Never let a disconnected poll acquire a full processing lease.
-        if ((op === "inbox_wait" || museWait) && req.signal.aborted) return fail(499, "DISCONNECTED");
+        if ((op === "inbox_wait" || museWait || input.auth === "room_agent") && req.signal.aborted) return fail(499, "DISCONNECTED");
         reply = this.transact(input);
         if (reply.wake) for (const wake of this.waiters) wake();
         if (op === "inbox_wait" && this.dispatchAvailable && reply.commit)

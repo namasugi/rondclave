@@ -175,6 +175,7 @@ fn run(bytes: &[u8]) -> Result<Reply> {
     let auth = match req["auth"].as_str() {
         Some("session") => Auth::Session(token),
         Some("agent") => Auth::Agent(token),
+        Some("room_agent") => Auth::RoomAgent(token),
         Some("owner_session") => Auth::OwnerSession(token),
         Some("sso") if req["owner_only"] == false => Auth::Sso {
             bucket: token,

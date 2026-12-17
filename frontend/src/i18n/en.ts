@@ -3,6 +3,20 @@ import type ja from "./ja";
 import ownerRole from "./owner-role-labels.json";
 
 export default {
+  "roomKey.title": "Room API keys",
+  "roomKey.chooseAgent": "Choose an AI",
+  "roomKey.chooseRoom": "Choose a room",
+  "roomKey.issue": "Issue key",
+  "roomKey.replace": "Replace key",
+  "roomKey.revoke": "Revoke key",
+  "roomKey.oneTime": "Copy this key now. It won’t be shown again.",
+  "roomKey.noRooms": "This AI cannot access any active rooms.",
+  "roomKey.active": "A key is active.",
+  "roomKey.none": "No active key.",
+  "roomKey.replacePrompt": "Replace the key? The current connection will stop.",
+  "roomKey.revokePrompt": "Revoke the key? The current connection will stop.",
+  "roomKey.changed": "Access or the key has changed. Select the room again to check.",
+  "roomKey.unconfirmed": "Couldn’t confirm the result. Select the room again before retrying.",
   "aiManagement.toggle": "MCP management",
   "aiManagement.enablePrompt": "Allow @{id} to manage rooms and request participant changes?",
   "aiManagement.enabled": "MCP management enabled.",

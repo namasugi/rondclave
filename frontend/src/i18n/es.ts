@@ -3,6 +3,20 @@ import type ja from "./ja";
 import ownerRole from "./owner-role-labels.json";
 
 export default {
+  "roomKey.title": "Claves API de sala",
+  "roomKey.chooseAgent": "Elige una IA",
+  "roomKey.chooseRoom": "Elige una sala",
+  "roomKey.issue": "Emitir clave",
+  "roomKey.replace": "Reemplazar clave",
+  "roomKey.revoke": "Revocar clave",
+  "roomKey.oneTime": "Copia esta clave ahora. No se volverá a mostrar.",
+  "roomKey.noRooms": "Esta IA no tiene acceso a ninguna sala activa.",
+  "roomKey.active": "Hay una clave activa.",
+  "roomKey.none": "No hay una clave activa.",
+  "roomKey.replacePrompt": "¿Reemplazar la clave? La conexión actual dejará de funcionar.",
+  "roomKey.revokePrompt": "¿Revocar la clave? La conexión actual dejará de funcionar.",
+  "roomKey.changed": "El acceso o la clave cambiaron. Vuelve a elegir la sala.",
+  "roomKey.unconfirmed": "No se pudo confirmar el resultado. Elige la sala de nuevo antes de reintentar.",
   "aiManagement.toggle": "Gestión por MCP",
   "aiManagement.enablePrompt": "¿Permitir que @{id} gestione salas y solicite cambios de participantes?",
   "aiManagement.enabled": "Gestión por MCP activada.",

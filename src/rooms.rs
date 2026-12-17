@@ -206,6 +206,7 @@ impl Call<'_> {
     // Revoke signed read receipts at both edges of an archive gap. A receipt
     // issued while the room was hidden must not acknowledge restored history.
     fn change_access(&self, room: &str, cost: &mut i64) -> Result<()> {
+        *cost += self.advance_unaffected_room_keys(None, room)?;
         let rows = self.db.query(
             "UPDATE membership SET generation=generation+1
              WHERE role<>'owner' AND id IN (SELECT viewer FROM room_access WHERE room_id=?)
@@ -266,6 +267,7 @@ impl Call<'_> {
                 }
             }
             if deleted || !archived {
+                *cost += self.retire_room_keys(None, Some(room))?;
                 // Once the room is hidden, a normal Room event cannot reach
                 // the old viewers. Snapshot only their IDs, never the content.
                 let mut viewers = vec![OWNER.to_string()];

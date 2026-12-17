@@ -1504,3 +1504,6 @@ fn room_editor_is_owner_only_and_cannot_regrant_a_stale_seat() {
 
 #[path = "access/management.rs"]
 mod management;
+
+#[path = "access/room_key.rs"]
+mod room_key;

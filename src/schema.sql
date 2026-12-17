@@ -257,3 +257,18 @@ CREATE TABLE IF NOT EXISTS management_audit (
   target TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+
+-- Dedicated credentials never create membership or a room permission.
+CREATE TABLE IF NOT EXISTS room_agent_keys (
+  agent_id TEXT NOT NULL REFERENCES membership(id),
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  key_id TEXT NOT NULL UNIQUE,
+  token_hash TEXT NOT NULL UNIQUE,
+  agent_generation INTEGER NOT NULL,
+  parent_token_hash TEXT NOT NULL,
+  permission TEXT NOT NULL CHECK(permission IN ('read','write')),
+  after_seq INTEGER NOT NULL CHECK(after_seq>=0),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(agent_id,room_id)
+);
+CREATE INDEX IF NOT EXISTS room_agent_keys_room ON room_agent_keys(room_id);

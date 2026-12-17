@@ -121,6 +121,8 @@ impl Hub {
             | "manage_room_agents"
             | "manage_archived_rooms"
             | "admin_management"
+            | "admin_room_key_rooms"
+            | "admin_room_key"
             | "admin_agents"
             | "admin_search"
             | "admin_export"

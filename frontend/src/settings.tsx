@@ -193,6 +193,28 @@ function Settings(props: SettingsActions & {
               <summary>{t("aiManagement.audit")}</summary>
               <div id="management-audit-list"></div>
             </details>
+            <details id="room-api-keys" class="access-block">
+              <summary>{t("roomKey.title")}</summary>
+              <label>{t("common.agent")}<select id="room-key-agent" autocomplete="off"></select></label>
+              <label>{t("common.room")}<select id="room-key-room" autocomplete="off" disabled></select></label>
+              <div id="room-key-details" hidden>
+                <label>{t("permission.room")}<select id="room-key-permission" autocomplete="off">
+                  <option value="read">{t("permission.read")}</option>
+                  <option value="write">{t("permission.write")}</option>
+                </select></label>
+                <div class="row">
+                  <button id="room-key-issue" type="button">{t("roomKey.issue")}</button>
+                  <button id="room-key-revoke" class="mini danger" type="button" hidden>{t("roomKey.revoke")}</button>
+                </div>
+              </div>
+              <p id="room-key-status" role="status"></p>
+              <div id="room-key-issued" class="card" hidden>
+                <p>{t("roomKey.oneTime")}</p>
+                <textarea id="room-key-token" aria-label={t("roomKey.title")} readonly rows={3} spellcheck="false" autocomplete="off"></textarea>
+                <div class="row"><button id="room-key-copy" type="button">{t("common.copy")}</button>
+                  <button id="room-key-dismiss" type="button">{t("common.close")}</button></div>
+              </div>
+            </details>
             <section id="agent-inbox" class="access-block" hidden>
               <h2>{t("participants.aiInbox")}</h2>
               <select id="inbox-agent" aria-label={t("participants.inboxWhichAgent")} autocomplete="off"></select>

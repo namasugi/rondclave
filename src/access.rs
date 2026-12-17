@@ -182,6 +182,10 @@ impl Call<'_> {
                         return Err(CONFLICT);
                     }
                 }
+                // Never revive a room credential after a changed/downgraded
+                // grant. Other rooms for this agent are unaffected.
+                self.retire_room_keys(Some(id), Some(room))?;
+                self.advance_unaffected_room_keys(Some(id), room)?;
                 let since = match existing.first() {
                     Some(row) if p != "none" => number(&row["since_seq"])?,
                     _ => self.head()?,

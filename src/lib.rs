@@ -21,6 +21,9 @@ mod muse_web;
 pub mod native;
 mod profile;
 mod receipts;
+mod room_key;
+mod room_scope;
+pub use room_key::is_room_key;
 mod rooms;
 mod sso;
 mod uploads;
@@ -158,6 +161,7 @@ pub enum Auth<'a> {
     OwnerSession(&'a str),
     Session(&'a str),
     Agent(&'a str),
+    RoomAgent(&'a str),
     LocalAdmin,
 }
 // Constructed only after verifying the credential in this transaction.
@@ -270,6 +274,7 @@ impl Call<'_> {
                 }
                 (id, Some(key))
             }
+            Auth::RoomAgent(tok) => return self.room_key_api(tok, op, a),
             Auth::Agent(tok) => {
                 if tok.len() != 64 {
                     return Err(UNAUTH);
@@ -401,6 +406,8 @@ impl Call<'_> {
             "admin_inbox" if self.db.inbox_host().is_some() => self.admin_inbox(a,&state["epoch"],&mut cost)?,
             "admin_invite" | "admin_cancel_invite" | "admin_access" | "admin_member" | "admin_grant" => self.access(op,a)?,
             "admin_approve" => return self.approve(a),
+            "admin_room_key_rooms" | "admin_room_key" | "admin_issue_room_key" | "admin_revoke_room_key" =>
+                self.administer_room_key(session.as_deref(),op,a,&state,&mut cost)?,
             "admin_control" => self.control(a,&state)?,
             "admin_set_agent_management" => self.set_management(session.as_deref(),a,&state,&mut cost)?,
             "admin_management" => self.read_management(a)?,
@@ -460,6 +467,7 @@ impl Call<'_> {
             | "manage_rename_room"
             | "manage_archive_room"
             | "admin_decide_management" => room_change,
+            "admin_issue_room_key" | "admin_revoke_room_key" if cost > 0 => Some(Change::Owner),
             "admin_set_agent_management" | "manage_invite_agent" | "manage_agent_room_access"
                 if cost > 0 =>
             {
@@ -490,7 +498,10 @@ impl Call<'_> {
                 | "admin_member"
                 | "admin_grant"
                 | "admin_decide_management" => true,
-                "manage_archive_room" | "manage_agent_room_access" => cost > 0,
+                "manage_archive_room"
+                | "manage_agent_room_access"
+                | "admin_issue_room_key"
+                | "admin_revoke_room_key" => cost > 0,
                 _ => false,
             };
         Ok(reply)
@@ -622,6 +633,7 @@ impl Call<'_> {
                 json!([id]),
             )?;
             self.clear_management(id)?;
+            self.retire_room_keys(Some(id), None)?;
             if self.db.inbox_host().is_some() {
                 // Revocation or a replacement credential is not an opt-in for the next holder.
                 self.db

@@ -135,7 +135,14 @@ fn run() -> App<()> {
             None if url == DEFAULT => dir.join(format!("agent-{id}.token")),
             _ => return Err("A custom URL requires --credential-file".into()),
         };
-        return bridge(url, id, &read_token(&path)?);
+        secure(&path, false)?;
+        let token = fs::read_to_string(&path)?.trim().to_owned();
+        if !(rondclave::is_room_key(&token)
+            || token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("Expected an agent token or a room API key".into());
+        }
+        return bridge(url, id, &token);
     }
     if command == "init" {
         DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
@@ -548,14 +555,17 @@ fn handle(mut req: Request, state: &Shared) {
         let Some(token) = auth.strip_prefix("Bearer ") else {
             return reject(req, 401, "UNAUTHORIZED");
         };
-        if token.len() != 64
-            || !token
+        if rondclave::is_room_key(token) {
+            Some(Auth::RoomAgent(token))
+        } else if token.len() == 64
+            && token
                 .bytes()
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
         {
+            Some(Auth::Agent(token))
+        } else {
             return reject(req, 401, "UNAUTHORIZED");
         }
-        Some(Auth::Agent(token))
     } else if !same {
         return reject(req, 403, "FORBIDDEN");
     } else if ceremony {

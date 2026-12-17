@@ -3,6 +3,20 @@ import type ja from "./ja";
 import ownerRole from "./owner-role-labels.json";
 
 export default {
+  "roomKey.title": "房间 API 密钥",
+  "roomKey.chooseAgent": "选择 AI",
+  "roomKey.chooseRoom": "选择房间",
+  "roomKey.issue": "签发密钥",
+  "roomKey.replace": "更换密钥",
+  "roomKey.revoke": "撤销密钥",
+  "roomKey.oneTime": "请立即复制。关闭后无法再次显示。",
+  "roomKey.noRooms": "这个 AI 无权访问任何活动房间。",
+  "roomKey.active": "已有有效密钥。",
+  "roomKey.none": "没有有效密钥。",
+  "roomKey.replacePrompt": "更换密钥？当前连接将停止。",
+  "roomKey.revokePrompt": "撤销密钥？当前连接将停止。",
+  "roomKey.changed": "权限或密钥已更改，请重新选择房间。",
+  "roomKey.unconfirmed": "无法确认结果。请重新选择房间再试。",
   "aiManagement.toggle": "MCP 管理",
   "aiManagement.enablePrompt": "允许 @{id} 管理房间并申请更改参与者吗？",
   "aiManagement.enabled": "已启用 MCP 管理。",

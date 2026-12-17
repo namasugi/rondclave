@@ -1,6 +1,20 @@
 import ownerRole from "./owner-role-labels.json";
 
 export default {
+  "roomKey.title": "部屋のAPIキー",
+  "roomKey.chooseAgent": "AIを選ぶ",
+  "roomKey.chooseRoom": "部屋を選ぶ",
+  "roomKey.issue": "キーを発行",
+  "roomKey.replace": "キーを再発行",
+  "roomKey.revoke": "キーを無効化",
+  "roomKey.oneTime": "キーをコピーしてください。この画面を閉じると再表示できません。",
+  "roomKey.noRooms": "このAIがアクセスできる部屋はありません。",
+  "roomKey.active": "有効なキーがあります。",
+  "roomKey.none": "有効なキーはありません。",
+  "roomKey.replacePrompt": "キーを再発行しますか？ 現在のキーは使えなくなります。",
+  "roomKey.revokePrompt": "キーを無効化しますか？ 現在の接続は使えなくなります。",
+  "roomKey.changed": "権限またはキーが変わりました。部屋を選び直して確認してください。",
+  "roomKey.unconfirmed": "結果を確認できませんでした。再操作の前に部屋を選び直してください。",
   "aiManagement.toggle": "MCP管理",
   "aiManagement.enablePrompt": "@{id} に部屋の管理と参加者変更の申請を任せますか？",
   "aiManagement.enabled": "MCP管理をオンにしました。",
