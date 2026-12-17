@@ -514,8 +514,11 @@ def recover(owner, replacement, recovery):
     authenticate(replacement, "#passkey-recover", "recover")
     assert save_recovery(replacement) != recovery
     post(owner, "chat_whoami", status=401)
-    if not owner.locator("#gate").is_visible():
-        sidebar_tap(owner, "#refresh")
+    # A live update may lock the old session at any point after recovery.
+    # Exercise the ordinary periodic check instead of racing to tap Refresh
+    # before that update hides the former owner's controls.
+    owner.bring_to_front()
+    owner.clock.fast_forward(31_000)
     expect(owner.locator("#gate")).to_be_visible()
     post(owner, "begin", mode="recover", token=recovery, status=401)
     authenticate(owner, "#passkey-login", "login", status=401)
