@@ -47,6 +47,20 @@ def exercise(page, session):
         if (holdInk) ink?.pause();
       });
     }""")
+    page.evaluate("""() => {
+      window.roomReveals = [];
+      const title = document.getElementById('title');
+      const observer = new MutationObserver(() => {
+        const label = title.querySelector('.room-title-label[data-title-ink]');
+        const ink = label?.getAnimations()[0];
+        if (!ink || roomReveals.includes(ink)) return;
+        roomReveals.push(ink);
+        // Preserve the opening frame for exact geometry and easing assertions.
+        if (roomReveals.length === 1) ink.pause();
+      });
+      observer.observe(title, {subtree:true, childList:true, attributes:true,
+                               attributeFilter:['data-title-ink']});
+    }""")
     rooms[0].tap()
     pen = rooms[0].locator(".selected-stroke.drawing")
     expect(pen).to_be_visible()
@@ -82,6 +96,23 @@ def exercise(page, session):
     expect(drawer).to_be_hidden()
     expect(title).to_have_text(names[1])
     assert reads == [ids[1]], reads
+    page.wait_for_function("roomReveals.length === 1")
+    expect(title).to_have_accessible_name(names[1])
+    edges = page.evaluate("""async () => {
+      const ink = roomReveals[0];
+      await ink.ready;
+      const label = ink.effect.target;
+      return [0, .5, .98].map(ratio => {
+        ink.currentTime = ratio * ink.effect.getTiming().duration;
+        const css = getComputedStyle(label);
+        return [parseFloat(css.maskPosition), label.getBoundingClientRect().left, +css.opacity];
+      });
+    }""")
+    assert edges[0][0] > edges[1][0] > edges[2][0], edges
+    assert edges[0][1] == edges[1][1] == edges[2][1], edges
+    assert edges[0][2] < edges[1][2] < edges[2][2], edges
+    page.evaluate("roomReveals[0].finish()")
+    expect(title.locator("[data-title-ink]")).to_have_count(0)
     get("#body").fill("下書き")
     get("#body").blur()
     open_sidebar(page)
@@ -94,6 +125,7 @@ def exercise(page, session):
     expect(drawer).to_be_hidden()
     expect(get("#body")).to_have_value("下書き")
     assert reads == [ids[1]], reads
+    page.wait_for_function("roomReveals.length === 2")
     open_sidebar(page)
     assert_mark(settled, "underline", shot=True)
     page.evaluate("() => {inkRandom = .99}")
@@ -122,7 +154,7 @@ def exercise(page, session):
     assert_mark(settled, "underline-sweep", shot=True)
     tiles = get("#rooms .room-tile")
     order = tiles.evaluate_all("rows => rows.map(row => row.dataset.roomId)")
-    tiles.first.locator(".room-order").press("ArrowDown")
+    tiles.first.locator(".room-link").press("Alt+ArrowDown")
     assert tiles.evaluate_all("rows => rows.map(row => row.dataset.roomId)") == [order[1], order[0], *order[2:]]
     assert_mark(settled, "underline-sweep")
 

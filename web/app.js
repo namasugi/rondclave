@@ -87,8 +87,7 @@ const roomInfoView = RondclaveUi.mountRoomInfo($('room-info'), {
 
 const sidebarView = RondclaveUi.mountSidebar($('sidebar'), $('room-drawer'), {
   openRoom: (label, id) => roomDrawer.openLabel(label, id),
-  openMenu: (button, id) => roomManagement.open(id, button),
-  bindOrder: (button, tile, room) => roomOrder.bindHandle(button, tile, room)
+  openMenu: (button, id) => roomManagement.open(id, button)
 });
 
 function isOwner() { return me?.role === 'owner'; }
@@ -491,7 +490,7 @@ function clearToken() {
   $('issued').hidden = true;
 }
 
-let titleTimer, managementPageEntry;
+let titleTimer, roomTitleInk, managementPageEntry;
 const management = $('management'), createDialog = $('create-dialog');
 const inbox = $('notifications');
 const createMotion = sheetMotion($('create'), $('create-grip'), dismissCreate, {
@@ -814,11 +813,44 @@ function installRoomInfo() {
   return { reset, reveal, settle, get visible() { return !info.hidden; }, get turning() { return !!motion; } };
 }
 
+function resetRoomTitle() {
+  clearTimeout(titleTimer);
+  roomTitleInk?.effect.target.removeAttribute('data-title-ink');
+  roomTitleInk?.cancel();
+  roomTitleInk = null;
+  $('title').removeAttribute('data-faded');
+}
+function revealRoomTitle() {
+  resetRoomTitle();
+  titleTimer = setTimeout(() => $('title').setAttribute('data-faded', ''), 5000);
+  const label = $('title').firstElementChild;
+  if (!phone.matches || !label) return;
+  // The same soft leading edge as the settings title, applied to real text:
+  // an ellipsis remains in place, with no duplicate heading or layout shift.
+  roomTitleInk = inkMotion(label, [
+    { opacity: 0, maskPosition: '80% 0%' },
+    { opacity: 1, maskPosition: '0% 0%' }
+  ], 218);
+  const motion = roomTitleInk;
+  if (!motion) return;
+  label.setAttribute('data-title-ink', '');
+  const clean = () => {
+    if (motion !== roomTitleInk) return;
+    label.removeAttribute('data-title-ink');
+    roomTitleInk = null;
+  };
+  motion.finished.then(clean, clean);
+}
+reducedInkMotion.addEventListener('change', () => {
+  if (reducedInkMotion.matches) roomTitleInk?.cancel();
+});
+phone.addEventListener('change', () => {
+  if (!phone.matches) roomTitleInk?.cancel();
+});
+
 function navigate(next, room, seq, { keepDrawer = false } = {}) {
   const stayInDrawer = keepDrawer && (next === 'room' || next === 'welcome') && $('room-drawer').open;
-  clearTimeout(titleTimer);
-  $('title').removeAttribute('data-faded');
-  if (next === 'room') titleTimer = setTimeout(() => $('title').setAttribute('data-faded', ''), 5000);
+  resetRoomTitle();
   roomManagement.close(false);
   const fromDrawer = !stayInDrawer && roomDrawer.reset();
   ++pageVersion;
@@ -1038,8 +1070,7 @@ function drawRooms() {
   const list = $('rooms');
   const focus = document.activeElement?.closest('.room-tile');
   const focusId = focus?.dataset.roomId;
-  const focusType = document.activeElement?.closest('.room-order, .room-order-options') ? '.room-order' :
-    document.activeElement?.matches('.room-more') ? '.room-more' : '.room-link';
+  const focusType = document.activeElement?.matches('.room-more') ? '.room-more' : '.room-link';
   const selector = $('export-room'), previous = selector.value;
   selector.replaceChildren(...rooms.map(r => new Option(r.name, r.id)));
   if (rooms.some(r => r.id === previous)) selector.value = previous;
@@ -1068,7 +1099,9 @@ function installRoomOrder() {
   const announcement = el('p', 'sr-only');
   announcement.setAttribute('role', 'status');
   list.after(announcement);
-  let key, saved = {}, gesture, frame, pendingDraw = false, options, suppressed;
+  const drawer = $('room-drawer');
+  const holdToDrag = 230;
+  let key, saved = {}, gesture, frame, pendingDraw = false, suppressClick = false;
 
   function preferences() {
     const next = me ? 'rondclave.room-order.v1.' + me.id : undefined;
@@ -1097,7 +1130,6 @@ function installRoomOrder() {
     return order.concat([...byID.values()]);
   }
   function display(source) {
-    dismissOptions();
     return [...orderedGroup(source, 'pinned'), ...orderedGroup(source, 'regular')];
   }
   function prune(source) {
@@ -1119,101 +1151,64 @@ function installRoomOrder() {
     remember({ ...preferences(), [name]: order.map(room => room.id) });
     drawRooms();
     announcement.textContent = t("sidebar.moved", { name: room.name, position: number(index + 1) });
-    document.activeElement?.closest('.room-order')?.scrollIntoView({ block: 'nearest' });
     return true;
   }
-  function bindHandle(b, tile, readRoom) {
-    b.onpointerdown = e => {
-      const room = readRoom();
-      suppressed = undefined;
-      if (!e.isPrimary || e.button !== 0 || document.documentElement.hasAttribute('data-zoomed') ||
-          document.querySelector('dialog[open]:not(#room-drawer)') ||
-          e.pointerType === 'touch' && !inAppSwipeArea(e.clientX, drawerEdgeInset())) return;
-      if (options?.button !== b) dismissOptions();
-      gesture = { b, tile, id: room.id, name: group(room), pointer: e.pointerId,
-        startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY };
-      try { b.setPointerCapture(e.pointerId); } catch {}
-    };
-    b.onlostpointercapture = e => { if (gesture?.pointer === e.pointerId) endDrag(); };
-    b.oncontextmenu = e => e.preventDefault();
-    b.onclick = e => {
-      const room = readRoom();
-      if (suppressed === room.id && e.detail) { suppressed = undefined; return; }
-      if (options?.button === b) return dismissOptions(true);
-      dismissOptions();
-      const source = b.getBoundingClientRect();
-      const menu = el('div', 'room-order-options');
-      menu.setAttribute('role', 'group');
-      menu.setAttribute('aria-label', t("sidebar.moveMenu", { name: room.name }));
-      const name = group(room), order = orderedGroup(rooms, name);
-      const at = order.findIndex(r => r.id === room.id);
-      for (const delta of [-1, 1]) {
-        const action = el('button', 'plain');
-        action.type = 'button';
-        action.setAttribute('aria-label', delta < 0 ? t("sidebar.moveUp") : t("sidebar.moveDown"));
-        action.title = action.getAttribute('aria-label');
-        const arrow = icon('down-icon');
-        if (delta < 0) arrow.classList.add('up');
-        action.append(arrow);
-        action.disabled = at + delta < 0 || at + delta >= order.length;
-        action.onclick = () => move(room.id, name, at + delta);
-        menu.append(action);
-      }
-      tile.append(menu);
-      options = { menu, button: b };
-      b.setAttribute('aria-expanded', 'true');
-      if (!e.detail) menu.querySelector('button:not(:disabled)')?.focus();
-      window.RondclaveSurface?.open(menu, source, 185);
-    };
-    b.onkeydown = e => {
-      const room = readRoom();
-      if (!['ArrowUp', 'ArrowDown'].includes(e.key) || e.altKey || e.ctrlKey || e.metaKey) return;
-      e.preventDefault();
-      const name = group(room), order = orderedGroup(rooms, name), at = order.findIndex(r => r.id === room.id);
-      move(room.id, name, at + (e.key === 'ArrowUp' ? -1 : 1));
-    };
-  }
-  function dismissOptions(focus = false) {
-    if (!options) return;
-    const { menu, button } = options;
-    menu.remove();
-    button.setAttribute('aria-expanded', 'false');
-    if (focus) button.focus({ preventScroll: true });
-    options = undefined;
-  }
 
-  function target() {
+  function lift(g) {
+    if (!roomManagement.takePressForReorder(g.id)) return endDrag();
+    const r = g.tile.getBoundingClientRect();
+    g.tiles = [...list.querySelectorAll('.room-tile')].filter(tile => tileGroup(tile) === g.name);
+    g.siblings = g.tiles.filter(tile => tile !== g.tile);
+    if (!g.siblings.length || !r.width) return endDrag();
+    g.dragging = true;
+    g.left = r.left;
+    g.offsetY = g.startY - r.top;
+    const preview = g.preview = el('div', 'room-drag-preview');
+    preview.inert = true;
+    preview.setAttribute('aria-hidden', 'true');
+    preview.style.width = r.width + 'px';
+    const face = g.link.cloneNode(true);
+    face.style.paddingInlineStart = getComputedStyle(g.link).paddingInlineStart;
+    preview.append(face);
+    (drawer.open ? drawer : $('app')).append(preview);
+    g.tile.setAttribute('data-room-dragging', '');
+    panel.setAttribute('data-room-reordering', '');
+    try { g.link.setPointerCapture(g.pointer); } catch {}
+    target();
+  }
+  function target(scroll = true) {
     if (!gesture?.dragging) return;
-    if (list.hidden || !gesture.tile.isConnected || !panel.getClientRects().length) return endDrag();
-    const g = gesture, scroller = getComputedStyle(body).overflowY === 'visible' ? panel : body;
+    const g = gesture;
+    if (list.hidden || !g.tile.isConnected || !panel.getClientRects().length) return endDrag();
+    const scroller = getComputedStyle(body).overflowY === 'visible' ? panel : body;
     const box = scroller.getBoundingClientRect();
     const { tiles, siblings } = g;
-    if (siblings.length) {
+    if (scroll && g.x >= box.left && g.x <= box.right) {
       // Only scroll while the active group extends beyond this edge.
       const top = tiles[0].getBoundingClientRect().top, bottom = tiles.at(-1).getBoundingClientRect().bottom;
-      if (g.x >= box.left && g.x <= box.right) {
-        const factor = Math.max(-1, Math.min(1, g.y < box.top + 36 && top < box.top
-          ? (g.y - box.top - 36) / 36 : g.y > box.bottom - 36 && bottom > box.bottom
-            ? (g.y - box.bottom + 36) / 36 : 0));
-        if (factor) scroller.scrollTop += factor * 16;
-      }
-      let left = 0, right = siblings.length;
-      while (left < right) {
-        const mid = (left + right) >>> 1, b = siblings[mid].getBoundingClientRect();
-        if (g.y < b.top + b.height / 2) right = mid;
-        else left = mid + 1;
-      }
-      g.index = left;
-      const after = left === siblings.length;
-      const mark = after ? siblings.at(-1) : siblings[left];
-      const side = after ? 'after' : 'before';
-      if (g.mark !== mark || mark.dataset.roomDrop !== side) {
-        g.mark?.removeAttribute('data-room-drop');
-        mark.dataset.roomDrop = side;
-        g.mark = mark;
-      }
+      const factor = Math.max(-1, Math.min(1, g.y < box.top + 36 && top < box.top
+        ? (g.y - box.top - 36) / 36 : g.y > box.bottom - 36 && bottom > box.bottom
+          ? (g.y - box.bottom + 36) / 36 : 0));
+      if (factor) scroller.scrollTop += factor * 16;
     }
-    frame = requestAnimationFrame(target);
+    let left = 0, right = siblings.length;
+    while (left < right) {
+      const mid = (left + right) >>> 1, b = siblings[mid].getBoundingClientRect();
+      if (g.y < b.top + b.height / 2) right = mid;
+      else left = mid + 1;
+    }
+    g.index = left;
+    const after = left === siblings.length;
+    const mark = after ? siblings.at(-1) : siblings[left];
+    const side = after ? 'after' : 'before';
+    if (g.mark !== mark || mark.dataset.roomDrop !== side) {
+      g.mark?.removeAttribute('data-room-drop');
+      mark.dataset.roomDrop = side;
+      g.mark = mark;
+    }
+    const nudge = Math.min(15, Math.max(-15, g.x - g.startX));
+    g.preview.style.translate = (g.left + nudge) + 'px ' + (g.y - g.offsetY) + 'px';
+    if (scroll) frame = requestAnimationFrame(target);
   }
   function endDrag(commit = false) {
     if (!gesture) return;
@@ -1222,13 +1217,12 @@ function installRoomOrder() {
     cancelAnimationFrame(frame);
     g.mark?.removeAttribute('data-room-drop');
     g.tile.removeAttribute('data-room-dragging');
-    if (g.dragging) suppressed = g.id;
+    panel.removeAttribute('data-room-reordering');
+    g.preview?.remove();
+    if (g.dragging) suppressClick = true;
     const flush = pendingDraw;
     pendingDraw = false;
-    if (commit) {
-      g.b.focus({ preventScroll: true });
-      if (move(g.id, g.name, g.index)) return;
-    }
+    if (commit && move(g.id, g.name, g.index)) return;
     if (flush) drawRooms();
   }
   function deferDraw(source) {
@@ -1242,55 +1236,87 @@ function installRoomOrder() {
     endDrag();
     return false;
   }
+  // Touch only claims a drag after a short hold plus vertical intent.
+  // A quick vertical flick still belongs to the native sidebar scroller;
+  // a stationary longer hold still opens the room's context menu.
   document.addEventListener('pointerdown', e => {
-    if (gesture && gesture.pointer !== e.pointerId) endDrag();
-    if (!e.target.closest('.room-order,.room-order-options')) dismissOptions();
+    if (gesture) endDrag();
+    if (e.isPrimary) suppressClick = false;
+    const link = e.target.closest?.('#rooms .room-link[aria-keyshortcuts]');
+    if (!link || !e.isPrimary || e.button !== 0 || document.documentElement.hasAttribute('data-zoomed') ||
+        document.querySelector('dialog[open]:not(#room-drawer)') ||
+        e.pointerType === 'touch' && !inAppSwipeArea(e.clientX, drawerEdgeInset())) return;
+    const tile = link.closest('.room-tile');
+    gesture = { link, tile, id: tile.dataset.roomId, name: tileGroup(tile), pointer: e.pointerId,
+      touch: e.pointerType === 'touch', start: e.timeStamp,
+      startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY };
   }, true);
-  document.addEventListener('focusin', e => {
-    if (options && e.target !== options.button && !options.menu.contains(e.target)) dismissOptions();
-  });
+  function position(g, x, y, clock) {
+    g.x = x;
+    g.y = y;
+    if (g.dragging) return;
+    const dx = Math.abs(x - g.startX), dy = Math.abs(y - g.startY);
+    if (Math.hypot(dx, dy) < 7) return;
+    if ((g.touch && clock - g.start < holdToDrag) || dx > dy * 1.35) return endDrag();
+    if (dy >= 7 && dy >= dx * 1.2) lift(g);
+  }
   document.addEventListener('pointermove', e => {
+    if (gesture?.pointer === e.pointerId) position(gesture, e.clientX, e.clientY, e.timeStamp);
+  }, { passive: true });
+  // Changing touch-action mid-contact cannot keep the browser from claiming
+  // a pan. Cancel only a held drag's first touchmove, never an ordinary scroll.
+  list.addEventListener('touchmove', e => {
     const g = gesture;
-    if (g?.pointer !== e.pointerId) return;
-    g.x = e.clientX;
-    g.y = e.clientY;
-    if (!g.dragging) {
-      const dx = Math.abs(g.x - g.startX), dy = Math.abs(g.y - g.startY);
-      if (dx > 10 && dx > dy * 1.3) { suppressed = g.id; return endDrag(); }
-      if (dy < 7) return;
-      dismissOptions();
-      g.tiles = [...list.querySelectorAll('.room-tile')].filter(tile => tileGroup(tile) === g.name);
-      g.siblings = g.tiles.filter(tile => tile !== g.tile);
-      g.dragging = true;
-      g.tile.setAttribute('data-room-dragging', '');
-      target();
-    }
-  });
-  document.addEventListener('pointerup', e => {
-    if (gesture?.pointer !== e.pointerId) return;
-    const g = gesture, limit = panel.getBoundingClientRect();
+    if (!g?.touch || e.touches.length !== 1) return;
+    const point = e.touches[0];
+    position(g, point.clientX, point.clientY, e.timeStamp);
+    if (g.dragging && e.cancelable) e.preventDefault();
+  }, { passive: false });
+  function release(x, y) {
+    const g = gesture;
+    if (!g) return;
+    const limit = panel.getBoundingClientRect();
     if (g.dragging) {
-      g.y = e.clientY;
-      g.x = e.clientX;
-      cancelAnimationFrame(frame);
-      target(); // Use the release position, not a stale animation frame.
+      g.x = x;
+      g.y = y;
+      target(false); // Use the release position, not a stale animation frame.
     }
     endDrag(g.dragging && Number.isInteger(g.index) &&
-      g.x >= limit.left && g.x <= limit.right && g.y >= limit.top && g.y <= limit.bottom);
+      x >= limit.left && x <= limit.right && y >= limit.top && y <= limit.bottom);
+  }
+  document.addEventListener('pointerup', e => {
+    if (gesture?.pointer === e.pointerId) release(e.clientX, e.clientY);
   });
   document.addEventListener('pointercancel', e => { if (gesture?.pointer === e.pointerId) endDrag(); });
+  document.addEventListener('lostpointercapture', e => {
+    if (gesture?.dragging && e.target === gesture.link && gesture.pointer === e.pointerId) endDrag();
+  });
+  list.addEventListener('click', e => {
+    if (!suppressClick || (!e.detail && e.pointerType !== 'touch')) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    suppressClick = false;
+  }, true);
+  list.addEventListener('keydown', e => {
+    const link = e.target.closest('.room-link[aria-keyshortcuts]');
+    if (!link || e.isComposing || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
+        !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    const tile = link.closest('.room-tile'), id = tile.dataset.roomId, name = tileGroup(tile);
+    const at = orderedGroup(rooms, name).findIndex(room => room.id === id);
+    if (move(id, name, at + (e.key === 'ArrowUp' ? -1 : 1))) document.activeElement?.scrollIntoView({ block: 'nearest' });
+  });
   document.addEventListener('keydown', e => {
-    if (e.key !== 'Escape' || !options && !gesture) return;
+    if (e.key !== 'Escape' || !gesture?.dragging) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     endDrag();
-    dismissOptions(true);
   }, true);
-  function reset() { endDrag(); dismissOptions(); }
+  const reset = () => endDrag();
   window.addEventListener('blur', reset);
   document.addEventListener('visibilitychange', reset);
   phone.addEventListener('change', reset);
-  return { deferDraw, display, bindHandle, prune, reset };
+  return { deferDraw, display, prune, reset };
 }
 
 // The same proof-of-intent surface serves posts and rooms. The caller
@@ -2003,6 +2029,11 @@ function installRoomManagement() {
 
   return {
     close, open, available, openArchive, restoreArchive, loadArchived, leaveArchive, focusArchiveOnReturn,
+    takePressForReorder(id) {
+      if (press?.id === id) clearPress();
+      if (actions.dialog.open && actions.dialog.hasAttribute('data-menu') && context?.id === id && !busy) close(false);
+      return !document.querySelector('dialog[open]:not(#room-drawer)');
+    },
     reconcile() {
       placeMenu();
       if (searchKey) {
@@ -4113,7 +4144,7 @@ function installRoomDrawer() {
     const closing = dialog.open || roomInfo.visible;
     let left = dialog.open, right = roomInfo.visible;
     if (dialog.open) {
-      if (!dialog.contains(point) || point.closest('a,pre,.md-table-wrap,input,textarea,select,[contenteditable],.room-order,.room-order-options')) return;
+      if (!dialog.contains(point) || point.closest('a,pre,.md-table-wrap,input,textarea,select,[contenteditable]')) return;
     } else if (roomInfo.visible) {
       if (!point.closest('#room-info') || point.closest(swipeReplyControl + ',summary,label')) return;
     } else {
@@ -4197,7 +4228,10 @@ function installRoomDrawer() {
     initial() { mount(); reveal(1); },
     close() { settle(false); },
     select(room, seq) {
-      if (dialog.open && !active?.archive && room.id === active?.id && !seq) return settle(false);
+      if (dialog.open && !active?.archive && room.id === active?.id && !seq) {
+        revealRoomTitle();
+        return settle(false);
+      }
       const load = openRoom(room, seq, { keepDrawer: true });
       if (dialog.open) settle(false);
       return load;
@@ -4684,7 +4718,10 @@ function renderWindow(view, items) {
 }
 
 function updateRoomMeta(room) {
-  $('title').textContent = room.name;
+  const title = $('title');
+  if (title.textContent !== room.name || !title.firstElementChild) {
+    title.replaceChildren(el('span', 'room-title-label', room.name));
+  }
   $('description').textContent = room.topic;
   roomInfoView.setRoom({
     name: room.name,
@@ -4746,6 +4783,7 @@ async function openRoom(room, seq, options) {
   };
   drawRooms();
   updateRoomMeta(room);
+  revealRoomTitle();
   $('room-info').scrollTop = 0;
   if (!archive) loadRoomParticipants();
   $('archive-return').hidden = !archive;

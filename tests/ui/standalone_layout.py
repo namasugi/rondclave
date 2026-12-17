@@ -90,8 +90,10 @@ def exercise(page, session):
         assert drawer_button["x"] + drawer_button["width"] + 8 <= title["x"] < width / 2
         assert title["x"] + title["width"] + 8 <= info_button["x"]
         expect(get("#title")).to_have_css("text-align", "start")
-        expect(get("#title")).to_have_css("text-overflow", "ellipsis")
-        assert get("#title").evaluate("el => el.scrollWidth > el.clientWidth")
+        # The ink animation clips a separate label, not the header layout box.
+        label = get("#title .room-title-label")
+        expect(label).to_have_css("text-overflow", "ellipsis")
+        assert label.evaluate("el => el.scrollWidth > el.clientWidth")
         assert not any(x in get("#title").evaluate("e => getComputedStyle(e).fontFamily")
                        for x in ("Mincho", "Serif CJK"))
         assert get("#messages article").first.bounding_box()["y"] >= top + 58

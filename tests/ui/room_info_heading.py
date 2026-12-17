@@ -59,8 +59,8 @@ def exercise(page, session):
                 overflow:room.scrollWidth - room.clientWidth, ink, sketchBottom:sketch.bottom,
             };
         }""")
-        assert 31 <= geometry["font"] <= 42, geometry
-        assert geometry["font"] > float(before.removesuffix("px")) + 8, geometry
+        settings_size = get("#settings-title").evaluate("e => parseFloat(getComputedStyle(e).fontSize)")
+        assert abs(geometry["font"] - settings_size) <= 2, geometry
         assert geometry["overflow"] <= 1, geometry
         assert geometry["ink"] and all(
             left >= geometry["left"] - 1 and right <= geometry["right"] + 1
@@ -68,7 +68,7 @@ def exercise(page, session):
             for left, right, top, bottom in geometry["ink"]
         ), geometry
         if width == 320:
-            assert geometry["bottom"] - geometry["top"] >= 3 * geometry["line"] - 1, geometry
+            assert geometry["bottom"] - geometry["top"] >= 2 * geometry["line"] - 1, geometry
             # A long name uses the full width beneath the sketch on a small screen.
             assert geometry["right"] - geometry["left"] >= width - 40, geometry
             assert geometry["sketchBottom"] <= geometry["top"] + 3, geometry

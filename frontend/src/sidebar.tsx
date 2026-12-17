@@ -32,7 +32,6 @@ interface RoomRow {
 interface SidebarActions {
   openRoom(label: HTMLElement, id: string): void;
   openMenu(button: HTMLButtonElement, id: string): void;
-  bindOrder(button: HTMLButtonElement, tile: HTMLElement, room: () => Room): void;
 }
 
 function RoomTile(props: SidebarActions & { row: () => RoomRow; index: () => number }) {
@@ -44,13 +43,13 @@ function RoomTile(props: SidebarActions & { row: () => RoomRow; index: () => num
     room().unread && quantity("sidebar.unread", room().unread!)].filter(Boolean)
     .join(locale() === "ja" ? "・" : " · ");
 
-  let tile!: HTMLDivElement;
   let label!: HTMLSpanElement;
   return (
-    <div class="room-tile" data-room-id={room().id} ref={tile}>
+    <div class="room-tile" data-room-id={room().id}>
       <button class="room-link" type="button" title={title()} aria-label={labelText()}
         data-visibility={room().visibility} data-pinned={room().pinned === true ? "" : undefined}
         aria-current={props.row().ink ? "page" : undefined}
+        aria-keyshortcuts={props.row().hasNeighbor ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
         ref={button => { button.onclick = () => props.openRoom(label, room().id); }}>
         <span class="folio" aria-hidden="true">
           <Show when={room().pinned === true} fallback={String(props.index() + 1).padStart(2, "0")}>
@@ -70,13 +69,6 @@ function RoomTile(props: SidebarActions & { row: () => RoomRow; index: () => num
           <span class="room-unread" aria-hidden="true" />
         </Show>
       </button>
-      <Show when={props.row().hasNeighbor}>
-        <button class="plain room-order" type="button" title={t("sidebar.reorder")}
-          aria-label={t("sidebar.reorderNamed", { name: room().name })} aria-expanded="false" aria-keyshortcuts="ArrowUp ArrowDown"
-          ref={button => props.bindOrder(button, tile, room)}>
-          <i class="room-order-grip" aria-hidden="true" />
-        </button>
-      </Show>
       <Show when={props.row().hasMenu}>
         <button class="plain room-more room-action-access" type="button" data-room-action={room().id}
           aria-label={t("room.namedActions", { name: room().name })} aria-haspopup="dialog" aria-controls="room-actions"
