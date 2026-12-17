@@ -768,17 +768,15 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   --info-gutter:max(clamp(18px,5vw,38px), (100% - 640px) / 2);
 }
 #info-header {
-  position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:6px;
+  position:sticky; top:0; z-index:1;
   --face-roof:var(--roof,0px);
   min-block-size:calc(var(--float-bar) + var(--face-roof));
-  padding:var(--face-roof) var(--info-gutter) 0 max(var(--info-gutter),64px);
   background:var(--ink);
 }
-#info-header h2 { font-size:17px; font-weight:600 }
 #info-content { margin-inline:var(--info-gutter) }
 .room-identity {
   display:grid; grid-template-columns:minmax(0,1fr) clamp(82px,24vw,126px);
-  align-items:center; column-gap:12px; padding:clamp(12px,3vh,30px) 0 24px;
+  align-items:center; column-gap:14px; padding:clamp(8px,2vh,20px) 0 22px;
 }
 .room-caption { align-self:end }
 #context-visibility {
@@ -786,8 +784,11 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   font-size:13px; font-weight:600;
 }
 #context-visibility .icon { width:17px; height:17px }
-#context-name { align-self:start; font-size:clamp(23px,6.3vw,32px); line-height:1.35; text-wrap:balance }
-.room-sketch { grid-area:1 / 2 / 3; width:100%; color:var(--print); rotate:-5deg }
+#context-name {
+  align-self:start; color:var(--print); font-size:clamp(31px,8.5vw,42px);
+  font-weight:700; line-height:1.23; line-break:strict; overflow-wrap:anywhere; text-wrap:balance;
+}
+.room-sketch { grid-area:1 / 2 / 3; align-self:start; width:100%; color:var(--print); rotate:-5deg }
 #context-topic, .room-byline { grid-column:1 / -1; margin-top:10px }
 #context-topic { white-space:pre-wrap; color:var(--print); font-size:15px }
 #context-topic:empty { display:none }
@@ -880,6 +881,10 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 }
 
 @media(max-width:760px) {
+ .room-identity { grid-template-columns:minmax(0,1fr) clamp(61px,20vw,80px) }
+ .room-caption { align-self:center }
+ .room-sketch { grid-area:1 / 2 }
+ #context-name { grid-column:1 / -1; padding-block-start:2px }
  .room-label { padding-block:7px }
  .room-link { min-height:52px; font-size:16px }
  #feed { padding-top:11px }
