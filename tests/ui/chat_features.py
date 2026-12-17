@@ -153,8 +153,9 @@ def exercise(page, session):
     # Retain a file-only draft in its original room, then recover from a lost ACK.
     data = "試験データ\n".encode()
     notes = {"name": "確認.txt", "mimeType": "text/plain", "buffer": data}
+    get("#attach").tap()
     with page.expect_file_chooser() as picker:
-        get("#attach").tap()
+        get("#attach-file").tap()
     picker.value.set_files(notes)
     files = get("#draft-files .file")
     expect(files).to_have_count(1)

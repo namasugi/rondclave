@@ -52,6 +52,7 @@
     <symbol id="reply-icon" viewBox="0 0 24 24"><use href="/ink-icons.svg#reply-icon"/></symbol>
     <symbol id="delete-icon" viewBox="0 0 24 24"><use href="/ink-icons.svg#delete-icon"/></symbol>
     <symbol id="clip-icon" viewBox="0 0 24 24"><use href="/ink-icons.svg#clip-icon"/></symbol>
+    <symbol id="file-icon" viewBox="0 0 24 24"><use href="/ink-icons.svg#file-icon"/></symbol>
     <symbol id="download-icon" viewBox="0 0 24 24"><use href="/ink-icons.svg#download-icon"/></symbol>
     <symbol id="more-icon" viewBox="0 0 24 24"><use href="/ink-icons.svg#more-icon"/></symbol>
     <symbol id="cite-icon" viewBox="0 0 24 24"><use href="/ink-icons.svg#cite-icon"/></symbol>
@@ -216,8 +217,15 @@
             </div>
             <div class="write-line">
               <button id="hide-keys" class="plain" type="button" aria-label="キーボードを閉じる"><svg class="icon"><use href="#down-icon"/></svg></button>
-              <input id="pick" type="file" multiple hidden>
-              <button id="attach" class="plain" type="button" aria-label="ファイルを添付（原本のまま合計20 MiBまで、最大4個）" title="画像・ファイルを添付（原本のまま合計20 MiBまで、最大4個）"><svg class="icon"><use href="#clip-icon"/></svg></button>
+              <div class="attach-anchor">
+                <button id="attach" class="plain" type="button" aria-label="ファイルを添付（原本のまま合計20 MiBまで、最大4個）" title="画像・ファイルを添付（原本のまま合計20 MiBまで、最大4個）" aria-expanded="false" aria-haspopup="menu" aria-controls="attach-menu"><svg class="icon" aria-hidden="true"><use href="#clip-icon"/></svg></button>
+                <div id="attach-menu" role="menu" aria-label="添付方法" hidden>
+                  <button id="attach-media" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#photo-icon"/></svg>写真・動画</button>
+                  <button id="attach-file" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#file-icon"/></svg>ファイル</button>
+                </div>
+                <input id="pick-media" type="file" accept="image/*,video/*" multiple hidden>
+                <input id="pick" type="file" multiple hidden>
+              </div>
               <button id="mention" class="plain" type="button" title="メンション" aria-label="メンション" aria-controls="mention-options" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#mention-icon"/></svg></button>
               <textarea autocomplete="off" enterkeyhint="enter" id="body" aria-label="メッセージを入力" aria-autocomplete="list" aria-controls="mention-options" placeholder="メッセージを入力" rows="1"></textarea>
               <button class="primary" id="send" title="送信（⌘ / Ctrl + Enter）" aria-keyshortcuts="Meta+Enter Control+Enter" disabled><span>送信</span><svg class="icon" aria-hidden="true"><use href="#send-icon"/></svg></button>

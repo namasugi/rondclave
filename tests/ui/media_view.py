@@ -121,8 +121,9 @@ def exercise(page, session):
     sidebar_tap(page, ".room-link")
     layout(page, 320, 568)
     originals = [(e2e.ROOT / "web" / name).read_bytes() for name in ("icon-512.png", "icon-maskable.png")]
+    get("#attach").tap()
     with page.expect_file_chooser() as picker:
-        page.tap("#attach")
+        get("#attach-file").tap()
     picker.value.set_files({"name": "旅.png", "mimeType": "image/png", "buffer": originals[0]})
     assert not paste(get("#body"), {
         "name": "街.png", "type": "image/png", "data": base64.b64encode(originals[1]).decode()

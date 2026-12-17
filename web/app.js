@@ -579,6 +579,7 @@ function navigate(next, room, seq, { keepDrawer = false } = {}) {
   stopReplyGesture();
   clearReplyAlignment();
   window.RondclaveMedia?.close();
+  closeAttachmentMenu();
   closeMentions();
   releasePreviews(active);
   if (active) {
@@ -670,6 +671,10 @@ document.addEventListener('keydown', e => {
   }
   if (document.querySelector('dialog[open]')) return;
   if (e.key === 'Escape') {
+    if (!attachmentMenu.hidden) {
+      e.preventDefault();
+      return closeAttachmentMenu(true);
+    }
     if (candidates.length) closeMentions();
     else if (swipe) dismissSwipe();
     else if (document.querySelector('.action-menu')) closeActions(true);
@@ -2358,11 +2363,100 @@ function addFiles(files) {
   drawFiles(draft);
   updateComposer();
 }
-$('attach').onclick = () => $('pick').click();
-$('pick').onchange = () => {
-  addFiles(Array.from($('pick').files));
-  $('pick').value = '';
+const attachmentMenu = $('attach-menu');
+const attachmentTrigger = $('attach');
+const attachmentAnchor = attachmentTrigger.parentElement;
+const attachmentActions = [...attachmentMenu.querySelectorAll('button')];
+let attachmentLayout;
+
+function closeAttachmentMenu(restore = false) {
+  if (attachmentMenu.hidden) return;
+  const restoreTrigger = restore && attachmentMenu.contains(document.activeElement);
+  attachmentMenu.hidden = true;
+  attachmentTrigger.setAttribute('aria-expanded', 'false');
+  if (restoreTrigger && !attachmentTrigger.disabled) attachmentTrigger.focus({ preventScroll: true });
+}
+
+function fitAttachmentMenu() {
+  if (attachmentMenu.hidden || attachmentLayout !== undefined) return;
+  attachmentLayout = requestAnimationFrame(() => {
+    attachmentLayout = undefined;
+    if (attachmentMenu.hidden) return;
+    const room = $('room');
+    if (!canWrite(active?.room) || !room.getClientRects().length || room.inert ||
+        $('room-drawer').open || roomInfo.visible) return closeAttachmentMenu();
+    const top = Math.max(room.getBoundingClientRect().top, window.visualViewport?.offsetTop || 0);
+    const safe = parseFloat(getComputedStyle($('app')).paddingTop) || 0;
+    const space = attachmentAnchor.getBoundingClientRect().top - top - safe - 14;
+    attachmentMenu.style.setProperty('--attach-space', Math.max(0, space) + 'px');
+  });
+}
+
+function openAttachmentMenu(focus) {
+  if (!canWrite(active?.room) || attachmentTrigger.disabled) return;
+  closeMentions();
+  closeActions();
+  attachmentMenu.hidden = false;
+  attachmentTrigger.setAttribute('aria-expanded', 'true');
+  fitAttachmentMenu();
+  focus?.focus({ preventScroll: true });
+}
+attachmentTrigger.onclick = e => {
+  if (!attachmentMenu.hidden) return closeAttachmentMenu();
+  openAttachmentMenu(e.detail === 0 && document.activeElement === attachmentTrigger ? attachmentActions[0] : null);
 };
+attachmentTrigger.onkeydown = e => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault();
+  openAttachmentMenu(attachmentActions[e.key === 'ArrowDown' ? 0 : attachmentActions.length - 1]);
+};
+attachmentMenu.onkeydown = e => {
+  if (e.key === 'Tab') return closeAttachmentMenu(true);
+  const i = attachmentActions.indexOf(document.activeElement);
+  const n = attachmentActions.length;
+  const next = { ArrowDown: (i + 1) % n, ArrowUp: (i + n - 1) % n, Home: 0, End: n - 1 }[e.key];
+  if (!Number.isInteger(next)) return;
+  e.preventDefault();
+  attachmentActions[next].focus();
+};
+
+// The browser can move focus on pointerdown (or a compatibility mousedown)
+// before click. Don't blur an already-focused composer just to show this menu.
+function preserveAttachmentFocus(e) {
+  if (e.button === 0 && document.activeElement === $('body')) e.preventDefault();
+}
+for (const event of ['pointerdown', 'mousedown']) attachmentAnchor.addEventListener(event, preserveAttachmentFocus);
+document.addEventListener('pointerdown', e => {
+  if (!attachmentAnchor.contains(e.target)) closeAttachmentMenu();
+});
+document.addEventListener('focusin', e => {
+  if (e.target !== $('body') && !attachmentAnchor.contains(e.target)) closeAttachmentMenu();
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden) closeAttachmentMenu(); });
+const attachmentResize = new ResizeObserver(fitAttachmentMenu);
+attachmentResize.observe($('room'));
+attachmentResize.observe(attachmentAnchor);
+window.visualViewport?.addEventListener('resize', fitAttachmentMenu);
+window.visualViewport?.addEventListener('scroll', fitAttachmentMenu);
+window.addEventListener('resize', fitAttachmentMenu);
+
+for (const [buttonID, pickerID] of [['attach-media', 'pick-media'], ['attach-file', 'pick']]) {
+  const picker = $(pickerID);
+  let originDraft;
+  $(buttonID).onclick = () => {
+    if (!canWrite(active?.room) || attachmentTrigger.disabled || attachmentMenu.hidden) return;
+    originDraft = active.draft;
+    closeAttachmentMenu(true);
+    // Keep this in the original click's activation for the platform picker.
+    picker.click();
+  };
+  picker.onchange = () => {
+    if (!originDraft || originDraft === active?.draft) addFiles(Array.from(picker.files));
+    originDraft = undefined;
+    picker.value = '';
+  };
+  picker.addEventListener('cancel', () => { originDraft = undefined; });
+}
 $('body').onpaste = e => {
   if (!e.clipboardData || $('body').readOnly) return;
   const files = Array.from(e.clipboardData.files);
@@ -4014,7 +4108,8 @@ function updateComposer() {
   $('cancel-reply').setAttribute('aria-label', draft.quote ? '引用を取り消す' : '返信を取り消す');
   const locked = !canWrite(active.room) || !!draft.attempt || !!draft.sending;
   $('body').readOnly = locked;
-  for (const button of all('#cancel-reply, #attach, #pick, #mention, .remove-file')) button.disabled = locked;
+  for (const button of all('#cancel-reply, #attach, #pick, #pick-media, #mention, .remove-file')) button.disabled = locked;
+  if (locked) closeAttachmentMenu();
   $('send-error').hidden = !draft.attempt || !!draft.sending;
   if (!$('send-error').hidden) $('draft-tray').scrollTop = $('send-error').offsetTop - $('draft-tray').offsetTop;
   $('send').querySelector('span').textContent = draft.sending ? '送信中' : draft.attempt ? '再試行' : '送信';
@@ -4025,10 +4120,10 @@ function updateComposer() {
   $('send').disabled = !canWrite(active.room) || !!draft.sending || n > 8000 || empty || (!draft.attempt && !!control.storage_full);
 }
 let composing = false;
-$('body').oncompositionstart = () => { composing = true; closeMentions(); };
+$('body').oncompositionstart = () => { composing = true; closeAttachmentMenu(); closeMentions(); };
 $('body').oncompositionend = () => { composing = false; updateComposer(); void suggest(); };
 $('body').onblur = () => { composing = false; };
-$('body').oninput = () => { updateComposer(); void suggest(); };
+$('body').oninput = () => { closeAttachmentMenu(); updateComposer(); void suggest(); };
 $('body').onkeydown = e => {
   if (composing || e.isComposing || e.keyCode === 229) return;
   if (candidates.length && !e.metaKey && !e.ctrlKey && !e.shiftKey) {

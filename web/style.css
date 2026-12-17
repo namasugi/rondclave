@@ -275,6 +275,31 @@ main { position:relative; grid-area:main; background:var(--ink) }
 .quote.explicit { white-space: normal; overflow-wrap: anywhere; border-left: 4px double var(--accent); color: var(--text); background: var(--spot); padding-block: 8px }
 .mention { overflow-wrap: anywhere; color: var(--accent); font-weight: 600 }
 #mention .icon, #attach .icon { width: 22px; height: 22px }
+.attach-anchor { position: relative; display: flex; flex: none }
+#attach-menu {
+  position: absolute; z-index: 3; inset: auto auto calc(100% + 8px) -4px;
+  display: grid; gap: 1px; width: 178px; max-height: var(--attach-space, 108px);
+  padding: 4px; overflow: auto; overscroll-behavior: contain;
+  border-radius: 15px 9px 14px 9px / 10px 14px 11px 14px;
+  background: var(--tile); box-shadow: 0 7px 26px var(--board-shadow), 0 1px 3px var(--board-shadow);
+  transform-origin: 26px bottom;
+}
+#attach-menu button {
+  min-height: 44px; width: 100%; justify-content: flex-start; gap: 11px;
+  padding: 6px 11px; border: 0; border-radius: 10px 7px 9px 7px;
+  background: transparent; color: var(--print); white-space: nowrap;
+}
+#attach-menu button:first-child { background: var(--paper) }
+#attach-menu button:active { background: var(--hover) }
+#attach-menu button .icon { width: 22px; height: 22px; color: var(--good) }
+#attach-menu button:focus-visible { outline-offset: -3px }
+@media (prefers-reduced-motion: no-preference) {
+  #attach-menu:not([hidden]) { animation: spread-attachment .19s cubic-bezier(.18,.8,.26,1) }
+  @keyframes spread-attachment {
+    from { opacity: 0; transform: translateY(5px) scale(.86,.72) rotate(-2deg) }
+    to { opacity: 1; transform: none }
+  }
+}
 .mentions, .reactions, #draft-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 }
 #mention-options {
   position: absolute; bottom: 0; grid-area: -3 / 1 / -2 / -1; margin: 0 var(--gutter);
@@ -840,7 +865,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 #avatar-status { color:var(--accent) }
 
 /* The mark moves, not the hit area. Keep the selected silhouette without motion. */
-:is(.plain,.more):active:not(:disabled), :is(.more,#mention)[aria-expanded="true"] {
+:is(.plain,.more):active:not(:disabled), :is(.more,#mention,#attach)[aria-expanded="true"] {
   color:var(--accent); background:var(--red-dim);
 }
 :is(#home,#identity,.room-link,.hit,.mention-option,.post-actions button):focus-visible { outline-offset:-3px }
