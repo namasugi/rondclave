@@ -13,7 +13,11 @@ node scripts/worker-notices.mjs
 node scripts/stamp-web-release.mjs
 cp web/muse-service.js cloud/build/muse-service.js.txt
 cp web/muse-setup.js cloud/build/muse-setup.js.txt
-cp web/access.js cloud/build/access.js.txt
+{
+    cat web/locale-boot.js
+    printf '\n'
+    cat web/access.js
+} > cloud/build/access.js.txt
 cp web/media.js cloud/build/media.js.txt
 cp web/theme.js cloud/build/theme.js.txt
 cp web/select.js cloud/build/select.js.txt

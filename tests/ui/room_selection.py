@@ -68,10 +68,12 @@ def exercise(page, session):
     expect(pen).to_have_count(0)
     assert_mark(drawing, "underline-dry")
     same = page.evaluate_handle("() => ink")
+    keyed_row = rooms[1].element_handle()
     # A server-driven list repaint keeps the same pen and running animation.
     e2e.post("chat_create_room", {"name": "新着", "client_room_id": "repaint"})
     page.evaluate("() => refresh()")
     expect(get("#rooms")).to_contain_text("新着")
+    assert rooms[1].evaluate("(row, existing) => row === existing", keyed_row)
     assert_mark(drawing, "underline-dry")
     assert same.evaluate("animation => animation.effect.target === document.querySelector('.drawing')")
     rooms[1].tap()

@@ -1,1 +1,5 @@
 export { mountSettings, settingsPages } from "./settings";
+export { mountSidebar } from "./sidebar";
+export { applyLocaleToDocument, dateTime, languageNames, locale, number, t } from "./i18n";
+export { mountChatShell } from "./chat-shell";
+export { mountAuth } from "./auth";

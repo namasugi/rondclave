@@ -257,6 +257,7 @@ fn web_release() -> &'static str {
             SOLID_UI.as_bytes(),
             WEB_APP.as_bytes(),
             include_bytes!("../web/index.html"),
+            include_bytes!("../web/locale-boot.js"),
             include_bytes!("../web/access.js"),
             include_bytes!("../web/style.css"),
             include_bytes!("../web/select.css"),
@@ -405,7 +406,12 @@ fn handle(mut req: Request, state: &Shared) {
             ),
             "/access.js" => (
                 "text/javascript; charset=utf-8",
-                include_bytes!("../web/access.js"),
+                concat!(
+                    include_str!("../web/locale-boot.js"),
+                    "\n",
+                    include_str!("../web/access.js"),
+                )
+                .as_bytes(),
             ),
             "/app.js" => {
                 let script = format!(

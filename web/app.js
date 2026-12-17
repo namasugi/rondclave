@@ -4,6 +4,7 @@
 // cursors, pause epochs and identities. Never render participant content as HTML.
 const $ = id => document.getElementById(id);
 const all = selector => document.querySelectorAll(selector);
+const { t, dateTime } = RondclaveUi;
 const stamp = new Intl.DateTimeFormat('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const clock = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit' });
 const calendarDay = new Intl.DateTimeFormat('ja-JP', { month: 'long', day: 'numeric', weekday: 'short' });
@@ -38,7 +39,7 @@ let sessionVersion = 0;
 let me, control, active, createAttempt, timer;
 let controlVersion = 0, controlBusy = false, controlKnown = false, requestedPause;
 let creating = false, pageVersion = 0;
-let rooms = [], page = 'welcome', syncVersion = 0, rosterVersion = 0;
+let rooms = [], syncVersion = 0, rosterVersion = 0;
 
 function releaseFrom(value) {
   if (typeof value === 'string') {
@@ -48,11 +49,22 @@ function releaseFrom(value) {
     typeof value.build === 'string' && /^[0-9a-f]{64}$/.test(value.build) ? value : null;
 }
 
+
+RondclaveUi.applyLocaleToDocument();
+RondclaveUi.mountAuth($('gate'));
+const chatShell = RondclaveUi.mountChatShell($('split').querySelector('main'));
+
 // Render stable settings DOM before binding the existing device and form controllers.
 const settingsPages = RondclaveUi.settingsPages;
 const settingsView = RondclaveUi.mountSettings($('management'), {
   open: next => showManagement(next),
   close: () => closeManagement()
+});
+
+const sidebarView = RondclaveUi.mountSidebar($('sidebar'), {
+  openRoom: (label, id) => roomDrawer.openLabel(label, id),
+  openMenu: (button, id) => roomManagement.open(id, button),
+  bindOrder: (button, tile, room) => roomOrder.bindHandle(button, tile, room)
 });
 
 function isOwner() { return me?.role === 'owner'; }
@@ -524,7 +536,7 @@ function installSettingsHeading() {
     incoming.onfinish = () => { if (next === label.textContent) reset(); };
   }
   function set(nextPage, animate) {
-    const next = settingsPages[nextPage].title;
+    const next = t(settingsPages[nextPage].title);
     if (animate) stage(next, 218);
     settingsView.setRoute(nextPage);
     if (layers && (layers.next !== next || layers.incoming.playState === 'finished')) reset();
@@ -590,7 +602,7 @@ function installSettingsBack() {
     pages.setAttribute('data-settings-settling', '');
     const timing = { duration: 110 + 170 * Math.abs(end - progress),
       easing: 'cubic-bezier(.2,.78,.26,1)', fill: 'forwards' };
-    if (accepted) settingsHeading.stage(settingsPages.settings.title, timing.duration);
+    if (accepted) settingsHeading.stage(t(settingsPages.settings.title), timing.duration);
     outgoing = child.animate([startFrames[0], endFrames[0]], timing);
     incoming = parent.animate([startFrames[1], endFrames[1]], timing);
     outgoing.onfinish = done;
@@ -771,7 +783,6 @@ function navigate(next, room, seq, { keepDrawer = false } = {}) {
   }
   const draft = active?.archive ? null : active?.draft;
   if (draft && !draft.body && !draft.reply && !draft.quote && !draft.files.length && !draft.attempt) drafts.delete(active.id);
-  page = next;
   active = null;
   $('archive-return').hidden = true;
   $('open-drawer').hidden = false;
@@ -780,7 +791,7 @@ function navigate(next, room, seq, { keepDrawer = false } = {}) {
   $('speaker-history').hidden = true;
   roomInfo.reset();
   $('split').dataset.page = next;
-  all('main > section').forEach(s => { s.hidden = s.id !== next; });
+  chatShell.show(next);
   if (!stayInDrawer && phone.matches && next !== 'welcome' && !$('create').hidden) editRoom(false);
   drawRooms();
   if (next === 'search') $('query').focus();
@@ -788,7 +799,7 @@ function navigate(next, room, seq, { keepDrawer = false } = {}) {
 }
 
 $('home').onclick = () => {
-  if (page === 'welcome') return roomDrawer.close();
+  if (chatShell.page() === 'welcome') return roomDrawer.close();
   navigate('welcome');
 };
 $('bell').onclick = $('review-invites').onclick = openInbox;
@@ -837,9 +848,6 @@ searchToggle.onclick = () => {
   setSidebarSearch(open, !open);
 };
 $('filter-form').addEventListener('submit', e => e.preventDefault());
-$('room-drawer').addEventListener('close', () => {
-  if (!$('room-drawer').open) setSidebarSearch(false);
-});
 document.addEventListener('keydown', e => {
   if (!me || e.isComposing || composing || e.defaultPrevented) return;
   if (e.key === 'Escape' && sidebar.hasAttribute('data-searching') &&
@@ -938,7 +946,7 @@ function returnTarget() {
   return {
     forgetText() { text = ''; },
     async open() {
-      if (active || page !== 'welcome' || !sameViewer()) return;
+      if (active || chatShell.page() !== 'welcome' || !sameViewer()) return;
       const room = rooms.find(r => r.id === roomId);
       if (!room) return;
       const session = sessionVersion;
@@ -979,43 +987,24 @@ function drawRooms() {
   const focusId = focus?.dataset.roomId;
   const focusType = document.activeElement?.closest('.room-order, .room-order-options') ? '.room-order' :
     document.activeElement?.matches('.room-more') ? '.room-more' : '.room-link';
-  list.replaceChildren();
-  $('room-count').textContent = rooms.length;
   const selector = $('export-room'), previous = selector.value;
   selector.replaceChildren(...rooms.map(r => new Option(r.name, r.id)));
   if (rooms.some(r => r.id === previous)) selector.value = previous;
   $('markdown').disabled = !rooms.length || selector.disabled;
-  if (!rooms.length) list.append(el('p', '', 'まだ部屋がありません。'));
   const ordered = roomOrder.display(rooms);
-  for (const [index, room] of ordered.entries()) {
-    const b = roomDrawer.link('room-link', room);
-    const number = el('span', 'folio', String(index + 1).padStart(2, '0'));
-    number.setAttribute('aria-hidden', 'true');
-    if (room.pinned === true) {
-      b.dataset.pinned = '';
-      number.replaceChildren(icon('pin-icon'));
-    }
-    b.dataset.visibility = room.visibility;
-    b.title = scope(room) + '・' + room.name + (canWrite(room) ? '' : '（閲覧のみ）');
-    b.setAttribute('aria-label', b.title + (room.pinned ? '・ピン留め済み' : '') + (room.unread ? '・未読' + room.unread + '件' : ''));
-    b.prepend(number);
-    if (room.visibility === 'private') b.append(icon('lock-icon'));
-    if (room.unread > 0) {
-      const unread = el('span', 'room-unread');
-      unread.setAttribute('aria-hidden', 'true');
-      b.append(unread);
-    }
-    const tile = el('div', 'room-tile');
-    tile.dataset.roomId = room.id;
-    tile.append(b);
+  sidebarView.update(ordered.map((room, index) => {
     const sameGroup = peer => peer && (peer.pinned === true) === (room.pinned === true);
-    const neighbors = sameGroup(ordered[index - 1]) || sameGroup(ordered[index + 1]);
-    if (neighbors) tile.append(roomOrder.handle(room, tile));
-    if (roomManagement.available(room)) tile.append(roomManagement.menuButton(room));
-    list.append(tile);
-    if (room.id === focusId && !list.hidden) {
-      (tile.querySelector(focusType) || b).focus({ preventScroll: true });
-    }
+    const title = scope(room) + '・' + room.name + (canWrite(room) ? '' : '（閲覧のみ）');
+    return { room, title,
+      label: title + (room.pinned ? '・ピン留め済み' : '') + (room.unread ? '・未読' + room.unread + '件' : ''),
+      ink: room.id === active?.id ? roomDrawer.currentInk() : undefined,
+      hasNeighbor: !!(sameGroup(ordered[index - 1]) || sameGroup(ordered[index + 1])),
+      hasMenu: roomManagement.available(room) };
+  }));
+  if (focusId && !list.hidden) {
+    const tile = [...list.querySelectorAll('.room-tile')].find(node => node.dataset.roomId === focusId);
+    const target = tile?.querySelector(focusType) || tile?.querySelector('.room-link');
+    if (target && target !== document.activeElement) target.focus({ preventScroll: true });
   }
   roomManagement.reconcile();
 }
@@ -1082,17 +1071,9 @@ function installRoomOrder() {
     document.activeElement?.closest('.room-order')?.scrollIntoView({ block: 'nearest' });
     return true;
   }
-  function indicator(room, tile) {
-    const b = el('button', 'plain room-order');
-    b.type = 'button';
-    b.title = 'ドラッグで並べ替え';
-    b.setAttribute('aria-label', room.name + 'を並べ替え');
-    b.setAttribute('aria-expanded', 'false');
-    b.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown');
-    const grip = el('i', 'room-order-grip');
-    grip.setAttribute('aria-hidden', 'true');
-    b.append(grip);
+  function bindHandle(b, tile, readRoom) {
     b.onpointerdown = e => {
+      const room = readRoom();
       suppressed = undefined;
       if (!e.isPrimary || e.button !== 0 || document.documentElement.hasAttribute('data-zoomed') ||
           document.querySelector('dialog[open]:not(#room-drawer)') ||
@@ -1105,6 +1086,7 @@ function installRoomOrder() {
     b.onlostpointercapture = e => { if (gesture?.pointer === e.pointerId) endDrag(); };
     b.oncontextmenu = e => e.preventDefault();
     b.onclick = e => {
+      const room = readRoom();
       if (suppressed === room.id && e.detail) { suppressed = undefined; return; }
       if (options?.button === b) return dismissOptions(true);
       dismissOptions();
@@ -1131,12 +1113,12 @@ function installRoomOrder() {
       if (!e.detail) menu.querySelector('button:not(:disabled)')?.focus();
     };
     b.onkeydown = e => {
+      const room = readRoom();
       if (!['ArrowUp', 'ArrowDown'].includes(e.key) || e.altKey || e.ctrlKey || e.metaKey) return;
       e.preventDefault();
       const name = group(room), order = orderedGroup(rooms, name), at = order.findIndex(r => r.id === room.id);
       move(room.id, name, at + (e.key === 'ArrowUp' ? -1 : 1));
     };
-    return b;
   }
   function dismissOptions(focus = false) {
     if (!options) return;
@@ -1255,7 +1237,7 @@ function installRoomOrder() {
   window.addEventListener('blur', reset);
   document.addEventListener('visibilitychange', reset);
   phone.addEventListener('change', reset);
-  return { deferDraw, display, handle: indicator, prune, reset };
+  return { deferDraw, display, bindHandle, prune, reset };
 }
 
 // The same proof-of-intent surface serves posts and rooms. The caller
@@ -1921,7 +1903,7 @@ function installRoomManagement() {
   }
 
   return {
-    close, menuButton, available, loadArchived, leaveArchive, focusArchiveOnReturn,
+    close, open, menuButton, available, loadArchived, leaveArchive, focusArchiveOnReturn,
     reconcile() {
       placeMenu();
       if (searchKey) {
@@ -3955,7 +3937,7 @@ function installRoomDrawer() {
     settledInk = { id, ink };
     // Re-selecting the active room closes the drawer without redrawing its rows.
     // Keep the completed mark there too, without resetting the list or the feed.
-    if (id === active?.id) panel.querySelector('.room-link[aria-current] .selected-stroke use')?.setAttribute('href', '#' + ink);
+    if (id === active?.id) sidebarView.markCurrent(id, ink);
     return roomDrawer.select(allowed, seq);
   }
   function mount() {
@@ -3988,6 +3970,9 @@ function installRoomDrawer() {
     stop();
     if (!dialog.open) return false;
     roomOrder.reset();
+    // Clear the departing drawer's search before returning its live nodes.
+    // A queued native close event could otherwise clear a new desktop search.
+    setSidebarSearch(false);
     dialog.close();
     $('split').prepend(panel, $('notices'));
     opener.setAttribute('aria-expanded', 'false');
@@ -4023,7 +4008,7 @@ function installRoomDrawer() {
   function eligible() {
     return me && phone.matches && !document.hidden && !roomInfo.turning &&
       !document.querySelector('dialog[open]:not(#room-drawer), .action-menu') &&
-      (active || page === 'welcome' || dialog.open) && !swipe?.open && !composing && !candidates.length &&
+      (active || chatShell.page() === 'welcome' || dialog.open) && !swipe?.open && !composing && !candidates.length &&
       !document.documentElement.hasAttribute('data-zoomed') && getSelection()?.isCollapsed;
   }
   function finishTurn(open) {
@@ -4125,7 +4110,8 @@ function installRoomDrawer() {
   shade.onclick = () => settle(false);
   dialog.oncancel = e => { e.preventDefault(); settle(false); };
   return {
-    reset, link,
+    reset, link, currentInk,
+    openLabel: (label, id) => run(() => choose(label, 'room-link', id)),
     initial() { mount(); reveal(1); },
     close() { settle(false); },
     select(room, seq) {
@@ -4407,7 +4393,7 @@ function exposedPosts(view) {
 
 async function syncReads(view) {
   if (view !== active || view.archive || !view.loaded || !visible() || document.visibilityState !== 'visible' ||
-      page !== 'room' || roomInfo.visible || document.querySelector('dialog[open]')) return;
+      chatShell.page() !== 'room' || roomInfo.visible || document.querySelector('dialog[open]')) return;
   if (view.reading) { view.checkAgain = true; return; }
   const seqs = exposedPosts(view);
   if (!seqs.length) return;
@@ -4958,7 +4944,7 @@ $('find').onsubmit = event => {
   const version = pageVersion, snapshot = syncVersion;
   void run(async () => {
     const res = await api(isOwner() ? 'admin_search' : 'chat_search', { query });
-    if (version !== pageVersion || $('query').value.trim() !== query || page !== 'search') return;
+    if (version !== pageVersion || $('query').value.trim() !== query || chatShell.page() !== 'search') return;
     const hits = res.messages.filter(m => rooms.some(r => r.id === m.room_id)).map(m => {
       const room = rooms.find(r => r.id === m.room_id);
       const b = button('', 'hit', () => room ? openRoom(room, m.seq) : notice('更新して部屋を読み込んでください。'));

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja">
+<html lang="en" data-rclv-main>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
@@ -15,7 +15,7 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <title>Rondclave（ロンドクレイヴ）</title>
+  <title>Rondclave</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/select.css">
   <script src="/select.js" defer></script>
@@ -91,181 +91,17 @@
     <symbol id="plus" viewBox="0 0 24 24"><use href="/ink-icons.svg#plus"/></symbol>
   </svg>
   <section id="gate">
-    <div id="login" class="card">
-      <div class="brand"><img src="/logo.svg" width="38" height="38" alt=""><svg class="wordmark" aria-hidden="true"><use href="#wordmark"/></svg><span class="sr-only">Rondclave</span></div>
-      <section id="entry-login" hidden>
-        <h1 class="sr-only">ログイン</h1>
-        <button id="passkey-login" class="primary"><svg class="icon" aria-hidden="true"><use href="#passkey-icon"/></svg>パスキーでログイン</button>
-        <button id="use-recovery" class="quiet">オーナーの復旧コードを使う</button>
-      </section>
-      <section id="entry-setup" hidden>
-        <h1>オーナーの登録</h1>
-        <p>ご自身で発行したリンクからのみ<br>登録を進めてください。</p>
-        <button id="passkey-setup" class="primary"><svg class="icon" aria-hidden="true"><use href="#passkey-icon"/></svg>パスキーを作成</button>
-      </section>
-      <section id="entry-method" hidden>
-        <h1>本人確認の方法</h1>
-        <div class="join-choice">
-          <button id="choose-code" aria-describedby="code-hint"><svg class="icon" aria-hidden="true"><use href="#number-icon"/></svg>6桁の確認番号を使う</button>
-          <p id="code-hint">番号をオーナーに直接伝えます。</p>
-        </div>
-        <div id="sso-choice" class="join-choice" hidden>
-          <button id="choose-connected" aria-controls="entry-providers" aria-describedby="connected-hint"><svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg>連携アカウントを使う</button>
-          <p id="connected-hint" class="sr-only">次の画面で連携先を選びます。</p>
-        </div>
-        <p id="method-status" role="status"></p>
-        <button id="retry-methods" class="quiet" hidden>確認方法を再読み込み</button>
-      </section>
-      <section id="entry-providers" hidden>
-        <h1 tabindex="-1">連携先を選ぶ</h1>
-        <div id="sso-providers" class="join-choice"></div>
-        <p id="sso-hint">連携先から共有されたメールアドレスは、<br>オーナーだけに表示されます。</p>
-      </section>
-      <form id="entry-invite" hidden>
-        <h1>招待を受ける</h1>
-        <label>表示名<input id="join-name" autocapitalize="none" spellcheck="false" maxlength="80" autocomplete="off" required></label>
-        <p id="join-hint"></p>
-        <button id="passkey-join" class="primary"><svg class="icon" aria-hidden="true"><use href="#passkey-icon"/></svg>パスキーを作成して参加申請</button>
-      </form>
-      <section id="entry-pending" hidden>
-        <h1>オーナーの承認待ち</h1>
-        <p id="pending-hint"></p>
-        <output id="verification-number" aria-label="確認番号"></output>
-        <button id="pending-login" class="primary">承認後にログイン</button>
-      </section>
-      <form id="entry-recover" autocomplete="off" hidden>
-        <h1>オーナーの復旧</h1>
-        <label>復旧コード<input type="password" id="recovery-input" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128" required></label>
-        <p>新しいパスキーを登録すると、これまでのパスキーと復旧コードは使えなくなります。</p>
-        <button id="passkey-recover" class="primary"><svg class="icon" aria-hidden="true"><use href="#passkey-icon"/></svg>新しいパスキーで復旧</button>
-      </form>
-      <section id="entry-saved" hidden>
-        <h1>復旧コードを保管</h1>
-        <p>表示は一度だけです。パスキーを失ったときのために、別の安全な場所に保管してください。</p>
-        <textarea id="recovery-code" aria-label="新しい復旧コード" readonly rows="3" spellcheck="false" autocomplete="off"></textarea>
-        <button id="copy-recovery">コードをコピー</button>
-        <button id="recovery-saved" class="primary">保管しました</button>
-      </section>
-      <button id="back-login" class="quiet" hidden>ログインに戻る</button>
-      <p id="login-message" role="alert"></p>
-      <noscript>JavaScript を有効にしてください。</noscript>
-    </div>
+    <noscript><div class="card" lang="en">Enable JavaScript to use Rondclave.</div></noscript>
   </section>
   <div id="app" hidden>
     <div id="split">
       <aside id="sidebar" aria-label="サイドバー">
-        <header class="sidebar-head" tabindex="-1">
-          <div class="sidebar-top floating-header">
-            <button class="brand" id="home" aria-label="Rondclave ホーム"><img src="/logo.svg" width="36" height="36" alt=""><svg class="wordmark" aria-hidden="true"><use href="#wordmark"/></svg></button>
-            <div class="floating-header-tools">
-              <button id="bell" class="plain float-control" type="button" hidden aria-haspopup="dialog" aria-controls="notifications" aria-label="お知らせ" title="お知らせ">
-                <svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg>
-                <span id="pending-count" hidden aria-hidden="true"></span>
-                <span id="update-dot" hidden aria-hidden="true"></span>
-              </button>
-              <button id="refresh" class="plain float-control" type="button" aria-label="更新" title="更新"><svg class="icon" aria-hidden="true"><use href="#refresh-icon"/></svg></button>
-              <button id="drawer-fold" class="plain float-control" type="button" aria-label="サイドバーを閉じる" title="サイドバーを閉じる"><svg class="icon" aria-hidden="true"><use href="#fold-icon"/></svg></button>
-            </div>
-          </div>
-          <div class="sidebar-status">
-            <span id="status" role="status"></span>
-            <button id="control" data-owner disabled>AIを停止</button>
-          </div>
-        </header>
-        <div class="sidebar-body">
-          <div class="row room-label">
-            <h2>部屋 <span id="room-count"></span></h2>
-          </div>
-          <div id="rooms" aria-label="部屋一覧"></div>
-          <div id="sidebar-results" aria-label="検索結果" hidden></div>
-        </div>
-        <footer class="sidebar-footer">
-          <div id="sidebar-tools" role="group" aria-label="部屋一覧の操作">
-            <button id="sidebar-search-toggle" class="plain" type="button" aria-label="検索" title="検索（⌘ / Ctrl + K）" aria-keyshortcuts="Meta+K Control+K" aria-controls="sidebar-search" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#search-icon"/></svg></button>
-            <div id="sidebar-search" inert>
-              <form id="filter-form" role="search">
-                <input id="filter" type="search" aria-label="部屋名・メッセージを検索" placeholder="検索" maxlength="100" autocomplete="off" spellcheck="false" enterkeyhint="search">
-              </form>
-            </div>
-            <button id="sidebar-manage" class="plain" type="button" aria-controls="management" aria-haspopup="dialog" data-open="settings" aria-label="設定" title="設定"><svg class="icon" aria-hidden="true"><use href="#options"/></svg></button>
-            <button id="add-room" class="plain" type="button" aria-label="部屋を作成" title="部屋を作成" aria-controls="create-dialog" aria-haspopup="dialog" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg></button>
-          </div>
-        </footer>
       </aside>
       <div id="notices" class="notices">
         <div id="control-note" role="alert" hidden></div>
         <div id="alert" role="status" hidden></div>
       </div>
       <main class="floating-header">
-        <button id="open-drawer" class="plain float-control float-start" type="button" aria-label="サイドバーを開く" title="サイドバーを開く" aria-controls="room-drawer" aria-haspopup="dialog" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#sidebar-icon"/></svg></button>
-        <button id="archive-return" class="plain float-control float-start" type="button" aria-label="アーカイブに戻る" title="アーカイブに戻る" hidden><svg class="icon" aria-hidden="true"><use href="#back-icon"/></svg></button>
-        <section id="welcome" class="center">
-          <h1 class="welcome-brand" tabindex="-1">
-            <img class="mark" src="/logo.svg" width="104" height="104" alt="">
-            <svg class="wordmark" aria-hidden="true"><use href="#wordmark"/></svg>
-            <span class="sr-only">Rondclave</span>
-          </h1>
-        </section>
-        <section id="room" hidden>
-          <div class="pane-header floating-header">
-            <div class="room-info">
-              <h1 id="title" tabindex="-1"></h1>
-              <p id="description"></p>
-            </div>
-            <button class="plain float-control float-end" type="button" id="peek-mobile" aria-label="部屋の情報" title="部屋の情報" aria-controls="room-info" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#people"/></svg></button>
-          </div>
-          <div id="feed" tabindex="0" aria-label="メッセージ">
-            <button id="older" class="mini" hidden>以前の会話を表示</button>
-            <div id="messages"></div>
-            <button id="newer" class="mini" hidden>次の会話を表示</button>
-            <button id="read-all" class="mini" hidden>この部屋の未読をすべて既読にする</button>
-          </div>
-          <button id="latest" class="mini" type="button" aria-label="最新のメッセージへ" aria-controls="feed" hidden><svg class="icon" aria-hidden="true"><use href="#latest-icon"/></svg></button>
-          <div id="mention-options" role="listbox" aria-label="メンション候補" hidden></div>
-          <p id="read-only" hidden>この部屋は閲覧のみです。</p>
-          <form id="composer">
-            <div id="draft-tray">
-              <p id="file-error" class="danger" role="alert" hidden></p>
-              <div id="draft-files" aria-label="添付予定" hidden></div>
-              <div id="send-error" class="row" hidden>
-                <span role="alert">送信結果が未確認です。同じ内容で再試行できます。</span>
-                <button id="abandon" class="mini" type="button">破棄</button>
-              </div>
-              <div id="replying" class="row" hidden><span id="reply-label"></span><button type="button" class="plain" id="cancel-reply" aria-label="返信を取り消す"><svg class="icon" aria-hidden="true"><use href="#close-icon"/></svg></button></div>
-            </div>
-            <div class="write-line">
-              <button id="hide-keys" class="plain" type="button" aria-label="キーボードを閉じる"><svg class="icon"><use href="#down-icon"/></svg></button>
-              <div class="attach-anchor">
-                <button id="attach" class="plain" type="button" aria-label="ファイルを添付（原本のまま合計20 MiBまで、最大4個）" title="画像・ファイルを添付（原本のまま合計20 MiBまで、最大4個）" aria-expanded="false" aria-haspopup="menu" aria-controls="attach-menu"><svg class="icon" aria-hidden="true"><use href="#clip-icon"/></svg></button>
-                <div id="attach-menu" class="attachment-menu-surface" role="menu" aria-label="添付方法" hidden>
-                  <button id="attach-media" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#photo-icon"/></svg>写真・動画</button>
-                  <button id="attach-camera" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#camera-icon"/></svg>カメラ</button>
-                  <button id="attach-file" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#file-icon"/></svg>ファイル</button>
-                </div>
-                <input id="pick-camera" type="file" accept="image/*" capture="environment" hidden>
-                <input id="pick-media" type="file" accept="image/*,video/*" multiple hidden>
-                <input id="pick" type="file" multiple hidden>
-              </div>
-              <button id="mention" class="plain" type="button" title="メンション" aria-label="メンション" aria-controls="mention-options" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#mention-icon"/></svg></button>
-              <textarea autocomplete="off" enterkeyhint="enter" id="body" aria-label="メッセージを入力" aria-autocomplete="list" aria-controls="mention-options" placeholder="メッセージを入力" rows="1"></textarea>
-              <button class="primary" id="send" title="送信（⌘ / Ctrl + Enter）" aria-keyshortcuts="Meta+Enter Control+Enter" disabled><span>送信</span><svg class="icon" aria-hidden="true"><use href="#send-icon"/></svg></button>
-            </div>
-            <div class="row note"><span id="hint"></span><span id="counter"></span></div>
-          </form>
-        </section>
-        <section id="search" class="pane" hidden>
-          <div class="pane-header">
-            <h1 tabindex="-1">メッセージ検索</h1>
-          </div>
-          <div class="content">
-            <form id="find" class="row">
-              <input type="search" id="query" aria-label="検索語" maxlength="100" placeholder="すべての部屋から検索" required>
-              <button class="primary">検索</button>
-            </form>
-            <p id="search-info" role="status"></p>
-            <div id="results"></div>
-          </div>
-        </section>
       </main>
       <div id="room-info" role="main" aria-labelledby="context-name" hidden>
         <header id="info-header" class="floating-header">
