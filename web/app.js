@@ -4514,7 +4514,7 @@ function showSpeakers(speakers, total) {
   let seat = 0;
   for (const { person, count } of speakers.values()) {
     const item = el('div', 'member');
-    item.append(portrait(person.id), displayName(person), el('span', 'speaker-total', count + '件'));
+    item.append(portrait(person.id), displayName(person), el('span', 'speaker-total', locale() === 'ja' ? number(count) + '件' : quantity("room.messagesCount", count)));
     list.append(item);
     if ($('turn-meter').hidden) continue;
     // A chair per speaker in this loaded window. Exact counts are in the list.
@@ -5435,8 +5435,9 @@ function drawAccess(access, agents) {
   for (const p of roster) names.set(p.display_name, (names.get(p.display_name) || 0) + 1);
   $('grant-person').replaceChildren(new Option(t("participants.selectPerson"), ''),
     ...roster.map(p => {
-      const suffix = names.get(p.display_name) > 1 ? '・@' + publicID(p) : '';
-      return new Option((p.agent ? 'AI・' : '') + p.display_name + suffix, p.id);
+      const gap = locale() === 'ja' ? '・' : ' · ';
+      const suffix = names.get(p.display_name) > 1 ? gap + '@' + publicID(p) : '';
+      return new Option((p.agent ? 'AI' + gap : '') + p.display_name + suffix, p.id);
     }));
   if (rooms.some(r => r.id === roomId)) $('grant-room').value = roomId;
   if (roster.some(p => p.id === personId)) $('grant-person').value = personId;

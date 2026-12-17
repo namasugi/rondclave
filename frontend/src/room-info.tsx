@@ -122,7 +122,7 @@ function RoomInfo(props: RoomInfoActions & {
             <h2 id="participant-heading">{t("settings.participants")}</h2>
             <span id="participant-count">{rosterCount(props.people())}</span>
             <button type="button" id="room-invite" aria-controls="room-invitation" aria-expanded="false" hidden={!props.room()?.inviteEnabled}>
-              <svg class="icon" aria-hidden="true"><use href="#plus"/></svg>招待
+              <svg class="icon" aria-hidden="true"><use href="#plus"/></svg>{t("common.invite")}
             </button>
           </div>
           <p id="participant-change" role="status"></p>

@@ -128,7 +128,7 @@ function Settings(props: SettingsActions & {
                       <option value="off">{t("participants.inboxExclude")}</option>
                       <option value="on">{t("participants.inboxMentions")}</option>
                     </select></label>
-                    <label id="inbox-limit" hidden>通知上限（全室合計・60秒間）
+                    <label id="inbox-limit" hidden>{t("participants.inboxRate")}
                       <input id="inbox-rate" type="number" inputmode="numeric" min="1" max="60" required />
                     </label>
                   </div>
@@ -152,7 +152,7 @@ function Settings(props: SettingsActions & {
               </div>
               <form id="profile-editor" autocomplete="off" hidden>
                 <label>{t("common.displayName")}<input id="profile-name" required /></label>
-                <label>ユーザーID
+                <label>{t("common.userId")}
                   <span class="profile-address">
                     <span aria-hidden="true">@</span>
                     <input id="profile-handle" autocapitalize="none" autocorrect="off" spellcheck="false" dir="ltr" aria-describedby="profile-format" required />
@@ -174,7 +174,7 @@ function Settings(props: SettingsActions & {
                 {Object.entries(languageNames).map(([tag, label]) => <option value={tag} lang={tag}>{label}</option>)}
               </select>
             </label>
-            <label class="card" for="theme">外観
+            <label class="card" for="theme">{t("settings.appearance")}
               <select id="theme">
                 <option value="system">{t("settings.themeSystem")}</option>
                 <option value="light">{t("settings.themeLight")}</option>
@@ -218,7 +218,7 @@ function Settings(props: SettingsActions & {
           <div class="content">
             <section class="card" id="keys">
               <h2>{t("security.passkeys")}</h2>
-              <label for="return-lock">このブラウザで画面に戻るとき
+              <label for="return-lock">{t("security.lockWhenReturning")}
                 <select id="return-lock">
                   <option value="off">{t("security.lockOff")}</option>
                   <option value="on">{t("security.lockOn")}</option>
