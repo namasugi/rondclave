@@ -83,7 +83,8 @@ const bindPasskeys = (() => {
           ? '参加申請を確認できません。表示名を確認し、期限切れの場合は招待リンクからやり直してください。'
           : '招待を確認できません。表示名やリンクの期限を確認してください。';
         case 'recover': return '復旧できませんでした。最新の復旧コードを確認してください。';
-        case 'add': return '追加できませんでした。ログインし直してから別の保存先をお試しください。';
+        case 'confirm_add': return 'このアカウントのパスキーで本人確認してください。';
+        case 'add': return '追加できませんでした。もう一度お試しください。';
         case 'login': return 'ログインできませんでした。パスキーと参加の承認状況を確認してください。';
       }
     }
@@ -98,7 +99,29 @@ const bindPasskeys = (() => {
   }
 
   return function bind({ $, request, start, invalidate, loadKeys, icon }) {
-    let action, codeOnly = false;
+    let action, codeOnly = false, addPrepared, confirmAddition = false;
+    const add = $('passkey-add'), addLabel = add.querySelector('span'), addStatus = $('key-status');
+    function resetAddition() {
+      addPrepared = undefined;
+      confirmAddition = false;
+      addLabel.textContent = 'パスキーを追加';
+    }
+    function requestConfirmation() {
+      addPrepared = undefined;
+      confirmAddition = true;
+      addLabel.textContent = 'パスキーで本人確認';
+      addStatus.textContent = '追加する前に、登録済みのパスキーで本人確認が必要です。';
+    }
+    function prepareAddition(result, verified) {
+      if (!result?.options || typeof result.ticket !== 'string' || !result.ticket) throw new Error('begin');
+      addPrepared = {
+        ticket: result.ticket, publicKey: optionsFromJSON(result.options, false),
+        until: performance.now() + 120000, verified
+      };
+      addLabel.textContent = '登録を続ける';
+      addStatus.textContent = verified ? '本人確認ができました。新しいパスキーの保存先を選んでください。' :
+        '準備ができました。「登録を続ける」から保存先を選んでください。';
+    }
     const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('rondclave-session') : null;
     if (channel) channel.onmessage = invalidate;
     function changed() { channel?.postMessage('changed'); }
@@ -113,12 +136,14 @@ const bindPasskeys = (() => {
     }
     function busy(state) {
       for (const b of $('login').querySelectorAll('button, input')) b.disabled = state;
-      $('passkey-add').disabled = state;
+      add.disabled = state;
+      add.setAttribute('aria-busy', String(state));
       $('login').setAttribute('aria-busy', String(state));
     }
     function clear(message = '') {
       action?.abort();
       action = null;
+      resetAddition();
       entry = null;
       method = token = '';
       ssoFailed = false;
@@ -207,7 +232,8 @@ const bindPasskeys = (() => {
 
     async function authenticate(mode) {
       if (action) return;
-      const status = $(mode === 'add' ? 'key-status' : 'login-message');
+      const inSettings = mode === 'add' || mode === 'confirm_add';
+      const status = inSettings ? addStatus : $('login-message');
       if (!isSecureContext || !window.PublicKeyCredential || !navigator.credentials) {
         status.textContent = 'パスキーに対応したブラウザで、HTTPS または localhost のURLを開いてください。';
         return;
@@ -221,25 +247,55 @@ const bindPasskeys = (() => {
         if (!args.display_name) { status.textContent = '表示名を入力してください。'; return; }
       }
       if (mode === 'recover') args.token = $('recovery-input').value.trim();
-      const login = mode === 'login';
+      const login = mode === 'login' || mode === 'confirm_add';
+      const prepared = mode === 'add' ? addPrepared : undefined;
+      if (prepared && prepared.until <= performance.now()) {
+        if (prepared.verified) requestConfirmation();
+        else {
+          resetAddition();
+          status.textContent = '登録の準備が期限切れです。もう一度お試しください。';
+        }
+        return;
+      }
       const current = action = new AbortController();
       const signal = current.signal;
       let finishing = false;
       busy(true);
-      status.textContent = '';
+      status.textContent = inSettings ? '準備中…' : '';
       try {
-        const { ticket, options } = await request('begin', args);
-        if (signal.aborted) return;
-        if (!options || typeof ticket !== 'string' || !ticket) throw new Error('begin');
-        const publicKey = optionsFromJSON(options, login);
+        let ticket, publicKey;
+        if (prepared) {
+          // Invoke create synchronously in the trusted click. A native prompt
+          // may need a fresh gesture after asynchronous account verification.
+          ({ ticket, publicKey } = prepared);
+        } else {
+          const begin = await request('begin', args, mode);
+          if (signal.aborted) return;
+          if (!begin?.options || typeof begin.ticket !== 'string' || !begin.ticket) throw new Error('begin');
+          if (mode === 'add' && navigator.userActivation?.isActive === false) {
+            prepareAddition(begin, false);
+            return;
+          }
+          ticket = begin.ticket;
+          publicKey = optionsFromJSON(begin.options, login);
+        }
+        if (inSettings) status.textContent = mode === 'confirm_add'
+          ? '端末で本人確認を続けてください。' : '端末でパスキーの登録を続けてください。';
         const key = await (login ? navigator.credentials.get({ publicKey, signal }) :
           navigator.credentials.create({ publicKey, signal }));
         if (signal.aborted) return;
         if (!key || key.type !== 'public-key') throw new Error('credential');
         const response = credentialJSON(key, login);
         finishing = true;
-        const result = await request('finish', { ticket, response });
+        if (mode === 'add') resetAddition();
+        if (inSettings) status.textContent = mode === 'confirm_add' ? '本人確認中…' : 'パスキーを保存中…';
+        const result = await request('finish', { ticket, response }, mode);
         if (signal.aborted) return;
+        if (mode === 'confirm_add') {
+          if (result?.status !== 'add_ready') throw new Error('unconfirmed');
+          prepareAddition(result, true);
+          return;
+        }
         if (mode === 'invite') {
           const code = method === 'code';
           if (result?.status !== 'pending' || result.method !== method || (code &&
@@ -270,7 +326,10 @@ const bindPasskeys = (() => {
         clear();
         await start();
       } catch (error) {
-        if (!signal.aborted) status.textContent = failure(error, mode, finishing);
+        if (signal.aborted) return;
+        if (mode === 'add' && error.code === 'REAUTH_REQUIRED') requestConfirmation();
+        else if (mode === 'add' && prepared?.verified && finishing && error.status === 401) requestConfirmation();
+        else status.textContent = failure(error, mode, finishing);
       } finally {
         if (action === current) {
           action = null;
@@ -280,7 +339,7 @@ const bindPasskeys = (() => {
     }
 
     $('passkey-login').onclick = $('pending-login').onclick = () => authenticate('login');
-    $('passkey-add').onclick = () => authenticate('add');
+    add.onclick = () => authenticate(addPrepared || !confirmAddition ? 'add' : 'confirm_add');
     $('passkey-setup').onclick = () => authenticate('setup');
     $('entry-invite').onsubmit = event => { event.preventDefault(); void authenticate('invite'); };
     $('entry-recover').onsubmit = event => { event.preventDefault(); void authenticate('recover'); };

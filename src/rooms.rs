@@ -96,11 +96,26 @@ impl Call<'_> {
     /// Owner-only history. Do not reopen the regular access view, grant a
     /// capability to fetch files, acknowledge messages, or restart an Inbox.
     pub(super) fn read_archived_room(&self, a: &V) -> Result<V> {
-        fields(a, &["room_id", "expected_version", "before_seq", "limit"])?;
+        fields(
+            a,
+            &[
+                "room_id",
+                "expected_version",
+                "before_seq",
+                "after_seq",
+                "limit",
+            ],
+        )?;
         let room = text(a, "room_id", 64)?;
         let expected = number(&a["expected_version"])?;
         let n = chat::limit(a, 50, 100)?;
-        let before = if a["before_seq"].is_null() {
+        let forward = !a["after_seq"].is_null();
+        if forward && !a["before_seq"].is_null() {
+            return Err(INVALID);
+        }
+        let edge = if forward {
+            number(&a["after_seq"])?
+        } else if a["before_seq"].is_null() {
             9_007_199_254_740_991
         } else {
             number(&a["before_seq"])?
@@ -108,33 +123,35 @@ impl Call<'_> {
         // Check every page inside the same transaction as its history read.
         // Closing and re-archiving a room invalidates the entire prior view.
         let row = self.db.one(
-            "SELECT COALESCE(v.version,0) AS version FROM rooms r
-             LEFT JOIN room_lifecycle v ON v.room_id=r.id
+            "SELECT COALESCE(v.version,0) AS version,
+                COALESCE((SELECT MAX(m.seq) FROM messages m WHERE m.room_id=r.id),0) AS head
+             FROM rooms r LEFT JOIN room_lifecycle v ON v.room_id=r.id
              WHERE r.id=? AND r.archived=1 AND COALESCE(v.deleted,0)=0",
             json!([room]),
         )?;
         if row["version"] != expected {
             return Err(CONFLICT);
         }
-        let (mut items, more) = chat::page(before, n, |edge, count| {
-            self.db.query(
-                "SELECT m.seq,m.room_id,m.kind,m.created_at,m.reply_to,
-                    CASE WHEN m.kind='deleted' THEN '' ELSE m.body END AS body,
-                    i.id AS author_id,i.handle AS author_handle,i.display_name,i.kind AS author_kind,
-                    x.quote_of,x.mentions_json,x.files_json,r.reactions_json,
-                    (SELECT handles_json FROM message_handles WHERE seq=x.seq) AS handles_json,
-                    ref.seq AS ref_seq,ref.kind AS ref_kind,
-                    CASE WHEN ref.kind='deleted' THEN '' ELSE substr(ref.body,1,241) END AS ref_body,
-                    ref.author_id AS ref_id,writer.display_name AS ref_name,writer.handle AS ref_handle
-                 FROM messages m JOIN public_profiles i ON i.id=m.author_id
-                 LEFT JOIN message_features x ON m.kind='text' AND x.seq=m.seq
-                 LEFT JOIN message_reactions r ON m.kind='text' AND r.seq=m.seq
-                 LEFT JOIN messages ref ON m.kind='text' AND ref.room_id=m.room_id
-                    AND ref.seq=COALESCE(m.reply_to,x.quote_of)
-                 LEFT JOIN public_profiles writer ON writer.id=ref.author_id
-                 WHERE m.room_id=? AND m.seq<? ORDER BY m.seq DESC LIMIT ?",
-                json!([room, edge, count]),
-            )
+        let (op, order) = if forward { (">", "ASC") } else { ("<", "DESC") };
+        let query = format!(
+            "SELECT m.seq,m.room_id,m.kind,m.created_at,m.reply_to,
+                CASE WHEN m.kind='deleted' THEN '' ELSE m.body END AS body,
+                i.id AS author_id,i.handle AS author_handle,i.display_name,i.kind AS author_kind,
+                x.quote_of,x.mentions_json,x.files_json,r.reactions_json,
+                (SELECT handles_json FROM message_handles WHERE seq=x.seq) AS handles_json,
+                ref.seq AS ref_seq,ref.kind AS ref_kind,
+                CASE WHEN ref.kind='deleted' THEN '' ELSE substr(ref.body,1,241) END AS ref_body,
+                ref.author_id AS ref_id,writer.display_name AS ref_name,writer.handle AS ref_handle
+             FROM messages m JOIN public_profiles i ON i.id=m.author_id
+             LEFT JOIN message_features x ON m.kind='text' AND x.seq=m.seq
+             LEFT JOIN message_reactions r ON m.kind='text' AND r.seq=m.seq
+             LEFT JOIN messages ref ON m.kind='text' AND ref.room_id=m.room_id
+                AND ref.seq=COALESCE(m.reply_to,x.quote_of)
+             LEFT JOIN public_profiles writer ON writer.id=ref.author_id
+             WHERE m.room_id=? AND m.seq{op}? ORDER BY m.seq {order} LIMIT ?"
+        );
+        let (mut items, more) = chat::page(edge, n, |boundary, count| {
+            self.db.query(&query, json!([room, boundary, count]))
         })?;
         for item in &mut items {
             for file in item["attachments"].as_array_mut().ok_or(DB)? {
@@ -143,11 +160,13 @@ impl Call<'_> {
                     .retain(|k, _| matches!(k.as_str(), "name" | "mime" | "size"));
             }
         }
-        items.reverse();
+        if !forward {
+            items.reverse();
+        }
         let oldest = items.first().map(|v| &v["seq"]);
         let newest = items.last().map(|v| &v["seq"]);
         Ok(
-            json!({"messages":items,"has_more":more,"next_before_seq":oldest,"next_after_seq":newest}),
+            json!({"messages":items,"has_more":more,"next_before_seq":oldest,"next_after_seq":newest,"last_seq":row["head"]}),
         )
     }
 

@@ -504,6 +504,8 @@ fn archived_history_is_read_only_owner_scoped_and_bound_to_one_archive_version()
         json!({"room_id":r}),
         json!({"room_id":r,"expected_version":1,"limit":101}),
         json!({"room_id":r,"expected_version":1,"before_seq":-1}),
+        json!({"room_id":r,"expected_version":1,"after_seq":-1}),
+        json!({"room_id":r,"expected_version":1,"after_seq":1,"before_seq":4}),
         json!({"room_id":r,"expected_version":1,"viewer":"boss"}),
     ] {
         denied(h, admin, op, bad, "INVALID_INPUT");
@@ -513,6 +515,16 @@ fn archived_history_is_read_only_owner_scoped_and_bound_to_one_archive_version()
     assert!(!page.wake && page.change.is_none());
     let latest = page.data;
     assert_eq!(latest["has_more"], true);
+    assert_eq!(latest["last_seq"], latest["next_after_seq"]);
+    let oldest = ok(h, admin, op, json!({
+        "room_id":r,"expected_version":1,"limit":2,"after_seq":0
+    }));
+    assert_eq!(oldest["has_more"], true);
+    let after = ok(h, admin, op, json!({
+        "room_id":r,"expected_version":1,"after_seq":oldest["next_after_seq"]
+    }));
+    assert_eq!(after["messages"], latest["messages"]);
+    assert_eq!(after["last_seq"], latest["last_seq"]);
     let rows = &latest["messages"];
     assert_eq!(rows[0]["reference"]["body"], "image");
     assert_eq!(rows[1]["reference"]["deleted"], true);

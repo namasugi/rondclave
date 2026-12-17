@@ -199,6 +199,7 @@ main { position:relative; grid-area:main; background:var(--ink) }
   padding:10px var(--gutter) 2px;
 }
 .pane-header.floating-header { padding-inline-end:max(var(--gutter),64px) }
+#archive-return:not([hidden]) ~ #room > .pane-header { padding-inline-start:max(var(--gutter),64px) }
 .pane .pane-header { padding-inline:max(26px, (100% - 665px) / 2) }
 .pane-header h1 { font-size:21px; min-width:0 }
 .room-info { min-width:0; flex:1 }
@@ -1326,29 +1327,6 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
   border:0; text-align:left; background:transparent;
 }
 .archive-view > :last-child { flex:none; font-size:.82rem; color:var(--subtle) }
-#archive-history { width:min(640px,calc(100% - 32px)) }
-#archive-history .room-modal-body { display:flex; flex-direction:column; min-height:0 }
-.archived-feed {
-  max-height:min(60dvh,520px); min-height:0; overflow:auto; overflow-anchor:none;
-  overscroll-behavior:contain; border-block:1px solid var(--line); padding-block:8px;
-}
-.archived-feed .archived-older { display:flex; margin:0 auto 8px }
-.archived-message { min-width:0; padding:10px 4px; overflow-wrap:anywhere }
-.archived-message + .archived-message { border-top:1px solid var(--line) }
-.archived-message .meta { margin-bottom:5px }
-.archived-message .meta strong { color:var(--print) }
-.archived-message .meta time { margin-inline-start:auto; color:var(--muted) }
-.archived-reference {
-  padding-inline-start:10px; margin:6px 0; border-inline-start:2px solid var(--edge);
-  font-size:.9rem; color:var(--subtle);
-}
-.archived-attachments { list-style:none; padding:0; margin:5px 0 0 }
-.archived-attachments li { display:flex; align-items:center; gap:6px; font-size:.88rem; color:var(--subtle) }
-.archived-attachments .icon { height:15px; width:15px }
-@media(max-width:520px) {
-  #archive-history { width:100% }
-  .archived-feed { max-height:min(66dvh,540px) }
-}
 
 
 /* Home-screen layouts reserve the home gesture inset once, not on top of
@@ -1400,9 +1378,9 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
 /* Keep the real focus on a safe cancel button, static sheet heading, or
    opener. Safari may carry :focus-visible across a touch focus transfer. */
 :is(.delete-confirm button, #room-actions-title, #rooms .room-link, #create-title,
-    #settings-title, #room-drawer .sidebar-head, #archived-rooms > h2, #archive-history-title, #archived-feed):focus-visible,
+    #settings-title, #room-drawer .sidebar-head):focus-visible,
 :root[data-focus-input="keyboard"] :is(.delete-confirm button, #room-actions-title, #rooms .room-link, #create-title,
-    #settings-title, #room-drawer .sidebar-head, #archived-rooms > h2, #archive-history-title, #archived-feed):focus,
+    #settings-title, #room-drawer .sidebar-head):focus,
 :where(#app, #gate, dialog) button:has(> svg.icon):focus-visible,
 :root[data-focus-input="keyboard"] :where(#app, #gate, dialog) button:has(> svg.icon):focus {
   outline: var(--toolbar-outline, 2px solid var(--accent));

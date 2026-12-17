@@ -198,6 +198,7 @@
       </div>
       <main class="floating-header">
         <button id="open-drawer" class="plain float-control float-start" type="button" aria-label="サイドバーを開く" title="サイドバーを開く" aria-controls="room-drawer" aria-haspopup="dialog" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#sidebar-icon"/></svg></button>
+        <button id="archive-return" class="plain float-control float-start" type="button" aria-label="アーカイブに戻る" title="アーカイブに戻る" hidden><svg class="icon" aria-hidden="true"><use href="#back-icon"/></svg></button>
         <section id="welcome" class="center">
           <h1 class="welcome-brand" tabindex="-1">
             <img class="mark" src="/logo.svg" width="104" height="104" alt="">
@@ -521,7 +522,7 @@
                 </select>
               </label>
               <div id="key-list"></div>
-              <button id="passkey-add"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg>パスキーを追加</button>
+              <button id="passkey-add" type="button" aria-describedby="key-status"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg><span>パスキーを追加</span></button>
               <p id="key-status" role="status"></p>
             </section>
           </div>

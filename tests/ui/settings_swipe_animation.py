@@ -117,7 +117,7 @@ def exercise(page, session):
     ordered_frames(origin + 108, forward=True)
     expect(dialog).to_have_accessible_name("設定")
     expect(child).to_be_hidden()
-    expect(get("#archive-history")).to_be_hidden()
+    expect(get("#archive-return")).to_be_hidden()
     expect(back_trigger).to_be_focused()
     assert parent.evaluate("n => !n.inert && !n.hasAttribute('aria-hidden')")
 

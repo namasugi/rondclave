@@ -16,6 +16,11 @@ pub(super) struct Context<'a> {
 }
 
 const RECENT: i64 = 300;
+// Both steps are stored as session-bound additions. An older server sees a
+// subject that cannot match a session hash, so a rollback rejects unfinished
+// steps without changing the schema or any existing session or passkey.
+const CONFIRM_ADD: &str = "confirm-add:";
+const VERIFIED_ADD: &str = "verified-add:";
 const REAUTH: Fault = Fault("REAUTH_REQUIRED", "Sign in again to manage passkeys");
 const THROTTLE: Fault = Fault("RATE_LIMITED", "Try again later");
 
@@ -300,12 +305,38 @@ impl Call<'_> {
             json!([subject,self.now]))?.into_iter().next().ok_or(UNAUTH)
     }
 
-    fn add_subject(&self, c: &Context) -> Result<(String, String)> {
-        let (id, key) = self.session(c.session.ok_or(UNAUTH)?, true, None)?;
+    fn add_subject(&self, c: &Context, recent: bool) -> Result<(String, String)> {
+        let (id, key) = self.session(c.session.ok_or(UNAUTH)?, recent, None)?;
         if id != OWNER && c.owner_only {
             return Err(FORBIDDEN);
         }
         Ok((id, key))
+    }
+
+    fn bound_add_subject(
+        &self,
+        c: &Context,
+        subject: &str,
+        recent: bool,
+    ) -> Result<(String, String)> {
+        let (id, key) = self.add_subject(c, recent)?;
+        if !eq(&key, subject) {
+            return Err(UNAUTH);
+        }
+        Ok((id, key))
+    }
+
+    fn addition_options(&self, id: &str) -> Result<(V, V, Vec<V>)> {
+        let existing = self.db.query(
+            "SELECT p.user_id,p.id,i.display_name FROM passkeys p JOIN identities i ON i.id=p.identity_id WHERE p.identity_id=?",
+            json!([id]),
+        )?;
+        let first = existing.first().ok_or(UNAUTH)?;
+        Ok((
+            first["user_id"].clone(),
+            first["display_name"].clone(),
+            existing.iter().map(|p| p["id"].clone()).collect(),
+        ))
     }
 
     fn begin(&self, c: &Context, a: &V, bucket: &str) -> Result<V> {
@@ -318,15 +349,14 @@ impl Call<'_> {
                 user_id = V::Null;
                 V::Null
             }
+            "confirm_add" => {
+                let (_, key) = self.add_subject(c, false)?;
+                user_id = V::Null;
+                json!(format!("{CONFIRM_ADD}{key}"))
+            }
             "add" => {
-                let (id, key) = self.add_subject(c)?;
-                let existing=self.db.query(
-                    "SELECT p.user_id,p.id,i.display_name FROM passkeys p JOIN identities i ON i.id=p.identity_id WHERE p.identity_id=?",
-                    json!([id]))?;
-                let first = existing.first().ok_or(UNAUTH)?;
-                user_id = first["user_id"].clone();
-                display = first["display_name"].clone();
-                keys.extend(existing.iter().map(|p| p["id"].clone()));
+                let (id, key) = self.add_subject(c, true)?;
+                (user_id, display, keys) = self.addition_options(&id)?;
                 json!(key)
             }
             "setup" | "recover" | "invite" => {
@@ -374,7 +404,8 @@ impl Call<'_> {
         )?;
         self.db.run("INSERT INTO ceremonies(ticket_hash,mode,origin,expires,subject_hash,user_id,display_name,bucket)
                        VALUES(?,?,?,?,?,?,?,?)",
-            json!([hash(self.random),mode,c.origin,self.now+RECENT,subject,user_id,display,bucket]))?;
+            json!([hash(self.random),if mode == "confirm_add" { "add" } else { mode },
+                c.origin,self.now+RECENT,subject,user_id,display,bucket]))?;
         Ok(
             json!({"ticket":self.random,"user_id":user_id,"display_name":display,"credentials":keys}),
         )
@@ -387,7 +418,7 @@ impl Call<'_> {
         let t = self
             .db
             .query(
-                "SELECT ticket_hash,mode,user_id,subject_hash,display_name,state FROM ceremonies
+                "SELECT ticket_hash,mode,user_id,subject_hash,display_name,state,bucket FROM ceremonies
              WHERE ticket_hash=? AND origin=? AND expires>?",
                 json!([digest, c.origin, self.now]),
             )?
@@ -401,8 +432,13 @@ impl Call<'_> {
                 self.invitation(c, subject)?;
             }
             "add" => {
-                if !eq(&self.add_subject(c)?.1, subject) {
-                    return Err(UNAUTH);
+                if let Some(bound) = subject
+                    .strip_prefix(CONFIRM_ADD)
+                    .or_else(|| subject.strip_prefix(VERIFIED_ADD))
+                {
+                    self.bound_add_subject(c, bound, false)?;
+                } else {
+                    self.bound_add_subject(c, subject, true)?;
                 }
             }
             "login" => {}
@@ -427,6 +463,21 @@ impl Call<'_> {
             return Err(FORBIDDEN);
         }
         Ok(row)
+    }
+
+    fn confirmed_addition(&self, c: &Context, ticket: &V, key: &str, id: &str) -> Result<Reply> {
+        let (user_id, display, credentials) = self.addition_options(id)?;
+        let next = sign(self.random, json!(["confirmed-passkey-addition"]));
+        self.db.run(
+            "INSERT INTO ceremonies(ticket_hash,mode,origin,expires,subject_hash,user_id,display_name,bucket)
+             VALUES(?,?,?,?,?,?,?,?)",
+            json!([hash(&next),"add",c.origin,self.now+RECENT,
+                format!("{VERIFIED_ADD}{key}"),user_id,display,ticket["bucket"]]),
+        )?;
+        Ok(Reply::ok(
+            json!({"status":"add_ready","ticket":next,"user_id":user_id,
+            "display_name":display,"credentials":credentials}),
+        ))
     }
 
     pub(super) fn ceremony(&self, c: &Context, op: &str, a: &V) -> Result<Reply> {
@@ -460,6 +511,9 @@ impl Call<'_> {
             };
         }
         let t = self.ticket(c, a)?;
+        let confirmation = t["subject_hash"]
+            .as_str()
+            .and_then(|s| s.strip_prefix(CONFIRM_ADD));
         let out = match op {
             "auth_stage" if t["state"].is_null() => {
                 self.db.run(
@@ -474,9 +528,10 @@ impl Call<'_> {
                 }
                 let id = key_id(a)?;
                 let mut prior = V::Null;
-                let mut out = json!({"mode":t["mode"],"user_id":t["user_id"],"state":decode(&t["state"])?,
-                    "stamp":self.random,"credential":null});
-                if t["mode"] == "login" {
+                let assertion = t["mode"] == "login" || confirmation.is_some();
+                let mut out = json!({"mode":if assertion { json!("login") } else { t["mode"].clone() },
+                    "user_id":t["user_id"],"state":decode(&t["state"])?,"stamp":self.random,"credential":null});
+                if assertion {
                     let saved = match self.stored_key(c, id) {
                         Ok(row) => row,
                         Err(f) if matches!(f.0, "UNAUTHORIZED" | "FORBIDDEN") => {
@@ -488,6 +543,16 @@ impl Call<'_> {
                         }
                         Err(f) => return Err(f),
                     };
+                    if let Some(bound) = confirmation {
+                        let (actor, _) = self.bound_add_subject(c, bound, false)?;
+                        if saved["identity_id"] != actor {
+                            self.db.run(
+                                "DELETE FROM ceremonies WHERE ticket_hash=?",
+                                json!([t["ticket_hash"]]),
+                            )?;
+                            return Ok(Reply::error(FORBIDDEN));
+                        }
+                    }
                     out["user_id"] = saved["user_id"].clone();
                     out["credential"] = decode(&saved["credential"])?;
                     prior = saved["stamp"].clone();
@@ -518,8 +583,20 @@ impl Call<'_> {
             credential,
         } = proof;
         let mode = t["mode"].as_str().ok_or(DB)?;
-        let previous = if mode == "login" {
-            self.stored_key(c, id)?["stamp"].clone()
+        let subject = t["subject_hash"].as_str().unwrap_or_default();
+        let confirmed = subject.strip_prefix(CONFIRM_ADD);
+        let assertion = mode == "login" || confirmed.is_some();
+        let mut addition = None;
+        let previous = if assertion {
+            let saved = self.stored_key(c, id)?;
+            if let Some(bound) = confirmed {
+                let (actor, key) = self.bound_add_subject(c, bound, false)?;
+                if saved["identity_id"] != actor {
+                    return Err(FORBIDDEN);
+                }
+                addition = Some((actor, key));
+            }
+            saved["stamp"].clone()
         } else {
             V::Null
         };
@@ -535,11 +612,16 @@ impl Call<'_> {
             "DELETE FROM ceremonies WHERE ticket_hash=?",
             json!([t["ticket_hash"]]),
         )?;
-        if mode == "login" {
+        if assertion {
             self.db.run(
                 "UPDATE passkeys SET credential=?,stamp=?,last_used_at=? WHERE id=?",
                 json!([credential, stamp, self.now, id]),
             )?;
+            // Refresh only this one addition, not the live session's recency
+            // (which is also used for other privileged operations).
+            if let Some((actor, key)) = addition {
+                return self.confirmed_addition(c, t, &key, &actor);
+            }
         } else {
             if !self
                 .db
@@ -601,7 +683,11 @@ impl Call<'_> {
                     answer["recovery_code"] = json!(recovery);
                     OWNER.to_owned()
                 }
-                "add" => self.add_subject(c)?.0,
+                "add" => {
+                    let verified = subject.strip_prefix(VERIFIED_ADD);
+                    self.bound_add_subject(c, verified.unwrap_or(subject), verified.is_none())?
+                        .0
+                }
                 _ => return Err(UNAUTH),
             };
             self.db.run("INSERT INTO passkeys(id,identity_id,user_id,credential,stamp,created_at,last_used_at)
@@ -611,7 +697,7 @@ impl Call<'_> {
         if mode == "add" {
             self.db.run(
                 "DELETE FROM browser_sessions WHERE hash=?",
-                json!([t["subject_hash"]]),
+                json!([subject.strip_prefix(VERIFIED_ADD).unwrap_or(subject)]),
             )?;
         }
         self.db.run(

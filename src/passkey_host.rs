@@ -115,6 +115,21 @@ pub fn handle(
         shared.streams.publish(&hub, &reply);
         Ok::<_, Fault>(reply)
     };
+    let prepare = |start: Reply, status: Option<&str>| {
+        if start.status != 200 {
+            return Ok(start);
+        }
+        let (options, state) = options(&webauthn, &start.data)?;
+        let ticket = &start.data["ticket"];
+        let mut reply = step("auth_stage", &json!({"ticket":ticket, "state":state}))?;
+        if reply.status == 200 {
+            reply.data = json!({"ticket":ticket,"options":options});
+            if let Some(status) = status {
+                reply.data["status"] = json!(status);
+            }
+        }
+        Ok::<_, Fault>(reply)
+    };
     match operation {
         "begin" => {
             let start = step(
@@ -123,16 +138,7 @@ pub fn handle(
                     "mode":args["mode"], "method":args["method"], "token":args["token"], "display_name":args["display_name"]
                 }),
             )?;
-            if start.status != 200 {
-                return Ok(start);
-            }
-            let (options, state) = options(&webauthn, &start.data)?;
-            let ticket = &start.data["ticket"];
-            let mut reply = step("auth_stage", &json!({"ticket":ticket, "state":state}))?;
-            if reply.status == 200 {
-                reply.data = json!({"ticket":ticket,"options":options});
-            }
-            Ok(reply)
+            prepare(start, None)
         }
         "finish" => {
             let ticket = &args["ticket"];
@@ -143,13 +149,18 @@ pub fn handle(
                 return Ok(record);
             }
             let credential = verify(&webauthn, &record.data, response)?;
-            step(
+            let finished = step(
                 "auth_finish",
                 &json!({
                     "ticket":ticket, "id":id, "credential":credential, "stamp":record.data["stamp"],
                     "lock_on_return":args["lock_on_return"] == true
                 }),
-            )
+            )?;
+            if finished.data["status"] == "add_ready" {
+                prepare(finished, Some("add_ready"))
+            } else {
+                Ok(finished)
+            }
         }
         _ => Err(DENIED),
     }

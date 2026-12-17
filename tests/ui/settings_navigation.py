@@ -97,7 +97,7 @@ def exercise(page, session):
     visible_row = get("#archived-rooms .archive-view").nth(7)
     visible_row.scroll_into_view_if_needed()
     swipe(visible_row, [[18, 1], [48, 3], [85, 2]])
-    expect(get("#archive-history")).to_be_hidden()
+    expect(get("#archive-return")).to_be_hidden()
     expect(dialog).to_have_accessible_name("設定")
     expect(archive_button).to_be_focused()
     expect(get("#archived-rooms .archived-room")).to_have_count(0)

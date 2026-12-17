@@ -286,6 +286,211 @@ fn worker_setup_capability_and_recovery_rotate_keys_and_all_old_owner_sessions()
 }
 
 #[test]
+fn old_session_can_confirm_one_passkey_addition_without_refreshing_other_actions() {
+    let h = &mut hub(":memory:");
+    let original = owner(h);
+    let initial = trusted(original["session"].as_str());
+    let backup = proof(h, initial, json!({"mode":"add"}), "old-spare");
+    ok(h, initial, "auth_finish", backup);
+    let old = sign_in(h, "owner");
+    let a = trusted(Some(&old));
+    let alternate = sign_in(h, "owner");
+    let alias = trusted(Some(&alternate));
+    let (_, other) = member(h, "other-person", "read");
+    let stranger = trusted(Some(&other));
+    let wrong_origin = Auth::Ceremony {
+        bucket: "test",
+        origin: "https://different.example",
+        setup_hash: None,
+        setup_expires: 0,
+        session: Some(&old),
+        browser: None,
+        owner_only: false,
+    };
+    let sessions = |h: &Hub| {
+        let mut statement = h
+            .conn
+            .prepare("SELECT passkey_id,created_at,expires FROM browser_sessions ORDER BY hash")
+            .unwrap();
+        statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    let before = sessions(h);
+    assert!(before
+        .iter()
+        .all(|(_, created, expiry)| *created == NOW && *expiry == NOW + 43200));
+    let now = NOW + 301;
+    let confirmation = || json!({"mode":"confirm_add"});
+    let expired_add = || json!({"mode":"add"});
+    let expired = call(h, a, "auth_begin", expired_add(), now);
+    assert_eq!(expired.data["error"]["code"], "REAUTH_REQUIRED");
+    assert_eq!(
+        call(h, trusted(None), "auth_begin", confirmation(), now).status,
+        401
+    );
+
+    let first = call(h, a, "auth_begin", confirmation(), now);
+    assert_eq!(first.status, 200);
+    assert!(first.data["user_id"].is_null());
+    let bad = first.data["ticket"].clone();
+    assert_eq!(
+        call(
+            h,
+            a,
+            "auth_stage",
+            json!({"ticket":bad,"state":{"challenge":"first"}}),
+            now
+        )
+        .status,
+        200
+    );
+    let refused = call(
+        h,
+        a,
+        "auth_lookup",
+        json!({"ticket":bad,"id":"other-person"}),
+        now,
+    );
+    assert_eq!(refused.data["error"]["code"], "FORBIDDEN");
+    assert_eq!(
+        call(h, a, "auth_lookup", json!({"ticket":bad,"id":"owner"}), now).status,
+        401
+    );
+
+    let first = call(h, a, "auth_begin", confirmation(), now);
+    assert_eq!(first.status, 200);
+    let t = first.data["ticket"].clone();
+    assert_eq!(
+        call(
+            h,
+            a,
+            "auth_stage",
+            json!({"ticket":t,"state":{"challenge":"second"}}),
+            now
+        )
+        .status,
+        200
+    );
+    for auth in [alias, stranger, trusted(None), wrong_origin] {
+        assert_eq!(
+            call(
+                h,
+                auth,
+                "auth_lookup",
+                json!({"ticket":t,"id":"owner"}),
+                now
+            )
+            .status,
+            401
+        );
+    }
+    let verified = call(h, a, "auth_lookup", json!({"ticket":t,"id":"owner"}), now);
+    assert_eq!(verified.status, 200);
+    assert_eq!(verified.data["mode"], "login"); // challenge must be verified as an assertion
+    let proof = json!({"ticket":t,"id":"owner","credential":{"record":"owner"},"stamp":verified.data["stamp"]});
+    assert_eq!(
+        call(h, alias, "auth_finish", proof.clone(), now).status,
+        401
+    );
+    let next = call(h, a, "auth_finish", proof.clone(), now);
+    assert_eq!(next.status, 200);
+    assert_eq!(next.data["status"], "add_ready");
+    assert!(next.data.get("session").is_none());
+    assert!(next.data.get("screen_key").is_none());
+    assert!(next.data["credentials"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("owner")));
+    assert!(next.data["credentials"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("old-spare")));
+    assert_eq!(next.data["credentials"].as_array().unwrap().len(), 2);
+    assert_eq!(sessions(h), before);
+    assert_eq!(
+        call(
+            h,
+            Auth::Session(&old),
+            "remove_passkey",
+            json!({"id":"old-spare"}),
+            now
+        )
+        .data["error"]["code"],
+        "REAUTH_REQUIRED"
+    );
+    assert_eq!(call(h, a, "auth_finish", proof, now).status, 401);
+    assert_eq!(
+        call(h, a, "auth_begin", expired_add(), now).data["error"]["code"],
+        "REAUTH_REQUIRED"
+    );
+    assert_eq!(
+        call(h, Auth::Session(&old), "chat_whoami", json!({}), now).status,
+        200
+    );
+
+    let t = next.data["ticket"].clone();
+    let state = json!({"ticket":t,"state":{"challenge":"register"}});
+    assert_eq!(call(h, alias, "auth_stage", state.clone(), now).status, 401);
+    assert_eq!(call(h, a, "auth_stage", state, now).status, 200);
+    for auth in [alias, stranger, trusted(None), wrong_origin] {
+        assert_eq!(
+            call(
+                h,
+                auth,
+                "auth_lookup",
+                json!({"ticket":t,"id":"second"}),
+                now
+            )
+            .status,
+            401
+        );
+    }
+    assert_eq!(
+        call(
+            h,
+            a,
+            "auth_lookup",
+            json!({"ticket":t,"id":"second"}),
+            now + 300
+        )
+        .status,
+        401
+    );
+    let verified = call(h, a, "auth_lookup", json!({"ticket":t,"id":"second"}), now);
+    assert_eq!(verified.status, 200);
+    let proof = json!({"ticket":t,"id":"second","credential":{"record":"second"},"stamp":verified.data["stamp"]});
+    assert_eq!(verified.data["mode"], "add");
+    for auth in [alias, stranger, trusted(None), wrong_origin] {
+        assert_eq!(call(h, auth, "auth_finish", proof.clone(), now).status, 401);
+    }
+    let finish = call(h, a, "auth_finish", proof.clone(), now);
+    assert_eq!(finish.status, 200);
+    assert_eq!(call(h, a, "auth_finish", proof, now).status, 401);
+    let new = Auth::Session(finish.data["session"].as_str().unwrap());
+    let keys = call(h, new, "my_passkeys", json!({}), now);
+    assert_eq!(keys.status, 200);
+    assert_eq!(keys.data.as_array().unwrap().len(), 3);
+    assert_eq!(
+        call(h, Auth::Session(&old), "chat_whoami", json!({}), now).status,
+        401
+    );
+    // The other signed-in tab was not rekeyed or signed out.
+    assert_eq!(
+        call(h, Auth::Session(&alternate), "chat_whoami", json!({}), now).status,
+        200
+    );
+}
+
+#[test]
 fn passkey_management_is_personal_recent_and_cannot_remove_last_key() {
     let h = &mut hub(":memory:");
     let start = owner(h);

@@ -85,16 +85,20 @@ async function verify(origin, context, response) {
 // Every step calls the common synchronous Rust state machine in a fresh
 // transaction. Never hold a transaction open across a WebCrypto await.
 export async function ceremony({ origin, op, args }, step) {
-  if (op === "begin") {
-    const start = step("auth_begin", {
-      mode: args?.mode, method: args?.method, token: args?.token, display_name: args?.display_name,
-    });
+  async function prepare(start, status) {
     if (start.status !== 200) return start;
     const { ticket } = start.data;
     const options = await generate(origin, start.data);
     const staged = step("auth_stage", { ticket, state: { challenge: options.challenge } });
     if (staged.status !== 200) return staged;
-    return { status: 200, data: { ticket, options } };
+    const data = status ? { status, ticket, options } : { ticket, options };
+    return { status: 200, data };
+  }
+  if (op === "begin") {
+    const start = step("auth_begin", {
+      mode: args?.mode, method: args?.method, token: args?.token, display_name: args?.display_name,
+    });
+    return prepare(start);
   }
   if (op !== "finish") return denied();
   const { ticket, response } = args ?? {};
@@ -109,6 +113,7 @@ export async function ceremony({ origin, op, args }, step) {
     return denied();
   }
   if (!credential) return denied();
-  return step("auth_finish", { ticket, id, credential, stamp: record.data.stamp,
+  const finished = step("auth_finish", { ticket, id, credential, stamp: record.data.stamp,
     lock_on_return: args?.lock_on_return === true });
+  return finished.data?.status === "add_ready" ? prepare(finished, "add_ready") : finished;
 }

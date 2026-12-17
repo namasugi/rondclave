@@ -73,14 +73,16 @@ function icon(id) {
 function tone(id) {
   return id === me.id ? 'mine' : 'tone' + ([...id].reduce((v, c) => v + c.codePointAt(0), 0) % 4);
 }
-function portrait(id) {
+function portrait(id, fallbackOnly = false) {
   const variant = tone(id);
   const avatar = el('span', 'avatar ' + variant);
   avatar.setAttribute('aria-hidden', 'true');
   if (variant === 'mine') avatar.append(icon('person-icon'));
   else avatar.textContent = (id.match(/[a-z0-9]/i)?.[0] || id.slice(0, 1)).toUpperCase();
-  avatar.dataset.avatarId = id;
-  scheduleProfiles();
+  if (!fallbackOnly) {
+    avatar.dataset.avatarId = id;
+    scheduleProfiles();
+  }
   return avatar;
 }
 
@@ -217,7 +219,7 @@ function acceptScreenKey(result, enabled) {
 }
 
 function api(op, data = {}) { return request('/api/' + op, data); }
-async function request(path, data) {
+async function request(path, data, { checkSessionOnDenied = false } = {}) {
   const session = sessionVersion;
   const proof = screenKey;
   if (changingLock && path !== '/api/session_lock') throw new Error('rekey');
@@ -234,8 +236,15 @@ async function request(path, data) {
     });
     if (session !== sessionVersion || proof !== screenKey) throw new Error('expired');
     if (res.status === 401 && me) {
-      endSession('セッションが切れました。再度ログインしてください。');
-      throw new Error('expired');
+      // A failed assertion/attestation can be refused independently of the
+      // signed-in session. Probe the session before closing Settings/drafts.
+      if (checkSessionOnDenied) {
+        await api('chat_whoami');
+        if (session !== sessionVersion || proof !== screenKey) throw new Error('expired');
+      } else {
+        endSession('セッションが切れました。再度ログインしてください。');
+        throw new Error('expired');
+      }
     }
     const out = await res.json();
     if (session !== sessionVersion || proof !== screenKey) throw new Error('expired');
@@ -705,7 +714,7 @@ function installRoomInfo() {
     scheduleReads();
   }
   function settle(open) {
-    if (!active || (!open && info.hidden)) return;
+    if (!active || active.archive || (!open && info.hidden)) return;
     if (motion) { motion.cancel(); under.cancel(); }
     const from = progress;
     reveal(open ? 1 : 0);
@@ -734,7 +743,7 @@ function installRoomInfo() {
     motion.onfinish = () => { if (turn === motion) done(); };
   }
   opener.onclick = () => {
-    if (!active || !info.hidden || document.querySelector('dialog[open]')) return;
+    if (!active || active.archive || !info.hidden || document.querySelector('dialog[open]')) return;
     closeActions();
     closeMentions();
     dismissSwipe();
@@ -765,10 +774,13 @@ function navigate(next, room, seq, { keepDrawer = false } = {}) {
     $('messages').replaceChildren();
     $('reply-label').replaceChildren();
   }
-  const draft = active?.draft;
+  const draft = active?.archive ? null : active?.draft;
   if (draft && !draft.body && !draft.reply && !draft.quote && !draft.files.length && !draft.attempt) drafts.delete(active.id);
   page = next;
   active = null;
+  $('archive-return').hidden = true;
+  $('open-drawer').hidden = false;
+  $('peek-mobile').hidden = false;
   $('speaker-history').open = false;
   $('speaker-history').hidden = true;
   roomInfo.reset();
@@ -861,7 +873,12 @@ document.addEventListener('keydown', e => {
     else if (document.querySelector('.action-menu')) closeActions(true);
     else if (roomEdit) closeRoomEditor(true);
     else if (roomInfo.visible) roomInfo.settle(false);
-    else if (!$('create').hidden) dismissCreate();
+    else if (active?.archive) {
+      // Without consuming Escape, its native cancel can hit the dialog
+      // this same keystroke just reopened.
+      e.preventDefault();
+      backToArchive(active);
+    } else if (!$('create').hidden) dismissCreate();
     else if (document.activeElement.matches('input,textarea')) document.activeElement.blur();
   }
 });
@@ -1364,13 +1381,13 @@ function installRoomManagement() {
     $('app').append(dialog);
     return { dialog, card, title, panel, status };
   }
-  const actions = surface('room-actions'), reading = surface('archive-history');
+  const actions = surface('room-actions');
   const confirm = deletionConfirmation('room-confirm', '部屋を削除');
   const archiveTitle = $('settings-title');
   const archiveList = $('archived-rooms').querySelector('.archive-list');
 
   let context, busy = false, hold, press, ignoreClick;
-  let archiveVersion = 0, archived = [], archiveView, archiveLoaded = false;
+  let archiveVersion = 0, archived = [], archiveFocus, archiveLoaded = false;
   const holdTime = 1050;
 
   function clearPress() {
@@ -1401,7 +1418,6 @@ function installRoomManagement() {
     if (busy && !force) return;
     clearHold();
     clearPress();
-    discardArchive(restore);
     const target = context;
     resetMenu();
     context = undefined;
@@ -1492,7 +1508,7 @@ function installRoomManagement() {
 
   function open(id, origin, fromArchive = false, x) {
     const room = find(id, fromArchive);
-    if (!available(room) || busy || archiveView || confirm.dialog.open || actions.dialog.open) return;
+    if (!available(room) || busy || confirm.dialog.open || actions.dialog.open) return;
     context = { room, id, origin, row: origin.closest('.room-tile'), x };
     const rows = [], manage = room.can_manage === true && isOwner();
     if (manage && !room.archived) rows.push(action('名前を変更', 'rename', () => rename(room)));
@@ -1692,10 +1708,8 @@ function installRoomManagement() {
   }
 
   bindLayer(confirm.dialog, cancelDelete);
-  for (const s of [actions, reading]) {
-    s.dialog.addEventListener('cancel', e => { e.preventDefault(); close(); });
-    s.dialog.addEventListener('click', e => { if (e.target === s.dialog) close(); });
-  }
+  actions.dialog.addEventListener('cancel', e => { e.preventDefault(); close(); });
+  actions.dialog.addEventListener('click', e => { if (e.target === actions.dialog) close(); });
 
   function menuButton(room, archivedOnly = false) {
     const b = button('', 'plain room-more', () => open(room.id, b, archivedOnly));
@@ -1771,117 +1785,38 @@ function installRoomManagement() {
     open(start.id, start.opener, start.archived);
   });
 
-  function archiveMessage(msg) {
-    const item = el('article', 'archived-message');
-    item.dataset.seq = msg.seq;
-    const header = el('header', 'meta');
-    const stampLabel = el('time', '', stamp.format(new Date(msg.created_at)));
-    stampLabel.dateTime = msg.created_at;
-    header.append(el('strong', '', msg.author.display_name), stampLabel);
-    item.append(header);
-    if (msg.kind === 'deleted') {
-      item.append(el('p', 'archived-tombstone', '削除された投稿'));
-      return item;
-    }
-    const reference = msg.reply_to || msg.quote_of;
-    if (reference) item.append(el('blockquote', 'archived-reference',
-      referenceLabel({ entries: new Map() }, msg)));
-    if (msg.body) {
-      const text = el('div', 'text markdown');
-      if (window.RondclaveMarkdown) text.append(window.RondclaveMarkdown.render(msg.body));
-      else text.textContent = msg.body;
-      for (const scroll of text.querySelectorAll('pre,.md-table-wrap')) scroll.tabIndex = 0;
-      item.append(text);
-    }
-    if (msg.attachments?.length) {
-      const files = el('ul', 'archived-attachments');
-      files.setAttribute('aria-label', '添付ファイル名');
-      for (const file of msg.attachments) {
-        const row = el('li', '', file.name);
-        row.prepend(icon('clip-icon'));
-        files.append(row);
-      }
-      item.append(files);
-    }
-    return item;
-  }
-
-  function discardArchive(restore) {
-    const view = archiveView;
-    archiveView = undefined;
-    if (reading.dialog.open) reading.dialog.close();
-    reading.panel.replaceChildren();
-    reading.title.textContent = reading.status.textContent = '';
-    reading.status.hidden = true;
-    reading.dialog.removeAttribute('aria-busy');
-    if (restore && view) restoreFocus(view);
-  }
-
-  async function readArchive(view, before) {
-    if (view !== archiveView || view.pending || managePanel !== 'settings-archive' || !isOwner()) return;
-    view.pending = true;
-    reading.dialog.setAttribute('aria-busy', 'true');
-    reading.status.hidden = true;
-    try {
-      const result = await api('admin_read_archived_room', {
-        room_id: view.room.id, expected_version: view.room.room_version,
-        before_seq: before, limit: 50
-      });
-      if (archiveView !== view || view.session !== sessionVersion) return;
-      validatePage(result, view.room.id, 0, before || Infinity);
-      const messages = result.messages;
-      const cursor = result.next_before_seq;
-      if (result.has_more && (cursor !== messages[0]?.seq || !Number.isSafeInteger(cursor))) throw new Error('cursor');
-      const old = view.feed.scrollHeight, top = view.feed.scrollTop;
-      view.list.prepend(...messages.map(archiveMessage));
-      view.cursor = result.has_more ? cursor : undefined;
-      view.older.textContent = '以前の投稿を表示';
-      view.older.hidden = !view.cursor;
-      view.empty.hidden = !!view.list.childElementCount;
-      view.feed.scrollTop = before ? top + view.feed.scrollHeight - old : view.feed.scrollHeight;
-      if (view.older.hidden && document.activeElement === view.older) view.feed.focus({ preventScroll: true });
-    } catch (error) {
-      if (archiveView !== view || view.session !== sessionVersion) return;
-      if (['CONFLICT', 'NOT_FOUND', 'FORBIDDEN'].includes(error.code)) {
-        discardArchive(true);
-        notice('保管状況が変わったため、履歴を閉じました。');
-        void loadArchived();
-        return;
-      }
-      reading.status.textContent = explain(error);
-      reading.status.hidden = false;
-      if (!before) {
-        view.older.hidden = false;
-        view.older.textContent = '再読み込み';
-      }
-    } finally {
-      if (view === archiveView) {
-        view.pending = false;
-        reading.dialog.removeAttribute('aria-busy');
-      }
-    }
-  }
-
-  function openArchive(id, origin) {
+  function openArchive(id) {
     const room = find(id, true);
-    if (!room?.archived || !isOwner() || managePanel !== 'settings-archive' || !Number.isSafeInteger(room.room_version) ||
-        busy || context || archiveView) return;
-    const feed = el('div', 'archived-feed');
-    feed.id = 'archived-feed';
-    feed.tabIndex = 0;
-    feed.setAttribute('aria-label', '保管した会話');
-    const view = archiveView = { id, room, origin, feed, session: sessionVersion };
-    view.list = el('div', 'archived-history-list');
-    view.empty = el('p', 'archived-empty', '投稿はありません。');
-    view.empty.hidden = true;
-    view.older = button('以前の投稿を表示', 'mini archived-older', () => readArchive(view, view.cursor));
-    view.older.hidden = true;
-    feed.append(view.older, view.list, view.empty);
-    const footer = el('div', 'row room-footer');
-    footer.append(button('閉じる', 'quiet', () => discardArchive(true)));
-    reading.panel.replaceChildren(feed, footer);
-    show(reading, room.name);
-    void readArchive(view);
+    if (!room?.archived || !isOwner() || managePanel !== 'settings-archive' || manageMotion.closing ||
+        !Number.isSafeInteger(room.room_version) || busy || context) return;
+    const live = active && !active.archive ? active : null;
+    const top = $('feed').getBoundingClientRect().top;
+    const anchor = live && !live.following
+      ? [...$('messages').querySelectorAll('article')].find(row => row.getBoundingClientRect().bottom > top)
+      : null;
+    const archive = {
+      room: room.id, version: room.room_version, session: sessionVersion,
+      returnRoom: live?.id ?? active?.archive?.returnRoom,
+      returnSeq: anchor ? Number(anchor.id.slice(4)) : live?.target ?? active?.archive?.returnSeq,
+      scroll: $('settings-archive').querySelector('.content').scrollTop,
+    };
+    settingsBack.reset();
+    manageMotion.close(() => {
+      if (managePanel !== 'settings-archive' || archive.session !== sessionVersion || !isOwner()) return;
+      clearManagement();
+      void openRoom(room, undefined, { archive });
+    });
+  }
+  function focusArchiveOnReturn(target) {
+    archiveFocus = target;
+    if (managePanel === 'settings-archive' && archiveLoaded) restoreArchiveFocus();
+  }
+  function restoreArchiveFocus() {
+    if (!archiveFocus) return;
+    const { room, scroll } = archiveFocus;
+    archiveFocus = undefined;
+    $('settings-archive').querySelector('.content').scrollTop = scroll;
+    (archiveList.querySelector(`[data-room-id="${CSS.escape(room)}"] .archive-view`) || archiveTitle).focus();
   }
 
   async function loadArchived() {
@@ -1892,34 +1827,29 @@ function installRoomManagement() {
       const list = await api('admin_archived_rooms');
       if (!Array.isArray(list) || list.some(room => room.archived !== true)) throw new Error('archive');
       if (session !== sessionVersion || version !== archiveVersion || managePanel !== 'settings-archive') return;
-      if (archiveLoaded && JSON.stringify(list) === JSON.stringify(archived)) return;
+      if (archiveLoaded && JSON.stringify(list) === JSON.stringify(archived)) return restoreArchiveFocus();
       archiveLoaded = true;
       archived = list;
-      const viewing = archiveView;
-      if (viewing && !list.some(room => room.id === viewing.id && room.room_version === viewing.room.room_version)) {
-        discardArchive(false);
-        archiveTitle.focus({ preventScroll: true });
-        notice('保管状況が変わったため、履歴を閉じました。');
-      }
       archiveList.replaceChildren(...list.map(room => {
         const tile = el('div', 'room-tile archived-room');
         tile.dataset.archived = '1';
+        tile.dataset.roomId = room.id;
         const label = el('span', 'archived-room-name', room.name);
-        const view = button('', 'archive-view', () => openArchive(room.id, view));
+        const view = button('', 'archive-view', () => openArchive(room.id));
         view.append(label, el('span', '', '会話を見る'));
         view.setAttribute('aria-label', room.name + 'の会話を見る');
-        view.setAttribute('aria-haspopup', 'dialog');
-        view.setAttribute('aria-controls', 'archive-history');
+        view.setAttribute('aria-controls', 'room');
         tile.append(view, menuButton(room, true));
         return tile;
       }));
       if (!list.length) archiveList.append(el('p', 'subtle', '保管した部屋はありません。'));
+      restoreArchiveFocus();
     } catch (e) {
       if (session !== sessionVersion || version !== archiveVersion || managePanel !== 'settings-archive') return;
       archived = [];
       archiveLoaded = false;
-      if (e.code === 'FORBIDDEN') discardArchive(false);
       archiveList.replaceChildren(el('p', 'danger', explain(e)));
+      restoreArchiveFocus();
     }
   }
 
@@ -1992,14 +1922,14 @@ function installRoomManagement() {
 
   function leaveArchive() {
     ++archiveVersion;
-    discardArchive(false);
+    archiveFocus = undefined;
     archived = [];
     archiveLoaded = false;
     archiveList.replaceChildren();
   }
 
   return {
-    close, menuButton, available, loadArchived, leaveArchive,
+    close, menuButton, available, loadArchived, leaveArchive, focusArchiveOnReturn,
     reconcile() {
       placeMenu();
       if (searchKey) {
@@ -2195,6 +2125,7 @@ function renderRoomParticipants(people) {
   $('participant-count').textContent = (people.length - agents) + '人' + (agents ? '・AI ' + agents + '体' : '');
 }
 async function participants(force = false, room_id = active?.id) {
+  if (active?.archive && room_id === active.id) return [];
   if (!force && roster && rosterRoom === room_id && Date.now() - rosterAt < 30000) return roster;
   const version = ++rosterGeneration;
   const view = active;
@@ -3254,11 +3185,16 @@ function attachments(view, files, seq) {
   for (const file of files) {
     const entry = el('div', 'attachment');
     const line = el('div', 'file');
+    line.append(icon('clip-icon'), fileLabel(file));
+    if (view.archive) {
+      entry.append(line);
+      list.append(entry);
+      continue;
+    }
     const save = button('', 'plain download-file', () => fetchFile(false));
     save.setAttribute('aria-label', file.name + ' を保存');
     save.title = 'ファイルを保存';
     save.append(icon('download-icon'));
-    line.append(icon('clip-icon'), fileLabel(file));
     const open = button('開く', 'mini preview-file', () => fetchFile(true));
     open.setAttribute('aria-label', file.name + ' を開く');
     open.setAttribute('aria-haspopup', 'dialog');
@@ -3543,7 +3479,7 @@ async function readReactions(seqs) {
   }
 }
 async function pollReactions(view) {
-  if (view !== active || view?.reacting.size) return;
+  if (view !== active || view?.archive || view?.reacting.size) return;
   // A deletion doesn't advance last_seq. Reconcile the entire retained
   // window, including off-page sources, without downloading all their bodies
   // or reaction lists on every update.
@@ -4081,7 +4017,7 @@ function installRoomDrawer() {
       motion = dim = stackMotion = null;
       if (open) return;
       reset();
-      if (phone.matches && !inbox.open) opener.focus({ preventScroll: true });
+      if (phone.matches && !inbox.open) (active?.archive ? $('archive-return') : opener).focus({ preventScroll: true });
       if (active) void run(() => mark(active));
     }
     if (reduce.matches || !panel.animate || progress === from) return done();
@@ -4128,7 +4064,7 @@ function installRoomDrawer() {
       // Assign ownership at contact, not after a short/abandoned delete or
       // reply. Only the bubble reserves right, and left if deletable.
       right = !replyBubble(point);
-      left = !!active && !deleteSwipeRow(point);
+      left = !!active && !active.archive && !deleteSwipeRow(point);
       if (!left && !right) return;
     }
     drag = { closing, left, right, view: active, id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp };
@@ -4201,7 +4137,7 @@ function installRoomDrawer() {
     initial() { mount(); reveal(1); },
     close() { settle(false); },
     select(room, seq) {
-      if (dialog.open && room.id === active?.id && !seq) return settle(false);
+      if (dialog.open && !active?.archive && room.id === active?.id && !seq) return settle(false);
       const load = openRoom(room, seq, { keepDrawer: true });
       if (dialog.open) settle(false);
       return load;
@@ -4318,7 +4254,7 @@ function writePost(msg, view) {
   article.id = 'msg-' + msg.seq;
   if (msg.kind === 'text') article.dataset.groupAuthor = msg.author.id;
   const line = el('div', 'message-line');
-  const avatar = portrait(msg.author.id);
+  const avatar = portrait(msg.author.id, !!view.archive);
   const entry = el('div', 'entry');
   const meta = el('div', 'meta');
   const date = el('time', '', clock.format(new Date(msg.created_at)));
@@ -4353,14 +4289,15 @@ function writePost(msg, view) {
   }
   if (own && msg.kind === 'text') {
     const stamp = el('div', 'delivery');
-    stamp.append(el('span', 'read-count', view.receipts.get(msg.seq)), date);
+    if (!view.archive) stamp.append(el('span', 'read-count', view.receipts.get(msg.seq)));
+    stamp.append(date);
     contents.append(stamp);
   }
   const bubble = el('div', 'bubble');
   const reference = msg.reply_to || msg.quote_of;
   if (reference) {
     const quote = button(referenceLabel(view, msg), msg.quote_of ? 'quote explicit' : 'quote', () => {
-      if (!$('msg-' + reference)) return openRoom(view.room, reference);
+      if (!$('msg-' + reference)) return openRoom(view.room, reference, { archive: view.archive });
       focusPost(reference);
     });
     bubble.append(quote);
@@ -4368,8 +4305,11 @@ function writePost(msg, view) {
   bubble.append(textWithMentions(msg));
   if (msg.attachments?.length) bubble.append(attachments(view, msg.attachments, msg.seq));
   contents.prepend(bubble);
-  entry.append(contents, el('div', 'reactions'));
-  updateReactions(view, msg, article);
+  entry.append(contents);
+  if (!view.archive) {
+    entry.append(el('div', 'reactions'));
+    updateReactions(view, msg, article);
+  }
   return article;
 }
 
@@ -4406,7 +4346,7 @@ function atBottom() {
 }
 
 function hasNewerPosts(view) {
-  return view.newer || rooms.find(room => room.id === view.id)?.last_seq > view.last;
+  return view.newer || (view.archive ? view.archiveHead : rooms.find(room => room.id === view.id)?.last_seq) > view.last;
 }
 
 function syncLatest(view = active) {
@@ -4425,7 +4365,7 @@ function syncLatest(view = active) {
 // acknowledge intervening history on a jump, search, or "mark all" action.
 function scheduleReads() {
   const view = active;
-  if (!view) return;
+  if (!view || view.archive) return;
   clearTimeout(view.readTimer);
   view.readTimer = setTimeout(() => syncReads(view), 250);
 }
@@ -4454,7 +4394,7 @@ function exposedPosts(view) {
 }
 
 async function syncReads(view) {
-  if (view !== active || !view.loaded || !visible() || document.visibilityState !== 'visible' ||
+  if (view !== active || view.archive || !view.loaded || !visible() || document.visibilityState !== 'visible' ||
       page !== 'room' || roomInfo.visible || document.querySelector('dialog[open]')) return;
   if (view.reading) { view.checkAgain = true; return; }
   const seqs = exposedPosts(view);
@@ -4489,7 +4429,7 @@ async function syncReads(view) {
 // Older unread messages must not silently disappear when the latest
 // 50 items are opened. For a gap, the owner can explicitly acknowledge it.
 async function mark(view, explicit = false) {
-  if (!view || active !== view || document.hidden || roomInfo.visible || inbox.open || management.open || createDialog.open || $('room-drawer').open || !view.loaded || !view.last ||
+  if (!view || view.archive || active !== view || document.hidden || roomInfo.visible || inbox.open || management.open || createDialog.open || $('room-drawer').open || !view.loaded || !view.last ||
       view.historical || view.marking || view.marked >= view.last) return;
   const room = rooms.find(r => r.id === view.id);
   // Do not mix a newer message page with an older unread count, or vice versa.
@@ -4629,10 +4569,12 @@ function renderWindow(view, items) {
     speakers.set(msg.author.id, speaker);
   }
   $('messages').replaceChildren(visible);
-  postDeletion.reconcile(deleted);
-  applyDeletions(deleted);
+  if (!view.archive) {
+    postDeletion.reconcile(deleted);
+    applyDeletions(deleted);
+    showSpeakers(speakers, items.length);
+  }
   updatePostGroups();
-  showSpeakers(speakers, items.length);
   if (!items.length) $('messages').append(el('p', '', 'まだ投稿がありません。'));
   $('older').hidden = !view.older;
   $('newer').hidden = !view.newer;
@@ -4650,11 +4592,51 @@ function updateRoomMeta(room) {
   $('context-date').textContent = new Date(room.created_at * 1000).toLocaleDateString('ja-JP');
 }
 
+function backToArchive(view, message) {
+  const archive = view?.archive;
+  if (!archive || active !== view || archive.session !== sessionVersion || !isOwner()) return;
+  const live = rooms.find(room => room.id === archive.returnRoom);
+  if (live) void openRoom(live, archive.returnSeq);
+  else navigate('welcome');
+  roomManagement.focusArchiveOnReturn(archive);
+  showManagement('settings-archive');
+  if (message) notice(message);
+}
+$('archive-return').onclick = () => backToArchive(active);
+
+async function readRoomPage(view, range = {}, limit = 50) {
+  if (!view.archive) return readPage({ room_id: view.id, ...range });
+  if (view !== active || view.archive.session !== sessionVersion || !isOwner()) return null;
+  try {
+    const res = await api('admin_read_archived_room', {
+      room_id: view.id, expected_version: view.archive.version, ...range, limit
+    });
+    if (view !== active) return null;
+    validatePage(res, view.id, range.after_seq ?? 0, range.before_seq ?? Infinity);
+    const head = res.last_seq;
+    if (!Number.isSafeInteger(head) || head < (res.messages.at(-1)?.seq || 0) ||
+        (res.has_more && (range.after_seq != null
+          ? res.next_after_seq !== res.messages.at(-1)?.seq : res.next_before_seq !== res.messages[0]?.seq)))
+      throw new Error('archive page');
+    view.archiveHead = head;
+    return res;
+  } catch (error) {
+    if (view !== active) return null;
+    if (!['CONFLICT', 'NOT_FOUND', 'FORBIDDEN'].includes(error.code)) throw error;
+    backToArchive(view, '保管状況が変わったため、アーカイブの会話を閉じました。');
+    return null;
+  }
+}
+
 async function openRoom(room, seq, options) {
+  const archive = options?.archive;
+  if (room.archived && (!archive || archive.room !== room.id || archive.version !== room.room_version ||
+      archive.session !== sessionVersion || !isOwner())) return;
   navigate('room', room, seq, options);
-  if (!drafts.has(room.id)) drafts.set(room.id, { body: '', files: [] });
+  const cleanDraft = { body: '', files: [] };
+  if (!archive && !drafts.has(room.id)) drafts.set(room.id, cleanDraft);
   const view = active = {
-    room, id: room.id, draft: drafts.get(room.id), entries: new Map(), receipts: new Map(),
+    room, id: room.id, archive, draft: archive ? cleanDraft : drafts.get(room.id), entries: new Map(), receipts: new Map(),
     thumbnails: new Map(), loadingThumbs: 0, previewVersion: 0,
     reacting: new Set(), deleting: new Set(), reactionVersion: 0,
     historical: !!seq, following: !seq, target: seq, loading: true, loaded: false, last: 0, marked: 0
@@ -4662,7 +4644,11 @@ async function openRoom(room, seq, options) {
   drawRooms();
   updateRoomMeta(room);
   $('room-info').scrollTop = 0;
-  loadRoomParticipants();
+  if (!archive) loadRoomParticipants();
+  $('archive-return').hidden = !archive;
+  $('open-drawer').hidden = !!archive;
+  $('peek-mobile').hidden = !!archive;
+  if (archive) $('archive-return').focus({ preventScroll: true });
   $('speakers').replaceChildren();
   $('turn-meter').hidden = true;
   $('speaker-count').textContent = '';
@@ -4676,16 +4662,17 @@ async function openRoom(room, seq, options) {
   updateComposer();
   let res;
   try {
-    res = await readPage({ room_id: room.id, before_seq: seq ? seq + 1 : undefined });
+    res = await readRoomPage(view, { before_seq: seq ? seq + 1 : undefined });
+    if (!res || active !== view) return;
     validatePage(res, room.id, 0, seq ? seq + 1 : Infinity);
   } catch {
     if (active === view) $('messages').replaceChildren(el('p', 'danger', '会話を読み込めませんでした。'),
-      button('再読み込み', 'mini retry', () => openRoom(room, seq)));
+      button('再読み込み', 'mini retry', () => openRoom(room, seq, { archive })));
     return;
   } finally { view.loading = false; }
   if (active !== view) return;
   view.older = res.has_more;
-  view.newer = !!seq && seq < room.last_seq;
+  view.newer = !!seq && seq < (archive ? view.archiveHead : room.last_seq);
   renderWindow(view, res.messages);
   view.loaded = true;
   view.box = feedBox();
@@ -4709,8 +4696,8 @@ $('latest').onclick = () => {
     if (hasNewerPosts(view)) {
       view.pending = true;
       try {
-        const res = await readPage({ room_id: view.id });
-        if (active !== view) return;
+        const res = await readRoomPage(view);
+        if (!res || active !== view) return;
         validatePage(res, view.id);
         view.older = res.has_more;
         view.newer = false;
@@ -4740,8 +4727,8 @@ async function moveWindow(view, backward, follow = false) {
   view.pending = true;
   try {
     const range = backward ? { before_seq: view.first } : { after_seq: view.last };
-    const res = await readPage({ room_id: view.id, ...range });
-    if (active !== view) return;
+    const res = await readRoomPage(view, range);
+    if (!res || active !== view) return;
     validatePage(res, view.id, range.after_seq, range.before_seq);
     if (follow && (replyAlignment?.view === view || !atBottom())) {
       $('newer').hidden = false;
@@ -6269,9 +6256,14 @@ async function refreshView() {
   else if (managePanel === 'settings-security') await loadKeys();
   else if (managePanel === 'settings-archive') await roomManagement.loadArchived();
   if (version !== syncVersion || !me) return;
+  const view = active;
+  if (view?.archive) {
+    // Invalidate even while a previously valid page response is in flight.
+    await readRoomPage(view, { after_seq: Number.MAX_SAFE_INTEGER }, 1).catch(() => {});
+    return;
+  }
   // The participant list carries only profile revisions, not image bytes.
   void participants(true).catch(() => {});
-  const view = active;
   if (!view) return pollReactions(view);
   const room = rooms.find(r => r.id === view.id);
   if (!room) return;
@@ -6302,9 +6294,10 @@ function invalidate(delay = 180) {
   liveTimer = setTimeout(async () => {
     liveTimer = null;
     if (!visible()) return;
-    // Do not race a room's initial snapshot, history navigation or an
-    // in-flight reaction with a newer read of the very same window.
-    if (active?.loading || active?.pending || active?.reacting.size) return invalidate();
+    // Do not race a live room's initial snapshot, history navigation or a
+    // reaction with a newer window read. For archives this only checks
+    // the epoch, including while an authorized page is still in flight.
+    if (!active?.archive && (active?.loading || active?.pending || active?.reacting.size)) return invalidate();
     dirty = false;
     refreshing = true;
     try { await run(refresh); }
@@ -6418,7 +6411,9 @@ async function start() {
   }
 }
 const auth = bindPasskeys({
-  $, icon, request: (op, args) => request('/auth/' + op, args), start, loadKeys,
+  $, icon, request: (op, args, mode) => request('/auth/' + op, args, {
+    checkSessionOnDenied: op === 'finish' && (mode === 'add' || mode === 'confirm_add')
+  }), start, loadKeys,
   invalidate: () => {
     reopen = undefined;
     if (me) endSession('別の画面でログイン状態が変わりました。再度ログインしてください。');
