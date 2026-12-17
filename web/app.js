@@ -76,7 +76,7 @@ const roomInfoView = RondclaveUi.mountRoomInfo($('room-info'), {
   reload: () => loadRoomParticipants()
 });
 
-const sidebarView = RondclaveUi.mountSidebar($('sidebar'), {
+const sidebarView = RondclaveUi.mountSidebar($('sidebar'), $('room-drawer'), {
   openRoom: (label, id) => roomDrawer.openLabel(label, id),
   openMenu: (button, id) => roomManagement.open(id, button),
   bindOrder: (button, tile, room) => roomOrder.bindHandle(button, tile, room)
@@ -833,11 +833,8 @@ function setSidebarSearch(open, returnFocus = false) {
   const changed = open !== sidebar.hasAttribute('data-searching');
   if (!changed && !open) return;
   sidebar.toggleAttribute('data-searching', open);
-  searchToggle.setAttribute('aria-expanded', String(open));
-  searchToggle.setAttribute('aria-label', open ? t("sidebar.closeSearch") : t("common.search"));
-  searchToggle.title = open ? t("sidebar.closeSearch") : t("sidebar.searchShortcut");
   if (!open && searchTray.contains(document.activeElement)) document.activeElement.blur();
-  searchTray.inert = !open;
+  sidebarView.setSearchOpen(open);
   if (open) {
     // Remain synchronous with the tap to allow iOS to show its keyboard.
     sidebarFilter.focus({ preventScroll: true });

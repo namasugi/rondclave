@@ -1,4 +1,4 @@
-import { createSignal, flush, For, Show } from "solid-js";
+import { createRenderEffect, createSignal, flush, For, Show } from "solid-js";
 import { render } from "@solidjs/web";
 import { number, t, type MessageKey } from "./i18n";
 
@@ -81,7 +81,7 @@ function RoomTile(props: SidebarActions & { row: () => RoomRow; index: () => num
 }
 
 function Sidebar(props: { rows(): readonly RoomRow[]; actions: SidebarActions;
-  badge(): NoticeBadge; control(): PostingControl | undefined }) {
+  badge(): NoticeBadge; control(): PostingControl | undefined; searchOpen(): boolean }) {
   return (
     <>
         <header class="sidebar-head" tabindex={-1}>
@@ -125,8 +125,8 @@ function Sidebar(props: { rows(): readonly RoomRow[]; actions: SidebarActions;
         </div>
         <footer class="sidebar-footer">
           <div id="sidebar-tools" role="group" aria-label={t("sidebar.controls")}>
-            <button id="sidebar-search-toggle" class="plain" type="button" aria-label={t("common.search")} title={t("sidebar.searchShortcut")} aria-keyshortcuts="Meta+K Control+K" aria-controls="sidebar-search" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#search-icon"/></svg></button>
-            <div id="sidebar-search" inert>
+            <button id="sidebar-search-toggle" class="plain" type="button" aria-label={t(props.searchOpen() ? "sidebar.closeSearch" : "common.search")} title={t(props.searchOpen() ? "sidebar.closeSearch" : "sidebar.searchShortcut")} aria-keyshortcuts="Meta+K Control+K" aria-controls="sidebar-search" aria-expanded={props.searchOpen() ? "true" : "false"}><svg class="icon" aria-hidden="true"><use href="#search-icon"/></svg></button>
+            <div id="sidebar-search" inert={!props.searchOpen()}>
               <form id="filter-form" role="search">
                 <input id="filter" type="search" aria-label={t("sidebar.searchLabel")} placeholder={t("common.search")} maxlength={100} autocomplete="off" spellcheck="false" enterkeyhint="search" />
               </form>
@@ -139,12 +139,20 @@ function Sidebar(props: { rows(): readonly RoomRow[]; actions: SidebarActions;
   );
 }
 
-export function mountSidebar(host: HTMLElement, actions: SidebarActions) {
+export function mountSidebar(host: HTMLElement, drawer: HTMLDialogElement, actions: SidebarActions) {
   const [rows, setRows] = createSignal<readonly RoomRow[]>([]);
   const [badge, setBadge] = createSignal<NoticeBadge>({ pending: 0, update: false, owner: false });
   const [control, setControl] = createSignal<PostingControl>();
-  const dispose = render(() => <Sidebar rows={rows} actions={actions} badge={badge} control={control} />, host);
+  const [searchOpen, setSearchOpen] = createSignal(false);
+  const dispose = render(() => {
+    createRenderEffect(() => t("sidebar.label"), label => {
+      host.setAttribute("aria-label", label);
+      drawer.setAttribute("aria-label", label);
+    });
+    return <Sidebar rows={rows} actions={actions} badge={badge} control={control} searchOpen={searchOpen} />;
+  }, host);
   return {
+    setSearchOpen(next: boolean) { flush(() => setSearchOpen(next)); },
     setBadge(next: NoticeBadge) { flush(() => setBadge(next)); },
     setControl(next?: PostingControl) { flush(() => setControl(next)); },
     update(next: readonly RoomRow[]) { flush(() => setRows(next)); },
