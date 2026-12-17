@@ -8,6 +8,8 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, layout, run  # noqa: E402
+from confirmation import open_confirmation  # noqa: E402
+from toolbar_focus import key_frame, no_frame  # noqa: E402
 from ui.passkey_fixture import sidebar_tap  # noqa: E402
 
 
@@ -20,15 +22,15 @@ def exercise(page, session):
     page.add_init_script("""const revoke = URL.revokeObjectURL;
         window.revoked = [];
         URL.revokeObjectURL = url => { revoked.push(url); revoke(url); };""")
-    confirm = False
+    def unexpected(dialog):
+        dialogs.append(dialog.type)
+        dialog.dismiss()
 
-    def decide(dialog):
-        assert dialog.type == "confirm"
-        dialogs.append(dialog.message)
-        dialog.accept() if confirm else dialog.dismiss()
-
-    page.on("dialog", decide)
+    page.on("dialog", unexpected)
     get = page.locator
+    confirm = get("#post-confirm")
+    back = confirm.get_by_role("button", name="キャンセル")
+    discard = confirm.get_by_role("button", name="削除", exact=True)
     room = e2e.post("chat_create_room", {
         "client_room_id": "deletion", "name": "談話室", "visibility": "open"})["id"]
     token = e2e.post("admin_add", {"id": "peer", "display_name": "エコー"})["token"]
@@ -52,6 +54,7 @@ def exercise(page, session):
     note = send("note", "手元のメモ\n\n```\n" + "hello " * 40 + "\n```")
     own = send("mine", "宛先を間違えました")
     search = send("find", "検索に残さない言葉")
+    stale = send("remote", "別の端末で消す目印")
     page.context.add_cookies([session])
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
     sidebar_tap(page, ".room-link")
@@ -130,27 +133,52 @@ def exercise(page, session):
     page.keyboard.press("Escape")
     expect(action).to_have_count(0)
     drag(text)
-    action.tap()
+    open_confirmation(action, confirm)
     expect(action).to_have_count(0)
-    assert not writes and len(dialogs) == 1
+    expect(confirm).to_have_accessible_name("投稿を削除")
+    expect(confirm).to_have_accessible_description("宛先を間違えました 元には戻せません。")
+    no_frame(back, "touch opens the post confirmation")
+    assert not writes
+    back.tap()
+    expect(confirm).to_be_hidden()
+    no_frame(row(own).locator(".more"), "touch cancel restores the message action")
+    assert not writes
     expect(text).to_have_text("宛先を間違えました")
-    confirm = True
     page.route("**/api/chat_delete", lambda r: r.fulfill(
         status=403, json={"error": {"code": "FORBIDDEN"}}), times=1)
     drag(text)
-    action.tap()
+    open_confirmation(action, confirm)
+    discard.tap()
     expect(get("#alert")).to_contain_text("許可されていません")
     expect(text).to_have_text("宛先を間違えました")
     page.route("**/api/chat_delete", e2e.lose_ack, times=1)
     drag(text)
-    action.tap()
+    open_confirmation(action, confirm)
+    discard.tap()
     expect(row(own).locator(".deleted-label")).to_be_visible()
     expect(row(own).locator("button, .text")).to_have_count(0)
     assert writes == [{"seq": own}, {"seq": own}]
-    assert len(dialogs) == 3
+
+    # Live deletion while review is open must close it without another write.
+    page.emulate_media(color_scheme="dark", reduced_motion="reduce")
+    row(stale).locator(".more").tap()
+    open_confirmation(row(stale).locator(".delete-action"), confirm, motion=False)
+    no_frame(back, "touch cancel with reduced motion")
+    e2e.post("chat_delete", {"seq": stale})
+    expect(confirm).to_be_hidden()
+    expect(confirm.locator(".delete-subject")).to_have_text("")
+    expect(row(stale).locator(".deleted-label")).to_be_visible()
+    assert writes == [{"seq": own}, {"seq": own}]
+    page.emulate_media(reduced_motion="no-preference")
 
     # A separate device removes a source without a new message/sequence.
     # The draft itself survives. Blob URLs, reactions and the excerpt do not.
+    row(photo).locator(".more").tap()
+    open_confirmation(row(photo).locator(".delete-action"), confirm)
+    expect(confirm).to_have_accessible_description("散歩の写真 添付ファイルも削除されます。元には戻せません。")
+    page.keyboard.press("Escape")
+    expect(confirm).to_be_hidden()
+    key_frame(row(photo).locator(".more"))
     row(photo).locator(".more").tap()
     row(photo).locator(".reply-action").tap()
     page.fill("#body", "下書きの続き")
@@ -193,9 +221,14 @@ def exercise(page, session):
         if menu_delete.evaluate("b => b === document.activeElement"):
             break
     expect(menu_delete).to_be_focused()
+    open_confirmation(menu_delete, confirm, lambda: page.keyboard.press("Enter"))
+    key_frame(back)
+    assert writes == [{"seq": own}, {"seq": own}]
+    page.keyboard.press("Tab")
+    key_frame(discard)
     page.keyboard.press("Enter")
     expect(row(note).locator(".deleted-label")).to_be_visible()
-    assert writes == [{"seq": own}, {"seq": own}, {"seq": note}] and len(dialogs) == 4
+    assert writes == [{"seq": own}, {"seq": own}, {"seq": note}] and not dialogs
     sidebar_tap(page, "#sidebar-search-toggle", method="click")
     page.fill("#filter", "検索に残さない")
     get("#filter").press("Enter")

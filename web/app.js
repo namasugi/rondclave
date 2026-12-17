@@ -572,6 +572,7 @@ function navigate(next, room, seq, { keepDrawer = false } = {}) {
   roomManagement.close(false);
   const fromDrawer = !stayInDrawer && roomDrawer.reset();
   ++pageVersion;
+  postDeletion.reset();
   closeEmojiDialog(active);
   dismissSwipe();
   stopReplyGesture();
@@ -815,6 +816,100 @@ function drawRooms() {
   roomManagement.reconcile();
 }
 
+// The same proof-of-intent surface serves posts and rooms. The caller
+// supplies the action; room deletion still requires a completed hold.
+function deletionConfirmation(id, label) {
+  const dialog = el('dialog', 'delete-confirm');
+  dialog.id = id;
+  const shade = el('div', 'delete-shade');
+  shade.setAttribute('aria-hidden', 'true');
+  const card = el('div', 'delete-card');
+  const paper = el('div', 'delete-paper');
+  const heading = el('header', 'delete-heading');
+  const title = el('h2', '', label);
+  title.id = id + '-title';
+  heading.append(icon('delete-icon'), title);
+  const subject = el('p', 'delete-subject');
+  subject.id = id + '-subject';
+  subject.dir = 'auto';
+  const warning = el('p', 'delete-warning');
+  warning.id = id + '-warning';
+  const panel = el('div', 'delete-panel');
+  const status = el('p', 'danger delete-status');
+  status.setAttribute('role', 'status');
+  status.hidden = true;
+  paper.append(heading, subject, warning, panel, status);
+  card.append(paper);
+  dialog.append(shade, card);
+  dialog.setAttribute('aria-labelledby', title.id);
+  dialog.setAttribute('aria-describedby', subject.id + ' ' + warning.id);
+  $('app').append(dialog);
+
+  let source, closing = false, animations = [];
+  const canAnimate = () => !document.hidden && !reducedInkMotion.matches && !!card.animate;
+  function stop() {
+    for (const a of animations) { a.onfinish = null; a.cancel(); }
+    animations = [];
+    card.removeAttribute('data-forming');
+  }
+  function show(target, caution, cancel, from) {
+    subject.textContent = target;
+    warning.textContent = caution;
+    status.hidden = true;
+    status.textContent = '';
+    cancel.autofocus = true;
+    dialog.showModal();
+    cancel.focus({ preventScroll: true });
+    source = from?.width > 0 && from?.height > 0 ? from : undefined;
+    if (!canAnimate() || !source) return;
+    const rect = card.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    // Reserve the top layer immediately, but don't accept a second tap on
+    // compressed, still-invisible controls while they fly into position.
+    card.setAttribute('data-forming', '');
+    const flight = card.animate([
+      { ...toolbarFrame(rect, source), backgroundColor: 'var(--red-dim)' },
+      { ...toolbarFrame(rect, source, .74, .49), offset: .42 },
+      { translate: '0 0', scale: '1', borderRadius: getComputedStyle(card).borderRadius,
+        backgroundColor: getComputedStyle(card).backgroundColor }
+    ], { duration: 364, easing: 'cubic-bezier(.23,.74,.24,1)', fill: 'backwards' });
+    flight.onfinish = () => card.removeAttribute('data-forming');
+    animations = [flight, paper.animate({ opacity: [0, 1] },
+      { delay: 112, duration: 190, fill: 'backwards' }), shade.animate({ opacity: [0, 1] }, 220)];
+  }
+  function dismiss(done) {
+    if (closing || !dialog.open) return;
+    if (!canAnimate()) return done();
+    closing = true;
+    const css = getComputedStyle(card);
+    const now = { translate: css.translate, scale: css.scale, opacity: css.opacity,
+      borderRadius: css.borderRadius, backgroundColor: css.backgroundColor };
+    const alpha = getComputedStyle(paper).opacity, dim = getComputedStyle(shade).opacity;
+    stop();
+    card.setAttribute('data-forming', '');
+    const rect = card.getBoundingClientRect();
+    const end = source && rect.width && rect.height
+      ? { ...toolbarFrame(rect, source), opacity: .35, backgroundColor: 'var(--red-dim)' }
+      : { translate: '0 6px', scale: '.94', opacity: 0 };
+    const timing = { duration: 208, easing: 'cubic-bezier(.4,0,.66,.56)', fill: 'forwards' };
+    const flight = card.animate([now, end], timing);
+    animations = [flight, paper.animate({ opacity: [alpha, 0] }, { duration: 120, fill: 'forwards' }),
+      shade.animate({ opacity: [dim, 0] }, timing)];
+    flight.onfinish = done;
+  }
+  function close() {
+    stop();
+    source = undefined;
+    closing = false;
+    if (dialog.open) dialog.close();
+    panel.replaceChildren();
+    subject.textContent = warning.textContent = status.textContent = '';
+    status.hidden = true;
+    dialog.removeAttribute('aria-busy');
+  }
+  return { dialog, panel, status, show, dismiss, close, get closing() { return closing; } };
+}
+
 // Room actions are separate from opening a conversation. A known room ID is
 // not permission; the Hub supplies capability flags and checks mutations again.
 const roomManagement = installRoomManagement();
@@ -836,7 +931,8 @@ function installRoomManagement() {
     $('app').append(dialog);
     return { dialog, card, title, panel, status };
   }
-  const actions = surface('room-actions'), confirm = surface('room-confirm'), reading = surface('archive-history');
+  const actions = surface('room-actions'), reading = surface('archive-history');
+  const confirm = deletionConfirmation('room-confirm', '部屋を削除');
   const archives = el('section', 'card');
   archives.id = 'archived-rooms';
   archives.hidden = true;
@@ -882,13 +978,12 @@ function installRoomManagement() {
     const target = context;
     resetMenu();
     context = undefined;
-    for (const s of [confirm, actions]) {
-      if (s.dialog.open) s.dialog.close();
-      s.panel.replaceChildren();
-      s.title.textContent = s.status.textContent = '';
-      s.status.hidden = true;
-      s.dialog.removeAttribute('aria-busy');
-    }
+    confirm.close();
+    if (actions.dialog.open) actions.dialog.close();
+    actions.panel.replaceChildren();
+    actions.title.textContent = actions.status.textContent = '';
+    actions.status.hidden = true;
+    actions.dialog.removeAttribute('aria-busy');
     if (restore) restoreFocus(target);
   }
   function cancelButton(fn = close) {
@@ -909,10 +1004,14 @@ function installRoomManagement() {
     return (archivedOnly ? archived : rooms).find(room => room.id === id);
   }
   function action(label, kind, fn, mark = kind + '-icon') {
-    const b = button(label, 'room-op', fn);
+    const b = button(label, 'room-op', () => fn(b));
     b.prepend(icon(mark));
     b.dataset.roomOp = kind;
-    if (kind === 'delete') b.classList.add('danger');
+    if (kind === 'delete') {
+      b.classList.add('danger');
+      b.setAttribute('aria-haspopup', 'dialog');
+      b.setAttribute('aria-controls', confirm.dialog.id);
+    }
     return b;
   }
 
@@ -976,7 +1075,7 @@ function installRoomManagement() {
       rows.push(action(room.archived ? 'アーカイブを解除' : 'アーカイブ', 'archive',
         () => mutate(actions, 'admin_archive_room', { archived: !room.archived }),
         room.archived ? 'restore-icon' : 'archive-icon'));
-      rows.push(action('削除', 'delete', () => askDelete(room)));
+      rows.push(action('削除', 'delete', trigger => askDelete(room, trigger)));
     }
     const cancel = cancelButton();
     cancel.setAttribute('aria-label', '閉じる');
@@ -1062,7 +1161,7 @@ function installRoomManagement() {
       const changed = ['CONFLICT', 'NOT_FOUND', 'FORBIDDEN'].includes(error.code) || !error.status;
       if (changed) {
         void run(refresh);
-        const cancel = cancelButton();
+        const cancel = cancelButton(s === confirm ? cancelDelete : close);
         s.panel.replaceChildren(cancel);
         cancel.focus({ preventScroll: true });
       }
@@ -1077,13 +1176,17 @@ function installRoomManagement() {
     }
   }
 
-  function askDelete(room) {
-    if (busy || context?.room !== room) return;
+  function cancelDelete() {
+    if (busy) return;
+    clearHold();
+    confirm.dismiss(() => close());
+  }
+  function askDelete(room, trigger) {
+    if (busy || !actions.dialog.open || confirm.dialog.open || context?.room !== room) return;
+    const source = trigger.getBoundingClientRect();
     actions.dialog.close();
     resetMenu();
-    const name = el('p', 'room-delete-name', room.name);
-    const warning = el('p', 'room-delete-warning', '会話と添付を開けなくなります。元には戻せません。');
-    const b = el('button', 'room-hold danger');
+    const b = el('button', 'delete-commit room-hold');
     b.id = 'hold-room-delete';
     b.type = 'button';
     b.setAttribute('aria-label', '長押しして部屋を削除');
@@ -1092,7 +1195,7 @@ function installRoomManagement() {
     label.append(el('span', 'room-hold-idle', '長押しして削除'), el('span', 'room-hold-ready', '離して削除'));
     b.append(icon('delete-icon'), label);
     function arm(e, pointer) {
-      if (hold || busy) return;
+      if (hold || busy || confirm.closing) return;
       const started = { button: b, feedback, pointer, id: pointer ? e.pointerId : e.key,
         x: e.clientX, y: e.clientY, at: e.timeStamp, ready: false };
       hold = started;
@@ -1146,7 +1249,7 @@ function installRoomManagement() {
     };
     // A single activation never deletes. A hardware keyboard can perform
     // the same timed hold as a touch; Escape, blur and movement cancel it.
-    const instruction = el('p', 'room-hold-instruction', 'ボタンを約1秒押したままにしてから離します。キーボードでは Space または Enter を長押しします。');
+    const instruction = el('p', 'sr-only', 'ボタンを約1秒押したままにしてから離します。キーボードでは Space または Enter を長押しします。');
     instruction.id = 'hold-room-instruction';
     const feedback = el('span', 'sr-only');
     feedback.setAttribute('role', 'status');
@@ -1156,13 +1259,13 @@ function installRoomManagement() {
       e.preventDefault();
       if (!e.detail && !busy && !hold) feedback.textContent = instruction.textContent;
     };
-    const footer = el('div', 'row room-footer');
-    footer.append(cancelButton(), b);
-    confirm.panel.replaceChildren(name, warning, instruction, footer, feedback);
-    show(confirm, '部屋を削除', footer.firstElementChild);
+    const cancel = cancelButton(cancelDelete);
+    confirm.panel.replaceChildren(cancel, b, instruction, feedback);
+    confirm.show(room.name, '会話と添付を開けなくなります。元には戻せません。', cancel, source);
   }
 
-  for (const s of [actions, confirm, reading]) {
+  bindLayer(confirm.dialog, cancelDelete);
+  for (const s of [actions, reading]) {
     s.dialog.addEventListener('cancel', e => { e.preventDefault(); close(); });
     s.dialog.addEventListener('click', e => { if (e.target === s.dialog) close(); });
   }
@@ -2808,17 +2911,45 @@ function deletable(view, msg) {
   return canWrite(view.room) && msg.kind === 'text' && msg.author.id === me.id;
 }
 
-function deleteAction(view, msg, slide = false) {
-  const b = button('削除', slide ? 'swipe-delete' : 'mini danger delete-action', async () => {
-    const { seq } = msg;
-    if (active !== view || !deletable(view, msg) || view.deleting.has(seq)) return;
-    const confirmed = confirm(msg.attachments?.length
-      ? 'この投稿と添付ファイルを削除しますか？取り消しはできません。'
-      : 'この投稿を削除しますか？取り消しはできません。');
+const postDeletion = installPostDeletion();
+function installPostDeletion() {
+  const confirm = deletionConfirmation('post-confirm', '投稿を削除');
+  let target;
+  const allowed = (view, seq) => {
+    const msg = me && view === active && view.entries.get(seq);
+    return msg && deletable(view, msg) && !view.deleting.has(seq) ? msg : null;
+  };
+  function close(restore = false) {
+    const old = target;
+    target = undefined;
+    confirm.close();
+    if (!restore || old?.view !== active || old?.session !== sessionVersion) return;
+    const more = $('msg-' + old.seq)?.querySelector('.more');
+    (more?.getClientRects().length ? more : $('feed')).focus({ preventScroll: true });
+  }
+  function cancel() { confirm.dismiss(() => close(true)); }
+  bindLayer(confirm.dialog, cancel);
+  function show(view, seq, trigger) {
+    const msg = allowed(view, seq);
+    if (!msg || target || confirm.dialog.open) return;
+    const source = trigger.getBoundingClientRect();
+    target = { view, seq, session: sessionVersion };
     dismissSwipe();
-    closeActions(true);
-    if (!confirmed) return;
-    const session = sessionVersion;
+    closeActions();
+    const back = button('キャンセル', 'quiet', cancel);
+    const commit = button('削除', 'delete-commit', remove);
+    confirm.panel.replaceChildren(back, commit);
+    const points = Array.from(msg.body.replace(/\s+/g, ' ').trim());
+    const snippet = points.length ? points.slice(0, 108).join('') + (points.length > 108 ? '…' : '')
+      : msg.attachments?.length ? '添付ファイル ' + msg.attachments.length + '件' : '引用した投稿';
+    confirm.show(snippet, msg.attachments?.length
+      ? '添付ファイルも削除されます。元には戻せません。' : '元には戻せません。', back, source);
+  }
+  async function remove() {
+    if (!target || confirm.closing || !confirm.dialog.open) return;
+    const { view, seq, session } = target;
+    if (session !== sessionVersion || !allowed(view, seq)) return close(true);
+    close(true);
     view.deleting.add(seq);
     const row = $('msg-' + seq);
     row?.setAttribute('aria-busy', 'true');
@@ -2837,9 +2968,23 @@ function deleteAction(view, msg, slide = false) {
       view.deleting.delete(seq);
       row?.removeAttribute('aria-busy');
     }
-  });
+  }
+  return {
+    show,
+    reset: () => { if (target) close(); },
+    reconcile(removed) {
+      if (target && (removed?.has(target.seq) || !allowed(target.view, target.seq))) close(true);
+    }
+  };
+}
+
+function deleteAction(view, msg, slide = false) {
+  const b = button('削除', slide ? 'swipe-delete' : 'mini danger delete-action',
+    () => postDeletion.show(view, msg.seq, b));
   b.prepend(icon('delete-icon'));
   b.setAttribute('aria-label', '投稿 #' + msg.seq + ' を削除');
+  b.setAttribute('aria-haspopup', 'dialog');
+  b.setAttribute('aria-controls', 'post-confirm');
   if (slide) {
     // A browser may suppress the click immediately after a fling. Require a
     // separate, stationary touch on the revealed button; never use the swipe's
@@ -3244,6 +3389,7 @@ function renderDeleted(article) {
 }
 function applyDeletions(seqs) {
   if (!seqs.size) return;
+  postDeletion.reconcile(seqs);
   if ([...seqs].some(seq => active?.entries.get(seq)?.kind === 'text') ||
       [...pageCache.values()].some(page => page.seqs.some(seq => seqs.has(seq))) ||
       [...fileCache.values()].some(file => seqs.has(file.seq))) dropCache();
@@ -3620,6 +3766,7 @@ function renderWindow(view, items) {
     speakers.set(msg.author.id, speaker);
   }
   $('messages').replaceChildren(visible);
+  postDeletion.reconcile(deleted);
   applyDeletions(deleted);
   updatePostGroups();
   showSpeakers(speakers, items.length);

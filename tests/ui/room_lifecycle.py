@@ -6,6 +6,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, run  # noqa: E402
+from confirmation import open_confirmation  # noqa: E402
 from toolbar_focus import key_frame, no_frame  # noqa: E402
 from ui.passkey_fixture import open_sidebar, sidebar_tap  # noqa: E402
 
@@ -132,11 +133,14 @@ def exercise(page, session):
     expect(archived).to_be_visible()
     archived.locator(".room-more").tap()
     expect(actions.locator('[data-room-op="rename"]')).to_have_count(0)
-    choose("delete")
+    open_confirmation(actions.locator('[data-room-op="delete"]'), confirm)
     expect(actions).to_be_hidden()
     expect(confirm).to_have_accessible_name("部屋を削除")
-    expect(confirm.locator(".room-cancel")).to_be_focused()
+    expect(confirm).to_have_accessible_description("旅のメモ 会話と添付を開けなくなります。元には戻せません。")
+    no_frame(confirm.locator(".room-cancel"), "touch opens the room confirmation")
     hold = get("#hold-room-delete")
+    expect(hold).to_have_css("border-top-width", "0px")
+    assert not deletes
     hold.tap()
     hold.dispatch_event("click", {"detail": 0})
     assert not deletes
@@ -164,6 +168,7 @@ def exercise(page, session):
     hold.focus()
     page.keyboard.down("Space")
     expect(hold).to_have_attribute("data-held", "")
+    key_frame(hold)
     with page.expect_response("**/api/admin_delete_room") as deleted:
         page.keyboard.up("Space")
     assert deleted.value.status == 200 and len(deletes) == 1
@@ -177,16 +182,19 @@ def exercise(page, session):
     expect(get("#room-drawer")).to_be_hidden()
     tile(first).locator(".room-name").click(button="right")
     expect(actions).to_be_visible()
-    choose("delete")
-    expect(confirm).to_be_visible()
+    delete = actions.locator('[data-room-op="delete"]')
+    open_confirmation(delete, confirm, lambda: delete.press("Enter"))
+    key_frame(confirm.locator(".room-cancel"))
     page.keyboard.press("Escape")
     expect(confirm).to_be_hidden()
     expect(tile(first)).to_be_visible()
     assert len(deletes) == 1
 
     page.set_viewport_size({"width": 390, "height": 780})
+    page.emulate_media(color_scheme="dark", reduced_motion="reduce")
     menu(first)
-    choose("delete")
+    open_confirmation(actions.locator('[data-room-op="delete"]'), confirm, motion=False)
+    no_frame(confirm.locator(".room-cancel"), "touch with reduced motion")
     # The ready label must not shrink/move the target out from under a
     # stationary finger that started near the button's left border.
     left = hold.bounding_box()["x"]

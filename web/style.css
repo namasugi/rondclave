@@ -565,7 +565,6 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   background:transparent; caret-color:var(--accent);
 }
 #filter:focus { outline:var(--toolbar-outline, 2px solid var(--accent)); outline-offset:-2px }
-#create-title:focus-visible { outline:var(--toolbar-outline, 2px solid var(--accent)) }
 #drawer-fold { display:none }
 @media (prefers-reduced-motion:no-preference) {
   #sidebar-tools { transition:width .28s cubic-bezier(.28,.76,.24,1) }
@@ -1087,19 +1086,45 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
 .room-modal p { margin:4px 0; overflow-wrap:anywhere }
 .room-modal .room-error { margin-top:8px }
 .room-modal .room-footer { justify-content:flex-end; margin-top:8px; flex-wrap:wrap }
-.room-delete-name { font-family:var(--display); font-size:1.12rem; font-weight:700 }
-.room-delete-warning,.room-hold-instruction { font-size:.9rem }
-.room-hold-instruction { color:var(--subtle) }
+/* A compact, outline-free confirmation shared by the two delete paths. */
+.delete-confirm {
+  position:fixed; inset:var(--screen-top,0px) 0 auto; margin:0;
+  width:100%; height:var(--screen-height,100dvh); max-width:none; max-height:none;
+  padding:max(14px,var(--safe-top)) max(14px,var(--panel-safe-right))
+    max(14px,var(--bottom)) max(14px,var(--panel-safe-left));
+  border:0; overflow:hidden; overscroll-behavior:contain; background:transparent; color:var(--text);
+}
+.delete-confirm[open] { display:grid; grid-template:minmax(0,1fr) / minmax(0,1fr); place-items:center }
+.delete-confirm::backdrop { background:transparent }
+.delete-shade { position:absolute; inset:0; pointer-events:none; background:rgb(12 16 18 / 38%) }
+.delete-card {
+  position:relative; width:min(384px,100%); max-height:100%; overflow:auto; overscroll-behavior:contain;
+  background:var(--tile); border-radius:21px 18px 22px 17px; box-shadow:0 14px 46px var(--board-shadow);
+}
+.delete-paper { padding:18px 18px 15px }
+.delete-card[data-forming] .delete-paper { pointer-events:none }
+.delete-heading { display:flex; align-items:center; gap:10px; margin-bottom:10px }
+.delete-heading h2 { font-size:18px; font-weight:670 }
+.delete-heading .icon { width:24px; height:24px; color:var(--warning); transform:rotate(-7deg) }
+.delete-subject {
+  border-radius:8px 11px 8px 7px; background:var(--paper); padding:7px 10px;
+  color:var(--text); font-weight:560; unicode-bidi:plaintext;
+}
+.delete-warning, .delete-status { margin-top:8px; font-size:13px }
+.delete-panel { display:flex; flex-wrap:wrap; gap:6px; justify-content:flex-end; margin-top:10px }
+.delete-panel button { min-width:44px; border:0 }
+.delete-panel .quiet { color:var(--text); background:transparent }
+.delete-panel .delete-commit { min-height:48px; background:var(--red-dim); color:var(--warning) }
 .room-hold {
-  position:relative; isolation:isolate; overflow:hidden; min-height:48px; gap:6px; touch-action:none;
-  background:var(--tile); border-color:var(--warning); color:var(--warning); user-select:none; -webkit-touch-callout:none;
+  position:relative; isolation:isolate; overflow:hidden; gap:6px; touch-action:none;
+  user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
 }
 .room-hold::before {
   content:''; position:absolute; z-index:-1; inset:0; background:currentColor; opacity:.12;
   transform-origin:left; transform:scaleX(0);
 }
 .room-hold[data-holding]::before { transform:scaleX(1) }
-.room-hold[data-held] { color:var(--ink); background:var(--warning) }
+.delete-panel .room-hold[data-held] { color:var(--contrast); background:var(--warning) }
 .room-hold .icon { width:18px; height:18px }
 .room-hold-label { display:grid }
 .room-hold-label > span { grid-area:1 / 1 }
@@ -1205,10 +1230,12 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
   }
 }
 
-/* Keep DOM focus for assistive navigation. Opening the room menu focuses
-   its heading; dismissing it returns focus to a row, with or without an icon. */
-:is(#room-actions-title, #rooms .room-link):focus-visible,
-:root[data-focus-input="keyboard"] :is(#room-actions-title, #rooms .room-link):focus,
+/* Keep the real focus on a safe cancel button, static sheet heading, or
+   opener. Safari may carry :focus-visible across a touch focus transfer. */
+:is(.delete-confirm button, #room-actions-title, #rooms .room-link, #create-title,
+    #settings-title, #room-drawer .sidebar-head, #archived-rooms > h2, #archive-history-title, #archived-feed):focus-visible,
+:root[data-focus-input="keyboard"] :is(.delete-confirm button, #room-actions-title, #rooms .room-link, #create-title,
+    #settings-title, #room-drawer .sidebar-head, #archived-rooms > h2, #archive-history-title, #archived-feed):focus,
 :where(#app, #gate, dialog) button:has(> svg.icon):focus-visible,
 :root[data-focus-input="keyboard"] :where(#app, #gate, dialog) button:has(> svg.icon):focus {
   outline: var(--toolbar-outline, 2px solid var(--accent));
