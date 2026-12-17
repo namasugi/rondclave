@@ -11,7 +11,7 @@ const RANGE: &str = "SELECT b.*,c.agent_id,c.room_id,c.watch_id,c.watch_run,
 
 // Match enqueue at the time of the post, not the current policy. A room can
 // also contain self posts and ineligible AI chatter *inside* a claimed range.
-const ELIGIBLE: &str = "m.kind='text' AND m.author_id<>c.agent_id
+pub(super) const ELIGIBLE: &str = "m.kind='text' AND m.author_id<>c.agent_id
     AND (h.role<>'agent' OR (
         (SELECT enabled FROM inbox_ai_policy WHERE channel_id=c.channel_id AND after_seq<m.seq
          ORDER BY after_seq DESC LIMIT 1)=1

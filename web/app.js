@@ -5765,9 +5765,135 @@ function drawAccess(access, agents) {
 // An AI needs both room access and a separate subscription. Never infer one
 // from the other, including when new rooms appear during an edit.
 let agentInbox, agentInboxRequest = 0;
+let agentWebhook, webhookTurn = 0;
+function clearWebhookSecret() {
+  $('generic-webhook-secret').value = '';
+  $('generic-webhook-issued').hidden = true;
+}
+function clearWebhookEditor() {
+  ++webhookTurn;
+  agentWebhook = undefined;
+  $('generic-webhook').hidden = true;
+  $('generic-webhook').open = false;
+  $('generic-webhook-form').reset();
+  $('generic-webhook-form').inert = false;
+  $('generic-webhook-scope').inert = false;
+  $('generic-webhook-scope').hidden = true;
+  $('generic-webhook-rooms').replaceChildren();
+  $('generic-webhook-remove').disabled = true;
+  clearWebhookSecret();
+}
+function webhookStatus(key, vars) {
+  setUiLabel($('generic-webhook-state'), () => t(key, vars));
+}
+function paintWebhook(value) {
+  agentWebhook = value;
+  $('generic-webhook').hidden = !value;
+  if (!value) return;
+  $('generic-webhook-form').hidden = !value.available || !value.compatible;
+  $('generic-webhook-test').hidden = !value.origin;
+  $('generic-webhook-remove').hidden = !value.origin;
+  $('generic-webhook-remove').disabled = $('generic-webhook-form').inert;
+  const scope = $('generic-webhook-scope'), options = $('generic-webhook-rooms');
+  scope.hidden = !(value.available && value.compatible && value.verified);
+  options.replaceChildren(...(scope.hidden ? [] : (value.rooms || []).map(room => {
+    const label = document.createElement('label'), check = document.createElement('input');
+    check.type = 'checkbox';
+    check.value = room.id;
+    check.checked = room.approved;
+    label.append(check, document.createTextNode(' ' + room.name));
+    return label;
+  })));
+  if (value.agent_kind) $('generic-webhook-kind').value = value.agent_kind;
+  if (!value.available) webhookStatus("webhook.unavailable");
+  else if (!value.compatible) webhookStatus("webhook.subscribeFirst");
+  else if (value.origin) webhookStatus(value.verified ? "webhook.active" : "webhook.awaitingProbe", {origin:value.origin});
+  else webhookStatus("webhook.empty");
+}
+async function updateWebhook(action) {
+  const id = $('inbox-agent').value, initial = agentWebhook;
+  if (!id || !initial || $('generic-webhook-form').inert || !isOwner() || settingsView.route() !== 'agents') return;
+  const field = $('generic-webhook-url');
+  if (action === 'set' && initial.origin && !confirm(t("webhook.replacePrompt"))) return;
+  if (action === 'remove' && !confirm(t("webhook.removePrompt"))) return;
+  const turn = ++webhookTurn, session = sessionVersion;
+  const args = {id, action, expected:initial.generation};
+  if (action === 'set') {
+    args.receiver_url = field.value.trim();
+    args.agent_kind = $('generic-webhook-kind').value;
+  }
+  if (action === 'enable') {
+    args.expected_scope = initial.scope;
+    args.rooms = [...all('#generic-webhook-rooms input:checked')].map(room => room.value);
+    if (!confirm(t("webhook.confirmScope", {origin:initial.origin,count:args.rooms.length}))) return;
+  }
+  $('generic-webhook-form').inert = true;
+  $('generic-webhook-scope').inert = true;
+  $('generic-webhook-remove').disabled = true;
+  webhookStatus("common.checking");
+  try {
+    const result = await api('admin_webhook',args);
+    const next = await api('admin_webhook',{id,action:'get'});
+    if (turn !== webhookTurn || session !== sessionVersion || !isOwner() ||
+        $('inbox-agent').value !== id || settingsView.route() !== 'agents') return;
+    if (action === 'test') {
+      if (result?.verified !== true || !next.verified) throw new Error('webhook');
+      paintWebhook(next);
+      webhookStatus("webhook.delivered");
+    } else if (action === 'enable') {
+      if (result?.ok !== true) throw new Error('webhook');
+      paintWebhook(next);
+      webhookStatus("webhook.scopeSaved");
+    } else if (action === 'remove') {
+      if (result?.ok !== true) throw new Error('webhook');
+      clearWebhookSecret();
+      paintWebhook(next);
+      editAgentInbox();
+    } else {
+      if (!/^[0-9a-f]{64}$/.test(result.signing_secret) || !/^[0-9a-f]{64}$/.test(result.generation) ||
+          typeof result.origin !== 'string') throw new Error('webhook');
+      paintWebhook(next);
+      field.value = '';
+      editAgentInbox();
+      if (next.generation === result.generation && $('generic-webhook').open && !document.hidden) {
+        $('generic-webhook-secret').value = result.signing_secret;
+        $('generic-webhook-issued').hidden = false;
+        $('generic-webhook-copy').focus({preventScroll:true});
+      }
+    }
+  } catch (e) {
+    if (turn === webhookTurn && session === sessionVersion) {
+      if (e.code === 'CALLBACK_FAILED') webhookStatus("webhook.failed");
+      else if (e.code === 'CONFLICT') webhookStatus("webhook.conflict");
+      else notice(explain(e));
+    }
+  } finally {
+    if (turn === webhookTurn) {
+      $('generic-webhook-form').inert = false;
+      $('generic-webhook-scope').inert = false;
+      $('generic-webhook-remove').disabled = false;
+    }
+  }
+}
+$('generic-webhook-form').onsubmit = e => { e.preventDefault(); void run(() => updateWebhook('set')); };
+$('generic-webhook-scope').onsubmit = e => { e.preventDefault(); void run(() => updateWebhook('enable')); };
+$('generic-webhook-test').onclick = () => run(() => updateWebhook('test'));
+$('generic-webhook-remove').onclick = () => run(() => updateWebhook('remove'));
+$('generic-webhook').ontoggle = () => { if (!$('generic-webhook').open) clearWebhookSecret(); };
+$('generic-webhook-dismiss').onclick = clearWebhookSecret;
+$('generic-webhook-copy').onclick = () => run(async () => {
+  const field = $('generic-webhook-secret');
+  if (!field.value) return;
+  try { await navigator.clipboard.writeText(field.value); notice(t("common.copied")); }
+  catch { field.focus(); field.select(); }
+}, $('generic-webhook-copy'));
+document.addEventListener('visibilitychange', () => { if (document.hidden) clearWebhookSecret(); });
+
 function clearAgentInbox() {
   ++agentInboxRequest;
   agentInbox = undefined;
+  clearWebhookEditor();
+  $('generic-webhook-form').inert = false;
   $('inbox-form').hidden = $('reload-inbox').hidden = true;
   $('inbox-form').inert = $('inbox-agent').disabled = false;
   $('inbox-form').reset();
@@ -5799,7 +5925,7 @@ function showAgentInbox(data) {
   if (data.rooms.some(id => !choices.some(r => r.id === id))) throw new Error('inbox rooms');
   const mode = $('inbox-mode');
   mode.replaceChildren(new Option(t("participants.inboxOff"), 'off'), new Option(t("participants.inboxPoll"), 'poll'));
-  if (data.dispatch_available) mode.add(new Option(t("participants.inboxNotify"), 'notify'));
+  if (data.dispatch_available && !agentWebhook?.generation) mode.add(new Option(t("participants.inboxNotify"), 'notify'));
   else if (data.enabled && data.mode === 'notify') {
     const unavailable = new Option(t("participants.inboxNoTarget"), 'notify');
     unavailable.disabled = true;
@@ -5838,8 +5964,11 @@ async function requestAgentInbox(changes, refresh = false) {
   } else if (!agentInbox) $('inbox-note').textContent = t("common.loading");
   try {
     const data = await api('admin_inbox', { id, ...changes });
+    const generic = await api('admin_webhook', { id, action:'get' }).catch(() => undefined);
     if (turn !== agentInboxRequest) return;
-    if (refresh && JSON.stringify(data) === JSON.stringify(agentInbox)) return;
+    if (refresh && JSON.stringify(data) === JSON.stringify(agentInbox) &&
+        JSON.stringify(generic) === JSON.stringify(agentWebhook)) return;
+    paintWebhook(generic);
     showAgentInbox(data);
     if (changes && !sameSubscription(data, changes)) throw new Error('inbox save');
     if (changes) $('inbox-note').textContent = t("participants.inboxSaved");
@@ -5863,17 +5992,18 @@ function editAgentInbox() {
   if (!agentInbox) return;
   const mode = $('inbox-mode').value, notify = mode === 'notify', enabled = mode !== 'off';
   const ai_mentions = $('inbox-mentions').value === 'on';
-  const max_per_minute = notify ? $('inbox-rate').valueAsNumber : agentInbox.max_per_minute;
+  const rate = notify || (enabled && !!agentWebhook?.generation);
+  const max_per_minute = rate ? $('inbox-rate').valueAsNumber : agentInbox.max_per_minute;
   const selected = [...all('#inbox-rooms input:checked')].map(input => input.value);
   $('inbox-options').hidden = !enabled;
-  $('inbox-limit').hidden = $('inbox-rate').disabled = !notify;
+  $('inbox-limit').hidden = $('inbox-rate').disabled = !rate;
   $('inbox-method').textContent = !enabled ? t("participants.inboxOffHint") :
     !notify ? t("participants.inboxPollHint") :
     agentInbox.dispatch_available ? t("participants.inboxNotifyHint") :
       t("participants.inboxNoTargetHint");
   const issue =
     enabled && selected.length > 128 ? t("participants.inboxRoomLimit") :
-    notify && !$('inbox-rate').validity.valid ? t("participants.inboxRateInvalid") : '';
+    rate && !$('inbox-rate').validity.valid ? t("participants.inboxRateInvalid") : '';
   $('inbox-note').textContent = issue;
   const changes = enabled ? { enabled, rooms: selected, mode, ai_mentions, max_per_minute } : { enabled };
   $('save-inbox').disabled = sameSubscription(agentInbox, changes) || !!issue ||

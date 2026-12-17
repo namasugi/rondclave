@@ -98,3 +98,39 @@ CREATE TABLE IF NOT EXISTS muse_service_actions (
   channel_id TEXT PRIMARY KEY REFERENCES muse_service_routes(channel_id) ON DELETE CASCADE,
   approval TEXT NOT NULL
 ) WITHOUT ROWID;
+
+-- Generic callbacks are independent of the legacy ID-only Dots/Muse transports.
+-- Only a sealed receiver URL and opaque ranges are persisted, never preview text.
+CREATE TABLE IF NOT EXISTS inbox_webhooks (
+  agent_id TEXT PRIMARY KEY REFERENCES inbox_agents(agent_id) ON DELETE CASCADE,
+  generation TEXT NOT NULL,
+  sealed_receiver TEXT NOT NULL,
+  receiver_origin TEXT NOT NULL,
+  after_seq INTEGER NOT NULL,
+  last_probe_ms INTEGER NOT NULL DEFAULT 0,
+  last_probe_id TEXT,
+  verified INTEGER NOT NULL DEFAULT 0,
+  scope_revision TEXT NOT NULL,
+  agent_kind TEXT NOT NULL CHECK(agent_kind IN ('claude_code','codex','other'))
+);
+CREATE TABLE IF NOT EXISTS inbox_webhook_channels (
+  channel_id TEXT PRIMARY KEY REFERENCES inbox_channels(channel_id) ON DELETE CASCADE,
+  generation TEXT NOT NULL,
+  after_seq INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS inbox_webhook_windows (
+  event_id TEXT PRIMARY KEY,
+  generation TEXT NOT NULL,
+  channel_id TEXT NOT NULL REFERENCES inbox_channels(channel_id) ON DELETE CASCADE,
+  epoch INTEGER NOT NULL,
+  first_seq INTEGER NOT NULL,
+  through_seq INTEGER NOT NULL,
+  expires_ms INTEGER NOT NULL,
+  due_ms INTEGER,
+  open INTEGER NOT NULL DEFAULT 1,
+  attempt_id TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS inbox_webhook_tail ON inbox_webhook_windows(channel_id,generation,epoch) WHERE open=1;
+CREATE INDEX IF NOT EXISTS inbox_webhook_history ON inbox_webhook_windows(channel_id,generation,epoch,first_seq);
+CREATE INDEX IF NOT EXISTS inbox_webhook_due ON inbox_webhook_windows(epoch,due_ms);

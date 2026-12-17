@@ -409,6 +409,7 @@ impl Call<'_> {
             }
             _ if !owner => return Err(Fault("FORBIDDEN","Chat tools only")),
             "admin_inbox" if self.db.inbox_host().is_some() => self.admin_inbox(a,&state["epoch"],&mut cost)?,
+            "admin_webhook" if self.db.inbox_host().is_some() => self.admin_webhook(session.as_deref(),a,&state,&mut cost)?,
             "admin_invite" | "admin_cancel_invite" | "admin_access" | "admin_member" | "admin_grant" => self.access(op,a)?,
             "admin_approve" => return self.approve(a),
             "admin_room_key_rooms" | "admin_room_key" | "admin_issue_room_key" | "admin_revoke_room_key" =>
@@ -452,7 +453,7 @@ impl Call<'_> {
         use live::Change;
         reply.change = match op {
             "admin_control" if reply.data["epoch"] != state["epoch"] => Some(Change::Control),
-            "admin_inbox" if cost > 0 => Some(Change::Owner),
+            "admin_inbox" | "admin_webhook" if cost > 0 => Some(Change::Owner),
             "inbox_finish" if cost > 0 && !reply.data["reply_seq"].is_null() => {
                 Some(Change::Message(number(&reply.data["reply_seq"])?))
             }
@@ -505,6 +506,7 @@ impl Call<'_> {
                 | "admin_decide_management" => true,
                 "manage_archive_room"
                 | "manage_agent_room_access"
+                | "admin_webhook"
                 | "admin_issue_room_key"
                 | "admin_revoke_room_key" => cost > 0,
                 _ => false,

@@ -56,6 +56,7 @@ fn run(bytes: &[u8]) -> Result<Reply> {
         inbox: InboxHost {
             now_ms: number(&req["now_ms"])?,
             dispatch_available: req["dispatch_available"] == true,
+            webhook_available: req["webhook_available"] == true,
             wait_deadline_ms: req["wait_deadline_ms"].as_i64(),
         },
         bytes: number(&req["storage_bytes"])?,

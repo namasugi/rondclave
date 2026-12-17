@@ -4,6 +4,7 @@ use super::*;
 
 mod dispatch;
 mod processing;
+mod webhook;
 
 pub const INBOX_SCHEMA: &str = include_str!("inbox.sql");
 
@@ -11,6 +12,7 @@ pub const INBOX_SCHEMA: &str = include_str!("inbox.sql");
 pub struct InboxHost {
     pub now_ms: i64,
     pub dispatch_available: bool,
+    pub webhook_available: bool,
     /// Set once by the trusted host, not extended by spurious long-poll wakes.
     pub wait_deadline_ms: Option<i64>,
 }
@@ -108,7 +110,10 @@ impl Call<'_> {
         let mode = match (enabled, a.get("mode")) {
             (false, _) | (true, None) => "poll",
             (true, Some(v)) if v == "poll" => "poll",
-            (true, Some(v)) if v == "notify" && current["dispatch_available"] == true => "notify",
+            (true, Some(v)) if v == "notify" && current["dispatch_available"] == true => {
+                if self.has_webhook(id)? { return Err(CONFLICT); }
+                "notify"
+            }
             _ => return Err(INVALID),
         };
         let old = current["rooms"].as_array().ok_or(DB)?;
@@ -189,6 +194,9 @@ impl Call<'_> {
             }
         }
         if filter_changed && !ai && enabled {
+            // Keep the original Inbox ranges, but generic previews already
+            // scheduled under the old agent-mention policy are not rerouted.
+            *cost += self.reset_webhook_windows(Some(id), None)?;
             // Keep queued work pullable, but cancel unsent AI-only notifications
             // and restore a human's original deadline (or any later retry).
             let changed = self.db.query(
@@ -246,6 +254,9 @@ impl Call<'_> {
             );
             let due = if mention { now } else { now + BATCH_MS };
             let human_due = (c["sender_role"] != "agent").then_some(due);
+            if host.webhook_available {
+                self.webhook_enqueue(msg, &c, state, due, cost)?;
+            }
             // One wake covers the mutable tail. Never slide the first deadline.
             // If a previous hint left the Hub, start a fresh window for new input.
             self.db.run(

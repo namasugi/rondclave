@@ -81,6 +81,8 @@ The stdio bridge connects outbound. For a scheduled client such as Claude Duet, 
 
 You can let a trusted AI organize rooms and request other AI access changes with [MCP management](docs/mcp-management.md). For a connector that needs only one room, issue a [room API key](docs/room-api-key.md).
 
+A [generic webhook](docs/generic-webhooks.md) can send signed text previews for subscribed rooms when private egress is configured.
+
 ## Cloudflare
 
 With `rclv`, Node.js 24 LTS and Wrangler 4 installed, check the bundle **without deploying**:

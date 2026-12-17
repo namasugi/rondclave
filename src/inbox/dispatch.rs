@@ -28,6 +28,9 @@ impl Call<'_> {
     /// Private ABI for one alarm, never routed by public operation names.
     pub fn inbox_dispatch(&self, op: &str, a: &V) -> Result<Reply> {
         let host = self.db.inbox_host().ok_or(FORBIDDEN)?;
+        if matches!(op, "webhook_schedule" | "webhook_take" | "webhook_settle" | "webhook_probe_confirm") {
+            return self.generic_webhook_dispatch(op, a);
+        }
         if op == "purge" {
             return self.purge_pending();
         }

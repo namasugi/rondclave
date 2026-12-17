@@ -8,6 +8,7 @@ impl Store for Hosted<'_> {
         Some(InboxHost {
             now_ms: self.1 * 1000,
             dispatch_available: false,
+            webhook_available: false,
             wait_deadline_ms: None,
         })
     }

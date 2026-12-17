@@ -1,0 +1,9 @@
+{
+  "name": "rondclave-webhook-bridge",
+  "main": "worker.js",
+  "compatibility_date": "2025-11-01",
+  "compatibility_flags": ["enable_request_signal"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false }
+}

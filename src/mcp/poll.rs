@@ -129,6 +129,7 @@ mod tests {
             Some(InboxHost {
                 now_ms: 0,
                 dispatch_available: false,
+                webhook_available: false,
                 wait_deadline_ms: None,
             })
         }

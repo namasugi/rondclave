@@ -302,6 +302,11 @@ export class Hub extends DurableObject {
     this.dispatchAvailable = this.wakeAgents?.length !== 0 && typeof env.INBOX_WAKE?.fetch === "function" &&
       (env.MAINTENANCE || "0") === "0" && typeof env.OWNER_SECRET === "string" &&
       env.OWNER_SECRET.trim().length >= 32 && validOrigin(env.RCLV_ORIGIN);
+    // Generic text previews require a separately constrained private egress
+    // binding. Never reinterpret INBOX_WAKE or fetch a receiver from this Hub.
+    this.webhookAvailable = typeof env.WEBHOOK_EGRESS?.fetch === "function" &&
+      (env.MAINTENANCE || "0") === "0" && typeof env.OWNER_SECRET === "string" &&
+      env.OWNER_SECRET.trim().length >= 32 && validOrigin(env.RCLV_ORIGIN);
     this.armedFor = Infinity;
     this.recheckAlarm = false;
     // The same durable alarm services local disposal even with no wake adapter.
@@ -312,7 +317,7 @@ export class Hub extends DurableObject {
       const [pending] = ctx.storage.sql.exec("SELECT MIN(expires)*1000 AS due FROM attachment_uploads WHERE file_id IS NULL").toArray();
       this.purgeAt = Math.min(this.purgeAt, pending.due ?? Infinity);
     }
-    if (this.dispatchAvailable || Number.isFinite(this.purgeAt)) ctx.blockConcurrencyWhile(async () => {
+    if (this.dispatchAvailable || this.webhookAvailable || Number.isFinite(this.purgeAt)) ctx.blockConcurrencyWhile(async () => {
       try {
         this.armedFor = await this.storage.getAlarm() ?? Infinity;
         // Reconcile a lost earlier reservation without replacing a firing alarm.
@@ -332,6 +337,7 @@ export class Hub extends DurableObject {
           now_ms: now,
           dispatch_available: this.dispatchAvailable && (input.op !== "admin_inbox" ||
             !this.wakeAgents || this.wakeAgents.includes(input.args?.id)),
+          webhook_available: this.webhookAvailable,
           storage_bytes: this.storage.sql.databaseSize, storage_limit: this.storageLimit,
         });
         if (!reply.commit) throw new Abort(reply);
@@ -418,7 +424,8 @@ export class Hub extends DurableObject {
     if (reply.commit && (purging || uploading || this.recheckAlarm ||
         (this.dispatchAvailable && (reply.wake || op === "inbox_claim" || op === "inbox_wait" ||
          (input.auth === "inbox_mcp" && args.params?.name === "inbox_claim") ||
-         ((input.auth === MUSE_CLIENT || input.auth === SERVICE_CLIENT) && op === "pull"))))) {
+         ((input.auth === MUSE_CLIENT || input.auth === SERVICE_CLIENT) && op === "pull"))) ||
+        (this.webhookAvailable && reply.wake))) {
       // Do not await between the SQL snapshot and waiter registration.
       this.ctx.waitUntil(this.#arm(owner_hash));
     }
@@ -454,6 +461,16 @@ export class Hub extends DurableObject {
         if (op === "inbox_wait" && this.dispatchAvailable && reply.commit)
           this.ctx.waitUntil(this.#arm(owner_hash));
       }
+    }
+    if (op === "admin_webhook" && args?.action === "test" && reply.status === 200) {
+      // The owner requested a signed synthetic callback. Suppress all
+      // intermediary credentials and receiver details from the HTTP result.
+      const delivered = await this.#webhookReply(reply.data?.private_webhook_envelope, true);
+      if (delivered.code !== 204 || !delivered.proof ||
+          this.#dispatch(owner_hash, "webhook_probe_confirm", {id:args.id,
+            generation:reply.data?.private_generation,event_id:reply.data?.private_event_id,proof:delivered.proof}) !== true)
+        return fail(502, "CALLBACK_FAILED");
+      return Response.json({ delivered: true, verified: true }, { headers });
     }
     if (op === "admin_access" && args?.pending_only === true && reply.status === 200) {
       labelRequests(this.env, reply.data.invites);
@@ -492,7 +509,8 @@ export class Hub extends DurableObject {
       let due;
       try {
         const inboxAt = this.dispatchAvailable ? this.#dispatch(owner_hash, "schedule") : null;
-        due = Math.min(this.purgeAt, inboxAt ?? Infinity);
+        const webhookAt = this.webhookAvailable ? this.#dispatch(owner_hash, "webhook_schedule") : null;
+        due = Math.min(this.purgeAt, inboxAt ?? Infinity, webhookAt ?? Infinity);
         this.recheckAlarm = false;
         if (due === null || due >= this.armedFor) return;
         this.armedFor = due;
@@ -509,16 +527,15 @@ export class Hub extends DurableObject {
 
   async alarm() {
     this.armedFor = Infinity;
-    if (!this.dispatchAvailable && !Number.isFinite(this.purgeAt)) return;
+    if (!this.dispatchAvailable && !this.webhookAvailable && !Number.isFinite(this.purgeAt)) return;
     const owner_hash = await this.owner;
     if (this.purgeAt <= Date.now()) {
       try { this.purgeAt = this.#dispatch(owner_hash, "purge") ?? Infinity; }
       catch { this.purgeAt = Date.now() + 60_000; }
     }
-    if (!this.dispatchAvailable) return this.#arm(owner_hash);
     // Bound work per alarm and re-arm from SQL. No external URL or user data
     // is accepted by this transport. An ambiguous delivery is left pullable.
-    for (let i = 0; i < 8; ++i) {
+    for (let i = 0; this.dispatchAvailable && i < 8; ++i) {
       const ready = this.#dispatch(owner_hash, "take");
       if (!ready) break;
       let retry = false;
@@ -534,7 +551,34 @@ export class Hub extends DurableObject {
         attempt_id: ready.attempt_id, batch_id: ready.event.batch_id, retry,
       });
     }
+    for (let i = 0; this.webhookAvailable && i < 8; ++i) {
+      const ready = this.#dispatch(owner_hash, "webhook_take");
+      if (!ready) break;
+      if (ready.skipped) continue;
+      const delivered = await this.#webhookReply(ready.envelope);
+      this.#dispatch(owner_hash, "webhook_settle", {
+        attempt_id: ready.attempt_id, event_id: ready.event_id, retry: delivered.code === 429,
+      });
+    }
     await this.#arm(owner_hash);
+  }
+
+  async #webhookReply(envelope, probing = false) {
+    if (!this.webhookAvailable || !envelope || typeof envelope.body !== "string") return {code:502};
+    try {
+      const result = await this.env.WEBHOOK_EGRESS.fetch("https://rondclave-webhook.internal/v1/deliver", {
+        method: "POST", redirect: "manual", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(envelope), signal: AbortSignal.timeout(4500),
+      });
+      const code = result.status === 204 ? 204 :
+        result.status === 429 && result.headers.get("x-rclv-egress-refused") === "1" ? 429 : 502;
+      const proof = probing && code === 204 ? result.headers.get("X-Rclv-Probe-Proof") : null;
+      await result.body?.cancel();
+      return {code,proof: /^[a-f0-9]{64}$/.test(proof || "") ? proof : null};
+    } catch {
+      // An ambiguous attempt is never blind-retried. All messages remain pullable.
+      return {code:502};
+    }
   }
 
   #publish(change, auth) {

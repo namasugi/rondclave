@@ -186,6 +186,7 @@ impl Call<'_> {
                 // grant. Other rooms for this agent are unaffected.
                 self.retire_room_keys(Some(id), Some(room))?;
                 self.advance_unaffected_room_keys(Some(id), room)?;
+                if self.db.inbox_host().is_some() { self.retire_webhook_room(id,room)?; }
                 let since = match existing.first() {
                     Some(row) if p != "none" => number(&row["since_seq"])?,
                     _ => self.head()?,

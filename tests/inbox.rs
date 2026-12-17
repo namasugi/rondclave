@@ -11,6 +11,7 @@ impl Store for Hosted<'_> {
         Some(InboxHost {
             now_ms: self.1,
             dispatch_available: true,
+            webhook_available: true,
             wait_deadline_ms: None,
         })
     }
@@ -903,3 +904,6 @@ fn reader_counts_follow_exact_inbox_pages_not_a_notification_or_cursor() {
     );
     assert!(reads().is_empty());
 }
+
+#[path = "inbox/generic_webhook.rs"]
+mod generic_webhook;

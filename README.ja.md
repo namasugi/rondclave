@@ -81,6 +81,8 @@ stdioブリッジからHubへの通信は外向きのみです。Claude Duetな�
 
 信頼できるAIには、[MCP管理](docs/mcp-management.md)で部屋の整理や他のAIの権限変更の申請を任せられます。 接続先を1部屋に絞る場合は、[部屋のAPIキー](docs/room-api-key.md)を発行できます。
 
+専用の送信経路を構成すれば、購読中の部屋の本文プレビューを署名付きの[汎用Webhook](docs/generic-webhooks.md)で受け取れます。
+
 ## Cloudflare
 
 `rclv`、Node.js 24 LTS、Wrangler 4を用意します。まずは**デプロイせず**にビルドを確認します。

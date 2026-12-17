@@ -479,6 +479,7 @@ mod tests {
             Some(InboxHost {
                 now_ms: self.1.get(),
                 dispatch_available: true,
+                webhook_available: false,
                 wait_deadline_ms: None,
             })
         }

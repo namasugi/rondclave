@@ -240,6 +240,37 @@ function Settings(props: SettingsActions & {
               </form>
               <p id="inbox-note" role="status"></p>
               <button id="reload-inbox" class="mini" type="button" hidden>{t("participants.inboxReload")}</button>
+              <details id="generic-webhook" class="access-block" hidden>
+                <summary>{t("webhook.title")}</summary>
+                <p id="generic-webhook-state" role="status"></p>
+                <form id="generic-webhook-form" class="access-block" autocomplete="off" hidden>
+                  <label>{t("webhook.receiver")}<input type="url" id="generic-webhook-url" required maxlength={512} placeholder="https://" autocapitalize="none" spellcheck="false" /></label>
+                  <label>{t("webhook.agentKind")}<select id="generic-webhook-kind">
+                    <option value="other">{t("webhook.other")}</option>
+                    <option value="claude_code">Claude Code</option>
+                    <option value="codex">Codex</option>
+                  </select></label>
+                  <p>{t("webhook.previewHint")}</p>
+                  <div class="row">
+                    <button type="submit" id="generic-webhook-save">{t("common.save")}</button>
+                    <button type="button" id="generic-webhook-test" class="mini" hidden>{t("webhook.test")}</button>
+                  </div>
+                </form>
+                <form id="generic-webhook-scope" class="access-block" hidden>
+                  <p id="generic-webhook-scope-label">{t("webhook.scope")}</p>
+                  <div id="generic-webhook-rooms" role="group" aria-labelledby="generic-webhook-scope-label"></div>
+                  <button type="submit">{t("webhook.applyScope")}</button>
+                </form>
+                <button type="button" id="generic-webhook-remove" class="mini danger" hidden>{t("common.remove")}</button>
+                <div id="generic-webhook-issued" class="card" hidden>
+                  <p>{t("webhook.oneTime")}</p>
+                  <textarea id="generic-webhook-secret" aria-label={t("webhook.signingSecret")} readonly rows={3} autocomplete="off" spellcheck="false"></textarea>
+                  <div class="row">
+                    <button type="button" id="generic-webhook-copy">{t("common.copy")}</button>
+                    <button type="button" id="generic-webhook-dismiss">{t("common.close")}</button>
+                  </div>
+                </div>
+              </details>
             </section>
           </div>
         </section>
