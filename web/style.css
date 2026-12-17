@@ -254,6 +254,12 @@ main { position:relative; grid-area:main; background:var(--ink) }
 .message .meta { min-width:0; gap:4px 7px; margin:0 2px 4px }
 .message.mine .meta { justify-content:flex-end }
 .message .meta bdi { min-width:0; max-width:12ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.message .author-mention {
+  position:relative; min-height:24px; max-width:100%; padding:0 2px; margin-inline:-2px;
+  border:0; background:none; border-radius:4px; font:inherit; touch-action:pan-y pinch-zoom;
+}
+.author-mention:is(:active,:focus-visible) bdi { text-decoration:underline; text-underline-offset:2px }
+@media (hover:hover) { .author-mention:hover bdi { text-decoration:underline; text-underline-offset:2px } }
 .message.continued .meta {
   /* Keep author and time for assistive technology on every message. */
   position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;

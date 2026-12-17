@@ -2226,6 +2226,26 @@ function chooseMention(person) {
   field.focus({ preventScroll: true });
   updateComposer();
 }
+function mentionAuthor(view, msg) {
+  const field = $('body');
+  if (view !== active || !canWrite(view.room) || field.readOnly || composing ||
+      msg.kind !== 'text' || msg.author.id === me?.id) return;
+  const spelling = view.handles?.get(msg.author.id) || publicID(msg.author);
+  if (!mentionIDs(field.value).has(spelling)) {
+    // Preserve a leading Markdown block instead of splicing into its opening
+    // line (such as a heading, quoted paragraph, table, or code fence).
+    const separator = /[\r\n]|^(?:[ \t#>`~]|(?:[-+*]|\d+[.)])\s)/.test(field.value) ? '\n\n' : ' ';
+    const prefix = '@' + spelling + separator;
+    const atStart = field.selectionStart === 0 && field.selectionEnd === 0;
+    field.setRangeText(prefix, 0, 0, 'preserve');
+    if (atStart) field.setSelectionRange(prefix.length, prefix.length);
+  }
+  (view.draft.authorMentions ??= new Map()).set(spelling, msg.author.id);
+  closeMentions();
+  field.focus({ preventScroll: true });
+  updateComposer();
+}
+
 function selectCandidate(i) {
   selected = (i + candidates.length) % candidates.length;
   const rows = $('mention-options').children;
@@ -3230,6 +3250,59 @@ function canSwipeReply() {
     !document.documentElement.hasAttribute('data-zoomed') && getSelection()?.isCollapsed;
 }
 const messageFeed = $('feed');
+let authorTap, feedScrollAt = -Infinity, feedScrollTop = 0;
+const mentionTapSlop = 8, mentionScrollQuiet = 120;
+const movedOffTap = (e, tap) => Math.hypot(e.clientX - tap.x, e.clientY - tap.y) >= mentionTapSlop;
+const overAuthor = (e, action) => document.elementFromPoint(e.clientX, e.clientY)?.closest('.author-mention') === action;
+document.addEventListener('pointerdown', e => {
+  authorTap = null;
+  const action = e.target.closest('#feed .author-mention');
+  if (!action || !e.isPrimary || e.button !== 0 || !overAuthor(e, action) ||
+      (e.pointerType !== 'mouse' && performance.now() - feedScrollAt < mentionScrollQuiet) ||
+      viewport?.scale > 1 || !getSelection()?.isCollapsed) return;
+  authorTap = { action, view: active, id: e.pointerId, x: e.clientX, y: e.clientY, top: messageFeed.scrollTop };
+}, true);
+document.addEventListener('pointermove', e => {
+  if (authorTap?.id === e.pointerId && movedOffTap(e, authorTap)) authorTap = null;
+}, true);
+document.addEventListener('pointerup', e => {
+  const tap = authorTap;
+  if (tap?.id !== e.pointerId) return;
+  if (movedOffTap(e, tap) || !overAuthor(e, tap.action) || Math.abs(messageFeed.scrollTop - tap.top) >= 1) authorTap = null;
+  else tap.ready = true;
+}, true);
+const cancelAuthorTap = () => { authorTap = null; };
+document.addEventListener('pointercancel', cancelAuthorTap, true);
+document.addEventListener('lostpointercapture', e => {
+  if (authorTap?.id === e.pointerId && !authorTap.ready) cancelAuthorTap();
+}, true);
+document.addEventListener('visibilitychange', cancelAuthorTap);
+window.addEventListener('blur', cancelAuthorTap);
+messageFeed.addEventListener('scroll', () => {
+  const top = messageFeed.scrollTop;
+  if (top !== feedScrollTop) {
+    feedScrollTop = top;
+    feedScrollAt = performance.now();
+    cancelAuthorTap();
+  }
+}, { passive: true });
+
+function authorMentionButton(view, msg, label) {
+  const action = el('button', 'author-mention');
+  action.type = 'button';
+  action.append(label, el('span', 'sr-only', ' をメンション'));
+  // Preserve an already focused composer (including iOS's keyboard).
+  action.onmousedown = e => { if (document.activeElement === $('body')) e.preventDefault(); };
+  action.onclick = e => {
+    const tap = authorTap;
+    cancelAuthorTap();
+    // Keyboard and assistive-technology activation need no pointer record.
+    if ((e.pointerType || e.detail) && (!tap?.ready || tap.action !== action || tap.view !== view ||
+        Math.abs(messageFeed.scrollTop - tap.top) >= 1)) return;
+    mentionAuthor(view, msg);
+  };
+  return action;
+}
 document.addEventListener('pointerdown', e => {
   stopReplyGesture();
   bubbleTouch = null;
@@ -3460,7 +3533,9 @@ function installRoomDrawer() {
     } else if (roomInfo.visible) {
       if (!point.closest('#room-info') || point.closest(swipeReplyControl + ',summary,label')) return;
     } else {
-      if (!point.closest('#welcome, #feed, #room > .pane-header') || point.closest(swipeReplyControl)) return;
+      const control = point.closest(swipeReplyControl);
+      if (!point.closest('#welcome, #feed, #room > .pane-header') ||
+          (control && !control.matches('.author-mention'))) return;
       // Assign ownership at contact, not after a short/abandoned delete or
       // reply. Only the bubble reserves right, and left if deletable.
       right = !replyBubble(point);
@@ -3570,6 +3645,8 @@ if ('GestureEvent' in window && navigator.maxTouchPoints) {
 
 function renderDeleted(article) {
   const meta = article.querySelector('.meta');
+  const mention = meta.querySelector('.author-mention');
+  if (mention) mention.replaceWith(mention.firstElementChild);
   const date = article.querySelector('.delivery time');
   if (date) meta.append(date);
   for (const action of article.querySelectorAll('.post-actions, .action-menu')) action.remove();
@@ -3658,7 +3735,9 @@ function writePost(msg, view) {
   const date = el('time', '', clock.format(new Date(msg.created_at)));
   date.dateTime = msg.created_at;
   date.title = new Date(msg.created_at).toLocaleString('ja-JP') + ' · #' + msg.seq;
-  meta.append(nameLabel(msg.author), handle(msg.author), date);
+  const id = handle(msg.author);
+  const mentionable = !own && msg.kind === 'text' && canWrite(view.room);
+  meta.append(nameLabel(msg.author), mentionable ? authorMentionButton(view, msg, id) : id, date);
   entry.append(meta);
   line.append(avatar, entry);
   article.append(line);
@@ -3712,7 +3791,11 @@ function updatePostGroups() {
   for (const row of $('messages').children) {
     const author = row.dataset.groupAuthor;
     const joins = !!author && author === previous?.dataset.groupAuthor;
-    if (row.matches('article')) row.classList.toggle('continued', joins);
+    if (row.matches('article')) {
+      row.classList.toggle('continued', joins);
+      const mention = row.querySelector('.author-mention');
+      if (mention) mention.tabIndex = joins ? -1 : 0;
+    }
     if (previous?.matches('article')) previous.classList.toggle('continues', joins);
     previous = row;
   }
@@ -4100,6 +4183,11 @@ function updateComposer() {
   const draft = active.draft;
   if (replyAlignment && replyAlignment.seq !== draft.reply?.seq) clearReplyAlignment();
   draft.body = $('body').value;
+  if (draft.authorMentions?.size) {
+    const body = draft.body.toLowerCase();
+    for (const spelling of draft.authorMentions.keys())
+      if (!body.includes('@' + spelling)) draft.authorMentions.delete(spelling);
+  }
   const n = Array.from(draft.body).length;
   $('counter').textContent = n >= 7000 ? n.toLocaleString('ja-JP') + ' / 8,000' : '';
   $('counter').classList.toggle('danger', n > 8000);
@@ -4178,6 +4266,12 @@ $('composer').onsubmit = e => {
         const tokens = mentionIDs(body);
         const people = tokens.size ? await participants(true, view.id) : [];
         const targets = new Map(people.map(p => [publicID(p), p.id]));
+        // A tapped handle must not be redirected if it was renamed or
+        // reassigned while this draft was open.
+        for (const [spelling, id] of d.authorMentions || []) {
+          if (tokens.has(spelling) && targets.get(spelling) !== id)
+            return notice('@' + spelling + ' にメンションできなくなりました。宛先を選び直してください。');
+        }
         const mentions = [...tokens].map(token => targets.get(token)).filter(Boolean);
         if (mentions.length > 16) return notice('メンションは16人までです。');
         const attempt = {
@@ -4220,6 +4314,7 @@ $('composer').onsubmit = e => {
         throw new Error('unconfirmed');
       }
       d.body = '';
+      d.authorMentions = null;
       d.reply = d.quote = d.attempt = null;
       discardFiles(d);
       if (active?.id === view.id) {
