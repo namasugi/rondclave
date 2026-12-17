@@ -230,3 +230,30 @@ CREATE TABLE IF NOT EXISTS ceremonies (
 );
 CREATE INDEX IF NOT EXISTS ceremony_expiry ON ceremonies(expires);
 CREATE INDEX IF NOT EXISTS ceremony_bucket ON ceremonies(bucket,expires);
+
+-- Management is delegated separately from the owner's identity and room access.
+CREATE TABLE IF NOT EXISTS agent_management (
+  agent_id TEXT PRIMARY KEY REFERENCES membership(id)
+);
+CREATE TABLE IF NOT EXISTS managed_archive_access (
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  agent_id TEXT NOT NULL REFERENCES agent_management(agent_id) ON DELETE CASCADE,
+  PRIMARY KEY(room_id, agent_id)
+);
+CREATE INDEX IF NOT EXISTS managed_archive_agent ON managed_archive_access(agent_id,room_id);
+CREATE TABLE IF NOT EXISTS management_requests (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agent_management(agent_id) ON DELETE CASCADE,
+  action TEXT NOT NULL CHECK(action IN ('invite_agent','room_access')),
+  args TEXT NOT NULL,
+  expires INTEGER NOT NULL,
+  UNIQUE(agent_id,action,args)
+);
+CREATE INDEX IF NOT EXISTS management_requests_agent ON management_requests(agent_id,expires);
+CREATE TABLE IF NOT EXISTS management_audit (
+  seq INTEGER PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);

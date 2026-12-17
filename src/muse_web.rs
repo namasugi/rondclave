@@ -401,6 +401,7 @@ impl Call<'_> {
             id: id.into(),
             session: None,
             agent: true,
+            management_allowed: false,
             presence_due: false,
         };
         if op == "pull" {

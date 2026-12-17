@@ -13,6 +13,7 @@ mod images;
 mod inbox;
 pub use inbox::{InboxHost, INBOX_SCHEMA};
 pub mod live;
+mod management;
 pub mod mcp;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod muse_web;
@@ -164,6 +165,7 @@ struct Actor {
     id: String,
     session: Option<String>,
     agent: bool,
+    management_allowed: bool,
     presence_due: bool,
 }
 
@@ -286,6 +288,7 @@ impl Call<'_> {
                 id,
                 session,
                 agent: matches!(auth, Auth::Agent(_)),
+                management_allowed: matches!(auth, Auth::Agent(_)),
                 presence_due,
             },
             op,
@@ -298,6 +301,7 @@ impl Call<'_> {
             id,
             session,
             agent,
+            management_allowed,
             presence_due,
         } = actor;
         let owner = id == OWNER;
@@ -323,6 +327,10 @@ impl Call<'_> {
                         json!([self.now]),
                     )?;
                     info.insert("pending_count".into(), total["n"].clone());
+                    info.insert("management_pending_count".into(), self.management_count()?);
+                }
+                if management_allowed && self.management_enabled(&id)? {
+                    info.insert("management_enabled".into(), json!(true));
                 }
                 // Do not expose Hub-wide write counters, storage usage or configured
                 // limits to a principal that cannot inspect the whole Hub.
@@ -386,13 +394,25 @@ impl Call<'_> {
             "chat_search" if !agent => self.search(&id,a)?,
             "my_passkeys" | "remove_passkey" | "logout" if session.is_some() =>
                 self.key_action(&id,session.as_deref().ok_or(UNAUTH)?,op,a)?,
+            _ if management_allowed && management::OPS.contains(&op) => {
+                self.delegated_management(&id,op,a,&state,&mut cost,&mut room_change)?
+            }
             _ if !owner => return Err(Fault("FORBIDDEN","Chat tools only")),
             "admin_inbox" if self.db.inbox_host().is_some() => self.admin_inbox(a,&state["epoch"],&mut cost)?,
             "admin_invite" | "admin_cancel_invite" | "admin_access" | "admin_member" | "admin_grant" => self.access(op,a)?,
             "admin_approve" => return self.approve(a),
             "admin_control" => self.control(a,&state)?,
+            "admin_set_agent_management" => self.set_management(session.as_deref(),a,&state,&mut cost)?,
+            "admin_management" => self.read_management(a)?,
+            "admin_decide_management" => {
+                let (data,target)=self.decide_management(session.as_deref(),a,&state,&mut cost)?;
+                room_change=Some(target.map_or(live::Change::Owner,live::Change::Access));
+                data
+            }
             "admin_agents" => V::Array(self.db.query(
-                "SELECT i.id,i.display_name,i.kind,i.disabled,i.created_at,i.last_seen_at FROM identities i JOIN membership h ON h.id=i.id WHERE h.role='agent' ORDER BY i.id",
+                "SELECT i.id,i.display_name,i.kind,i.disabled,i.created_at,i.last_seen_at,
+                    EXISTS(SELECT 1 FROM agent_management m WHERE m.agent_id=i.id) AS management_enabled
+                    FROM identities i JOIN membership h ON h.id=i.id WHERE h.role='agent' ORDER BY i.id",
                 json!([]),
             )?),
             "admin_add" | "admin_revoke" | "admin_rotate" => self.agent(op,a)?,
@@ -432,8 +452,19 @@ impl Call<'_> {
                 Some(Change::Room(text(&reply.data, "id", 64)?.into()))
             }
             "chat_pin_room" if cost > 0 => Some(Change::Audience(vec![id])),
-            "chat_seen" | "inbox_page" | "admin_rename_room" | "admin_archive_room"
-            | "admin_delete_room" => room_change,
+            "chat_seen"
+            | "inbox_page"
+            | "admin_rename_room"
+            | "admin_archive_room"
+            | "admin_delete_room"
+            | "manage_rename_room"
+            | "manage_archive_room"
+            | "admin_decide_management" => room_change,
+            "admin_set_agent_management" | "manage_invite_agent" | "manage_agent_room_access"
+                if cost > 0 =>
+            {
+                room_change.or(Some(Change::Owner))
+            }
             "chat_set_avatar" | "chat_set_name" | "my_profile" if cost > 0 => {
                 Some(Change::Profile(id))
             }
@@ -452,8 +483,14 @@ impl Call<'_> {
                 "chat_send" | "chat_delete" | "inbox_finish" | "inbox_close" | "admin_inbox"
                 | "admin_archive_room" | "admin_delete_room" => cost > 0,
                 "admin_control" => reply.data["epoch"] != state["epoch"],
-                "admin_revoke" | "admin_rotate" | "logout" | "remove_passkey" | "admin_member"
-                | "admin_grant" => true,
+                "admin_revoke"
+                | "admin_rotate"
+                | "logout"
+                | "remove_passkey"
+                | "admin_member"
+                | "admin_grant"
+                | "admin_decide_management" => true,
+                "manage_archive_room" | "manage_agent_room_access" => cost > 0,
                 _ => false,
             };
         Ok(reply)
@@ -584,6 +621,7 @@ impl Call<'_> {
                 "SELECT i.id,i.disabled FROM identities i JOIN membership h ON h.id=i.id WHERE i.id=? AND h.role='agent'",
                 json!([id]),
             )?;
+            self.clear_management(id)?;
             if self.db.inbox_host().is_some() {
                 // Revocation or a replacement credential is not an opt-in for the next holder.
                 self.db

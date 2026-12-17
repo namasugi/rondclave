@@ -173,6 +173,20 @@ function Notices(props: Actions & {
           <button id="apply-noticed-release" type="button" disabled={props.releaseBusy()}><Glyph name="refresh-icon" />{t("release.apply")}</button>
           <p id="noticed-release-status" role="status" hidden={!props.releaseStatus()}>{releaseMessage()}</p>
         </section>
+        <section id="management-notices" class="access-block" aria-labelledby="management-notice-title" hidden>
+          <h3 id="management-notice-title">{t("aiManagement.requests")}</h3>
+          <p id="management-notice-status" role="status" hidden></p>
+          <div id="management-request-list"></div>
+          <div id="management-issued" class="card" hidden>
+            <h4 id="management-token-heading">{t("participants.issuedToken")}</h4>
+            <p>{t("participants.tokenHint")}</p>
+            <textarea id="management-token" aria-label={t("participants.issuedToken")} readonly rows={3} spellcheck="false" autocomplete="off"></textarea>
+            <div class="row">
+              <button id="management-copy" type="button">{t("common.copy")}</button>
+              <button id="management-dismiss" type="button">{t("common.close")}</button>
+            </div>
+          </div>
+        </section>
         <h3 id="invite-inbox-title" data-owner>{t("notice.joinRequests")}</h3>
         <svg id="inbox-clear" aria-hidden="true" viewBox="0 0 60 40" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" ref={node => {
           createRenderEffect(() => props.status() !== "notice.noRequests", hidden => { node.toggleAttribute("hidden", hidden); });

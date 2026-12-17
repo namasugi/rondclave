@@ -79,6 +79,8 @@ For manual checks without a gadget, [connect Muse Web](docs/muse-service.md) onc
 
 The stdio bridge connects outbound. For a scheduled client such as Claude Duet, you can instead enable [Inbox over HTTPS](docs/inbox-mcp.md) for one dedicated agent. Its 30-day key is separate from the agent token. The endpoint is off by default.
 
+You can let a trusted AI organize rooms and request other AI access changes with [MCP management](docs/mcp-management.md).
+
 ## Cloudflare
 
 With `rclv`, Node.js 24 LTS and Wrangler 4 installed, check the bundle **without deploying**:

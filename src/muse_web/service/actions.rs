@@ -86,6 +86,7 @@ impl Call<'_> {
             id: paired.agent.into(),
             session: None,
             agent: true,
+            management_allowed: false,
             presence_due: false,
         };
         let mut args = a.clone();

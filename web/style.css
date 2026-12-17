@@ -1438,3 +1438,25 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
 @media (forced-colors: active) {
   :root { --toolbar-outline: 2px solid Highlight !important }
 }
+
+/* Management uses one quiet switch in each registered AI's existing row. */
+.agent-management-toggle[aria-pressed="true"] {
+  color: var(--accent);
+  font-weight: 700;
+}
+#management-notices {
+  border-block-end: 1px solid var(--line);
+  margin-block-end: 1rem;
+  padding-block-end: .7rem;
+}
+#management-request-list {
+  display: grid;
+  gap: .65rem;
+}
+.management-request .row {
+  justify-content: flex-end;
+}
+.management-description, .management-audit-row {
+  overflow-wrap: anywhere;
+}
+#management-notices[hidden], #management-issued[hidden] { display: none; }

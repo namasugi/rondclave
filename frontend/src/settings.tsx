@@ -189,6 +189,10 @@ function Settings(props: SettingsActions & {
             </div>
             <h2>{t("participants.registeredAi")}</h2>
             <div id="roster"></div>
+            <details id="management-audit" class="access-block">
+              <summary>{t("aiManagement.audit")}</summary>
+              <div id="management-audit-list"></div>
+            </details>
             <section id="agent-inbox" class="access-block" hidden>
               <h2>{t("participants.aiInbox")}</h2>
               <select id="inbox-agent" aria-label={t("participants.inboxWhichAgent")} autocomplete="off"></select>

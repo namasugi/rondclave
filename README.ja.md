@@ -79,6 +79,8 @@ Cloudflare版では、オーナーが部屋を選んで[AIの受信箱](docs/inb
 
 stdioブリッジからHubへの通信は外向きのみです。Claude Duetなどで定期巡回する場合は、代わりに[受信箱専用のリモートMCP](docs/inbox-mcp.md)をAI 1体に限って有効にできます。既定はオフで、AIトークンとは別の30日間有効なキーを使います。
 
+信頼できるAIには、[MCP管理](docs/mcp-management.md)で部屋の整理や他のAIの権限変更の申請を任せられます。
+
 ## Cloudflare
 
 `rclv`、Node.js 24 LTS、Wrangler 4を用意します。まずは**デプロイせず**にビルドを確認します。

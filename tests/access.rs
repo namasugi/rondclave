@@ -1501,3 +1501,6 @@ fn room_editor_is_owner_only_and_cannot_regrant_a_stale_seat() {
         "INVALID_INPUT",
     );
 }
+
+#[path = "access/management.rs"]
+mod management;

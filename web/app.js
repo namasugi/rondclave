@@ -448,7 +448,7 @@ async function checkControl() {
     appUpdate.observe(state.web_release);
     showControl(state);
     if (isOwner() && badgeVersion === inboxVersion && !inbox.open && settingsView.route() !== 'agents')
-      showBadge(state.pending_count);
+      showBadge(state.pending_count, state.management_pending_count ?? 0);
     return state;
   } catch {
     if (version === controlVersion) unknownControl();
@@ -1001,7 +1001,7 @@ function endSession(message) {
   clearToken();
   clearAccess();
   appUpdate.reset();
-  showBadge(0);
+  showBadge(0, 0);
   sidebarView.setControl();
   setSidebarSearch(false);
   ++keyVersion;
@@ -5271,8 +5271,10 @@ function issuedLink(invite) {
   return row;
 }
 
-let inboxVersion = 0, pendingInvites = 0;
+let inboxVersion = 0, pendingInvites = 0, managementCount = 0;
 const pendingRequests = new Map();
+const managementInFlight = new Set();
+let managementNoticeRequests = [];
 let inboxTrigger;
 
 function openInbox(event) {
@@ -5310,15 +5312,16 @@ $('close-inbox').onclick = closeInbox;
 $('refresh-inbox').onclick = () => run(async () => {
   await Promise.all([loadInbox(), checkControl()]);
 }, $('refresh-inbox'));
-function showBadge(count) {
+function showBadge(count, management = managementCount) {
   if (!Number.isSafeInteger(count) || count < 0) return;
   pendingInvites = isOwner() ? count : 0;
+  managementCount = isOwner() && Number.isSafeInteger(management) && management >= 0 ? management : 0;
   drawBadge();
 }
 function drawBadge() {
   const update = appUpdate.available();
-  const badge = { pending: pendingInvites, update, owner: isOwner() };
-  $('review-invites').hidden = !pendingInvites;
+  const badge = { pending: pendingInvites + managementCount, update, owner: isOwner() };
+  $('review-invites').hidden = !badge.pending;
   sidebarView.setBadge(badge);
   chatShell.setBadge(badge);
 }
@@ -5418,12 +5421,176 @@ function clearInbox() {
   inboxTrigger = null;
   ++inboxVersion;
   pendingRequests.clear();
+  managementNoticeRequests = [];
+  $('management-request-list').replaceChildren();
+  $('management-notice-status').textContent = '';
+  $('management-notice-status').hidden = true;
+  clearManagementToken();
+  $('management-notices').hidden = true;
   layersView.clearInbox();
 }
 
 function updateInbox() {
-  showBadge(pendingRequests.size);
+  showBadge(pendingRequests.size, managementNoticeRequests.length);
   layersView.setPending([...pendingRequests.values()]);
+}
+
+function managementStatus(key) {
+  const status = $('management-notice-status');
+  status.hidden = !key;
+  setUiLabel(status, () => key ? t(key) : '');
+}
+function clearManagementToken() {
+  $('management-token').value = '';
+  setUiLabel($('management-token-heading'), () => t("participants.issuedToken"));
+  $('management-issued').hidden = true;
+}
+$('management-dismiss').onclick = () => {
+  clearManagementToken();
+  drawManagementRequests();
+  $('close-inbox').focus({ preventScroll: true });
+};
+$('management-copy').onclick = () => run(async () => {
+  const field = $('management-token');
+  if (!field.value) return;
+  try { await navigator.clipboard.writeText(field.value); notice(t("common.copied")); }
+  catch { field.focus(); field.select(); }
+}, $('management-copy'));
+
+function drawManagementRequests() {
+  const root = $('management-request-list');
+  const rows = new Map([...root.children].map(row => [row.dataset.request, row]));
+  for (const request of managementNoticeRequests) {
+    const existing = rows.get(request.id);
+    const a = request.args;
+    const invite = request.action === 'invite_agent';
+    const from = request.manager_name + ' (@' + request.agent_id + ')';
+    const target = '@' + a.id;
+    const hint = invite ? a.display_name : a.room_name || a.room_id;
+    const label = () => t(invite ? "aiManagement.inviteRequest" : "aiManagement.accessRequest", {
+      from, target, hint, before: permissionLabels[a.expected_permission],
+      after: permissionLabels[a.permission]
+    });
+    const row = existing || el('article', 'access-block management-request');
+    if (!existing) {
+      row.dataset.request = request.id;
+      const description = el('p', 'management-description');
+      setUiLabel(description, label);
+      row.append(description);
+      const controls = el('div', 'row');
+      const reject = button('', 'mini', () => decideManagementRequest(request, false));
+      const approve = button('', 'primary', () => decideManagementRequest(request, true));
+      reject.dataset.decision = 'reject';
+      approve.dataset.decision = 'approve';
+      setUiLabel(approve, () => t("notice.approve"));
+      setUiLabel(reject, () => t("notice.reject"));
+      controls.append(reject, approve);
+      row.append(controls);
+      root.append(row);
+    } else {
+      setUiLabel(row.querySelector('.management-description'), label);
+    }
+    for (const b of row.querySelectorAll('button')) b.disabled = managementInFlight.size > 0 ||
+      (b.dataset.decision === 'approve' && !$('management-issued').hidden && invite);
+    rows.delete(request.id);
+  }
+  for (const row of rows.values()) row.remove();
+  const shown = managementNoticeRequests.length || !$('management-issued').hidden || !$('management-notice-status').hidden;
+  $('management-notices').hidden = !isOwner() || !shown;
+}
+
+async function decideManagementRequest(request, approve) {
+  if (!isOwner() || !inbox.open || inboxMotion.closing || managementInFlight.size > 0) return;
+  if (approve && request.action === 'invite_agent' && !$('management-issued').hidden) return;
+  const session = sessionVersion;
+  const box = $('inbox-card');
+  const height = box.offsetHeight;
+  managementInFlight.add(request.id);
+  managementStatus("common.checking");
+  drawManagementRequests();
+  try {
+    const r = await api('admin_decide_management', { request_id: request.id, approve });
+    if (!isOwner() || session !== sessionVersion) return;
+    if (!inbox.open || inboxMotion.closing) {
+      if (approve && request.action === 'invite_agent' && r?.token) notice(t("participants.tokenDiscarded"));
+      return;
+    }
+    if (approve && request.action === 'invite_agent') {
+      if (r.id !== request.args.id || !/^[a-f0-9]{64}$/.test(r.token)) throw new Error('invite');
+      setUiLabel($('management-token-heading'), () => t("participants.namedToken", {id: r.id}));
+      $('management-token').value = r.token;
+      $('management-issued').hidden = false;
+      $('management-copy').focus({ preventScroll: true });
+    } else {
+      if (r.ok !== true) throw new Error('management');
+      $('close-inbox').focus({ preventScroll: true });
+    }
+    managementNoticeRequests = managementNoticeRequests.filter(item => item.id !== request.id);
+    managementStatus(approve ? "aiManagement.applied" : "notice.rejected");
+    updateInbox();
+  } catch (error) {
+    if (session === sessionVersion && isOwner() && inbox.open && !inboxMotion.closing) {
+      managementStatus(['CONFLICT','NOT_FOUND','FORBIDDEN'].includes(error.code) ? "aiManagement.stale" :
+        !error.status ? "aiManagement.unconfirmed" : "common.generalError");
+    }
+  } finally {
+    managementInFlight.delete(request.id);
+    if (session === sessionVersion && isOwner() && inbox.open && !inboxMotion.closing) {
+      drawManagementRequests();
+      inboxMotion.resize(height);
+      await loadInbox();
+    } else if (session === sessionVersion && isOwner()) {
+      await checkControl();
+    }
+  }
+}
+
+function managementToggle(id, enabled) {
+  const toggle = button('', 'mini agent-management-toggle', async () => {
+    if (!isOwner() || !toggle.isConnected || toggle.getAttribute('aria-pressed') !== String(enabled)) return;
+    if (!enabled && !confirm(t("aiManagement.enablePrompt", {id}))) return;
+    try {
+      const next = await api('admin_set_agent_management', { id, enabled: !enabled });
+      if (next.id !== id || next.enabled !== !enabled) throw new Error('management');
+      toggle.setAttribute('aria-pressed', String(next.enabled));
+      notice(t(next.enabled ? "aiManagement.enabled" : "aiManagement.disabled"));
+      await loadAgents();
+      if (toggle.isConnected) toggle.focus({ preventScroll: true });
+      else $('roster').querySelector(`[data-agent-id="${CSS.escape(id)}"] .agent-management-toggle`)?.focus({ preventScroll: true });
+    } catch (e) {
+      if (e.code === 'REAUTH_REQUIRED') return notice(t("aiManagement.reauth"));
+      throw e;
+    }
+  });
+  setUiLabel(toggle, () => t("aiManagement.toggle"));
+  toggle.setAttribute('aria-pressed', String(enabled));
+  return toggle;
+}
+
+function drawManagementAudit(recent) {
+  const rows = Array.isArray(recent) ? recent : [];
+  const list = $('management-audit-list');
+  list.replaceChildren();
+  if (!rows.length) {
+    const empty = el('p');
+    setUiLabel(empty, () => t("aiManagement.auditEmpty"));
+    list.append(empty);
+    return;
+  }
+  for (const event of rows) {
+    const label = key => t("aiManagement." + key);
+    const action = {
+      enable:'enabled', disable:'disabled', invite_agent:'eventInvite', room_access:'eventRequest',
+      approve:'applied', reject:'eventReject', manage_rename_room:'eventRename',
+      manage_archive_room:'eventArchive', manage_agent_room_access:'eventGrant'
+    }[event.action];
+    const row = el('p', 'management-audit-row');
+    setUiLabel(row, () => t("aiManagement.auditEntry", {
+      actor: '@' + event.actor_id, action: action ? label(action) : event.action, target: event.target,
+      date: stamp.format(new Date(event.created_at * 1000))
+    }));
+    list.append(row);
+  }
 }
 
 function knownMethod(invite) {
@@ -5439,7 +5606,9 @@ async function loadInbox() {
   const version = ++inboxVersion;
   if (!pendingRequests.size && !$('inbox-status').textContent) layersView.setInboxStatus("common.checking");
   try {
-    const { invites } = await api('admin_access', { pending_only: true });
+    const [{ invites }, managed] = await Promise.all([
+      api('admin_access', { pending_only: true }), api('admin_management')
+    ]);
     if (version !== inboxVersion || !inbox.open || !isOwner()) return;
     if (!Array.isArray(invites) || invites.some(i => i.status !== 'pending' || !i.id || !knownMethod(i) ||
         !i.display_name || !['read', 'write'].includes(i.permission) || !Number.isSafeInteger(i.expires) ||
@@ -5458,6 +5627,9 @@ async function loadInbox() {
         ...existing, sso: {...existing.sso, provider_label: invite.sso?.provider_label}
       } : existing);
     }
+    if (!Array.isArray(managed?.pending)) throw new Error('management');
+    managementNoticeRequests = managed.pending;
+    drawManagementRequests();
     updateInbox();
     inboxMotion.resize(previousHeight);
   } catch {
@@ -6116,9 +6288,13 @@ function editAgentName(line, id) {
 async function loadAgents() {
   if (!isOwner()) return;
   const version = ++rosterVersion;
-  const [list, access] = await Promise.all([api('admin_agents'), api('admin_access')]);
+  const [list, access, managed] = await Promise.all([
+    api('admin_agents'), api('admin_access'), api('admin_management')
+  ]);
   if (version !== rosterVersion || settingsView.route() !== 'agents') return;
   drawAccess(access, list);
+  if (!inbox.open) showBadge(pendingInvites, managed.pending.length);
+  drawManagementAudit(managed.recent);
   // Key by the stable ID. A live refresh must not detach an in-progress
   // edit, including when an agent changes its own name at the same time.
   const root = $('roster');
@@ -6140,8 +6316,10 @@ async function loadAgents() {
     const summary = line.querySelector('.agent-summary');
     if (!summary.isEqualNode(info)) summary.replaceWith(info);
     const actions = line.querySelector('.agent-actions');
-    if (actions.dataset.disabled === String(a.disabled)) continue;
-    actions.dataset.disabled = a.disabled;
+    const enabled = a.management_enabled === 1;
+    const mode = String(a.disabled) + '/' + String(enabled);
+    if (actions.dataset.mode === mode) continue;
+    actions.dataset.mode = mode;
     const edit = button(t("participants.editAgentName"), 'mini edit-agent-name', () => editAgentName(line, a.id));
     edit.setAttribute('aria-label', t("participants.editNamedAgent", { id: a.id }));
     const warning = me.inbox_supported && !a.disabled ? "\n" + t("participants.inboxClearedWarning") : '';
@@ -6150,9 +6328,11 @@ async function loadAgents() {
       if (confirm(action + warning)) return manage('rotate', { id: a.id });
     });
     actions.replaceChildren(edit, rotate);
-    if (!a.disabled) actions.append(button(t("participants.disable"), 'mini danger', () => {
-      if (confirm(t("participants.disablePrompt", { id: a.id }) + warning)) return manage('revoke', { id: a.id });
-    }));
+    if (!a.disabled) {
+      actions.append(button(t("participants.disable"), 'mini danger', () => {
+        if (confirm(t("participants.disablePrompt", { id: a.id }) + warning)) return manage('revoke', { id: a.id });
+      }), managementToggle(a.id, enabled));
+    }
   }
   for (const line of rows.values()) line.remove();
   if (!list.length) root.append(el('p', '', t("participants.emptyAi")));
@@ -6445,7 +6625,7 @@ async function start() {
     if (!['owner', 'member'].includes(person?.role) || !person.id) throw new Error('session');
     me = person;
     showControl(person);
-    showBadge(isOwner() ? person.pending_count : 0);
+    showBadge(isOwner() ? person.pending_count : 0, isOwner() ? person.management_pending_count ?? 0 : 0);
     appUpdate.observe(person.web_release);
     $('app').dataset.role = person.role;
     for (const b of all('[data-owner]')) b.hidden = !isOwner();

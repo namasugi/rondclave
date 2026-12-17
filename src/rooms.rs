@@ -5,7 +5,7 @@ use super::*;
 
 const PAGE: usize = 16;
 
-fn fields(a: &V, allowed: &[&str]) -> Result<()> {
+pub(super) fn fields(a: &V, allowed: &[&str]) -> Result<()> {
     if a.as_object()
         .ok_or(INVALID)?
         .keys()
@@ -216,7 +216,8 @@ impl Call<'_> {
         Ok(())
     }
 
-    /// Executed only via the owner branch. Return a private post-commit
+    /// Owner and narrowly authorized management caller share lifecycle guards.
+    /// Return a private post-commit
     /// invalidation scope separately from the public {ok:true} response.
     pub(super) fn manage_room(
         &self,
@@ -276,6 +277,9 @@ impl Call<'_> {
                         viewers.push(text(&v, "viewer", 48)?.into());
                     }
                     self.change_access(room, cost)?;
+                    if !deleted {
+                        self.snapshot_managed_archive(room, cost)?;
+                    }
                 }
                 let uploads = self.db.query("DELETE FROM attachment_uploads WHERE file_id IS NULL AND room_id=? RETURNING received",json!([room]))?;
                 *cost += uploads::removal_cost(&uploads)?;
@@ -290,6 +294,7 @@ impl Call<'_> {
                     *cost += 4 * removed.len() as i64;
                 }
                 if deleted {
+                    self.clear_managed_archive(room, cost)?;
                     self.db.run(
                         "UPDATE rooms SET archived=1,name='',topic='' WHERE id=?",
                         json!([room]),
@@ -316,6 +321,7 @@ impl Call<'_> {
                 self.db
                     .run("UPDATE rooms SET archived=0 WHERE id=?", json!([room]))?;
                 self.change_access(room, cost)?;
+                self.clear_managed_archive(room, cost)?;
             }
         }
         self.db.run(

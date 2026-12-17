@@ -80,6 +80,7 @@ impl Call<'_> {
             id: id.to_owned(),
             session: None,
             agent: true,
+            management_allowed: false,
             presence_due: row["last_seen_at"].as_i64().unwrap_or(0) < self.now - 300,
         })
     }
