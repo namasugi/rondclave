@@ -272,12 +272,19 @@ impl Call<'_> {
             let last = format!(
                 "{MESSAGE} WHERE m.author_id=? AND m.room_id=? AND m.seq>? ORDER BY m.seq DESC LIMIT 1"
             );
-            if let Some(old) = self
+            if let Some(mut old) = self
                 .db
                 .query(&last, json!([id, id, room, dedup_floor]))?
-                .first()
+                .into_iter()
+                .next()
             {
-                if same(old)? {
+                // Equality itself must not disclose a masked reference on
+                // an otherwise visible post from the same AI identity.
+                if dedup_floor > 0 && old["ref_seq"].as_i64().is_none_or(|seq| seq <= dedup_floor) {
+                    old["reply_to"] = V::Null;
+                    old["quote_of"] = V::Null;
+                }
+                if same(&old)? {
                     return Err(Fault("INVALID_INPUT", "Repeated post"));
                 }
             }

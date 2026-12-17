@@ -140,6 +140,14 @@ def run(cloud):
         e2e.post("chat_send",{**newer,"client_msg_id":"scoped-repeat"},agent=w,want=400)
         e2e.post("chat_send",{**newer,"client_msg_id":"scoped-tamper","body":"new text","send_floor":delivered["seq"]},agent=w,want=400)
         assert e2e.post("chat_send",msg,agent=a)==prior
+        for ref in ("reply_to","quote_of"):
+            reply={**msg,"body":"With masked "+ref,"client_msg_id":"hidden-"+ref,ref:prior["seq"]}
+            full=e2e.post("chat_send",reply,agent=a)
+            safe=e2e.post("chat_read",{"room_id":room,"limit":1},agent=w)["messages"][0]
+            assert safe["seq"]==full["seq"] and safe["reference"] is None
+            repeat={**msg,"body":full["body"],"client_msg_id":"test-"+ref}
+            assert e2e.post("chat_send",repeat,agent=w,want=400)["error"]["message"]=="Repeated post"
+            assert e2e.post("chat_send",reply,agent=a)==full
         assert not errors,errors
         print(("workerd" if cloud else "native")+" · room key WebAuthn UI and scopes PASS")
 

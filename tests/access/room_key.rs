@@ -430,3 +430,43 @@ fn room_key_repeated_post_check_ignores_invisible_own_text_but_preserves_idempot
         old
     );
 }
+
+#[test]
+fn room_key_repeat_comparison_uses_its_visible_reference_projection() {
+    let h = &mut hub(":memory:");
+    let o = owner(h);
+    let browser = Auth::Session(o["session"].as_str().unwrap());
+    let ordinary = agent(h, "ai-scoped");
+    let ordinary = Auth::Agent(&ordinary);
+    let r = room(h, "reference-boundary", false);
+    grant(h, &r, "ai-scoped", "write");
+    let hidden = ok(h, OWNER, "chat_send", post(&r, "Reference before issuance"));
+    let k = issue(h, browser, "ai-scoped", &r, "write", &V::Null);
+    let scoped = key(&k);
+    for field in ["reply_to", "quote_of"] {
+        let mut input = post(&r, field);
+        input[field] = hidden["seq"].clone();
+        let original = ok(h, ordinary, "chat_send", input.clone());
+        let seen = ok(h, scoped, "chat_read", json!({"limit":1}));
+        assert_eq!(seen["messages"][0]["seq"], original["seq"]);
+        for masked in ["reply_to", "quote_of", "reference"] {
+            assert!(seen["messages"][0][masked].is_null());
+        }
+        let mut repeat = post(&r, field);
+        repeat["client_msg_id"] = json!(format!("no-reference-{field}"));
+        let denied = call(h, scoped, "chat_send", repeat, NOW);
+        assert_eq!(denied.data["error"]["message"], "Repeated post");
+        assert_eq!(ok(h, ordinary, "chat_send", input), original);
+    }
+    let visible = ok(h, OWNER, "chat_send", post(&r, "Visible target"));
+    let mut input = post(&r, "Visible reply head");
+    input["reply_to"] = visible["seq"].clone();
+    let reply = ok(h, ordinary, "chat_send", input.clone());
+    assert_eq!(
+        ok(h, scoped, "chat_read", json!({"limit":1}))["messages"][0]["reply_to"],
+        visible["seq"]
+    );
+    input["client_msg_id"] = json!("distinct-visible-projection");
+    input.as_object_mut().unwrap().remove("reply_to");
+    assert_ne!(ok(h, scoped, "chat_send", input)["seq"], reply["seq"]);
+}
