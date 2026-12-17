@@ -11,7 +11,7 @@ interface Hosts {
 type RequestPermission = "read" | "write";
 interface ConnectedIdentity {
   provider: string;
-  provider_label?: string;
+  provider_label?: unknown;
   email?: string | null;
   email_verified?: boolean | null;
 }
@@ -86,7 +86,10 @@ function AvatarMenu(props: { resetting(): boolean }) {
 }
 
 function ProviderDetails(props: { identity(): ConnectedIdentity }) {
-  const name = () => props.identity().provider_label?.trim() || t("notice.providerUnknown");
+  const name = () => {
+    const label = props.identity().provider_label;
+    return (typeof label === "string" && label.trim()) || t("notice.providerUnknown");
+  };
   const email = () => props.identity().email;
   const verified = () => props.identity().email_verified;
   const providerParts = () => t("notice.provider").split("{name}", 2);
@@ -149,6 +152,10 @@ function Notices(props: Actions & {
     const status = props.status();
     return status ? t(status) : "";
   };
+  const releaseMessage = () => {
+    const status = props.releaseStatus();
+    return status ? t(status.key, status.variables) : "";
+  };
   return <>
     <div id="inbox-shade" aria-hidden="true"></div>
     <div id="inbox-card">
@@ -161,9 +168,7 @@ function Notices(props: Actions & {
         <section id="release-notice" class="release-row" aria-labelledby="release-notice-title" hidden={!props.release()}>
           <div><strong id="release-notice-title" role="heading" aria-level="3">{t("release.title")}</strong><bdi id="noticed-release" dir="ltr">{props.release()}</bdi></div>
           <button id="apply-noticed-release" type="button" disabled={props.releaseBusy()}><Glyph name="refresh-icon" />{t("release.apply")}</button>
-          <p id="noticed-release-status" role="status" hidden={!props.releaseStatus()}>
-            <Show when={props.releaseStatus()}>{status => t(status().key, status().variables)}</Show>
-          </p>
+          <p id="noticed-release-status" role="status" hidden={!props.releaseStatus()}>{releaseMessage()}</p>
         </section>
         <h3 id="invite-inbox-title" data-owner>{t("notice.joinRequests")}</h3>
         <svg id="inbox-clear" aria-hidden="true" viewBox="0 0 60 40" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" ref={node => {

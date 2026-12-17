@@ -5303,7 +5303,8 @@ async function loadInbox() {
     const { invites } = await api('admin_access', { pending_only: true });
     if (version !== inboxVersion || !inbox.open || !isOwner()) return;
     if (!Array.isArray(invites) || invites.some(i => i.status !== 'pending' || !i.id || !knownMethod(i) ||
-        !i.display_name || !['read', 'write'].includes(i.permission) || !Number.isSafeInteger(i.expires)))
+        !i.display_name || !['read', 'write'].includes(i.permission) || !Number.isSafeInteger(i.expires) ||
+        !Number.isFinite(new Date(i.expires * 1000).valueOf())))
       throw new Error('inbox');
     // Keep forms and partially typed numbers mounted. A provider's display
     // name can change or disappear independently of the pending request.
