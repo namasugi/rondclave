@@ -122,8 +122,13 @@ def exercise(page, session):
     if cdp:
         expect(row(note).locator("pre")).not_to_have_js_property("scrollLeft", 0)
     text = row(own).locator(".text")
-    for options in ({"dx": 55}, {"dx": -25}, {"edge": True}, {"cancel": True},
-                    {"dx": -27, "dy": 90}):
+    # Starting in the right gutter and crossing the bubble is navigation.
+    drag(text, edge=True)
+    expect(action).to_have_count(0)
+    expect(get("#room-info")).to_be_visible()
+    get("#close-info").tap()
+    expect(get("#room-info")).to_be_hidden()
+    for options in ({"dx": 55}, {"dx": -25}, {"cancel": True}, {"dx": -27, "dy": 90}):
         drag(text, **options)
         expect(action).to_have_count(0)
     drag(text)

@@ -3050,6 +3050,9 @@ function inAppSwipeArea(x, inset = 28) {
   const right = Math.max(inset, parseFloat(style.paddingRight));
   return x >= left && x <= innerWidth - right;
 }
+function deleteSwipeRow(point) {
+  return point?.closest('.bubble')?.closest('article.deletable');
+}
 function dismissSwipe() {
   if (!swipe) return;
   swipe.row.classList.remove('swiping', 'swipe-open');
@@ -3066,7 +3069,7 @@ document.addEventListener('pointerdown', e => {
   // Touch hit testing can snap a short post to the reply button above it.
   // Decide gesture eligibility at the actual contact point, not that button.
   const point = document.elementFromPoint(e.clientX, e.clientY);
-  const row = point?.closest('article.deletable');
+  const row = deleteSwipeRow(point);
   if (!row || point.closest('button,a,pre,.md-table-wrap,.action-menu')) return;
   swipe = { row, id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp };
 });
@@ -3365,9 +3368,9 @@ function installRoomDrawer() {
     } else {
       if (!point.closest('#welcome, #feed, #room > .pane-header') || point.closest(swipeReplyControl)) return;
       // Assign ownership at contact, not after a short/abandoned delete or
-      // reply. A bubble reserves right; a deletable row reserves left.
+      // reply. Only the bubble reserves right, and left if deletable.
       right = !replyBubble(point);
-      left = !!active && !point.closest('article.deletable');
+      left = !!active && !deleteSwipeRow(point);
       if (!left && !right) return;
     }
     drag = { closing, left, right, view: active, id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp };

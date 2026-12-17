@@ -66,11 +66,14 @@ def exercise(page, session):
                 }));
             })""", [event, points])
 
-    def swipe(target, dx=135, dy=0, *, cancel=False, preview=False, turn=False, retract=False):
+    def swipe(target, dx=135, dy=0, *, cancel=False, preview=False, turn=False, retract=False, gutter=False):
         target.scroll_into_view_if_needed()
         box = target.bounding_box()
         x = box["x"] + box["width"] * (.65 if dx < 0 else .25)
         y = box["y"] + box["height"] / 2
+        if gutter:
+            x = box["x"] + box["width"] * .32
+            assert target.evaluate("(n, [x,y]) => document.elementFromPoint(x,y) === n", [x, y])
         touch("Start", (x, y))
         for i in range(1, 6):
             touch("Move", (x + dx * i / 5, y + dy * i / 5))
@@ -134,6 +137,15 @@ def exercise(page, session):
     swipe(mine)  # Close the exposed action, don't leave the room.
     expect(get(".swipe-delete")).to_have_count(0)
     still_here()
+
+    # The empty part of our row and its timestamp still turn to room info.
+    short = get("article.deletable").filter(has_text="投稿 11")
+    for target, gutter in [(short.locator(".message-line"), True), (short.locator("time"), False)]:
+        swipe(target, dx=-112, gutter=gutter)
+        expect(get(".swipe-delete")).to_have_count(0)
+        expect(get("#room-info")).to_be_visible()
+        swipe(get("#info-header"), turn=True)
+        still_here()
 
     # An expanding pinch cancels even a right-moving primary pointer.
     touch("Start", (240, 290), (155, 290))
