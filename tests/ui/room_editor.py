@@ -71,7 +71,7 @@ def exercise(page, session):
     expect(get("#seats li")).to_have_count(1)
     get("#seats li").filter(has_text="@rain").locator(".seat-pick").tap()
     expect(form.get_by_label("閲覧のみ")).to_be_checked()
-    expect(form).to_contain_text("招待後の投稿から閲覧")
+    expect(form.locator(".seat-footer p")).to_have_text("招待後の投稿だけが見えます。")
     assert not writes
     form.get_by_role("button", name="招待する").tap()
     expect(get("#participant-change")).to_contain_text("招待しました")

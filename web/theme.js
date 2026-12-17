@@ -17,7 +17,10 @@
   apply();
   system.addEventListener('change', () => { if (preference === 'system') apply(); });
   document.addEventListener('DOMContentLoaded', () => {
+    const fallback = document.getElementById('boot-message');
+    if (fallback) fallback.hidden = false; // Also covers a missing locale boot asset.
     const selector = document.getElementById('theme');
+    if (!selector) return;
     selector.value = preference;
     selector.addEventListener('change', () => {
       preference = supported(selector.value);

@@ -66,20 +66,20 @@ const bindPasskeys = (() => {
     };
   }
 
-  function failure(error, mode, finishing) {
+  function failure(error, mode, finishing, linked) {
     if (error.name === 'NotAllowedError' || (error.name === 'AbortError' && !finishing))
       return t("auth.notAllowed");
     if (error.name === 'InvalidStateError')
       return t("auth.passkeyRegistered");
     if (error.name === 'SecurityError' || error.name === 'NotSupportedError')
       return t("auth.passkeyUnsupportedOrigin");
-    if (error.code === 'REAUTH_REQUIRED' || error.code === 'RATE_LIMITED') return error.message;
+    if (error.code === 'REAUTH_REQUIRED' || error.code === 'RATE_LIMITED') return explain(error);
     if (finishing && !error.status)
       return t("auth.resultUnconfirmed");
     if (error.status && error.status < 500) {
       switch (mode) {
         case 'setup': return t("auth.setupInvalid");
-        case 'invite': return method === 'sso'
+        case 'invite': return linked
           ? t("auth.joinFailedLinked")
           : t("auth.inviteInvalidName");
         case 'recover': return t("auth.recoveryFailed");
@@ -98,7 +98,7 @@ const bindPasskeys = (() => {
     return value === origin.origin && (origin.protocol === 'https:' || local);
   }
 
-  return function bind({ $, request, start, invalidate, loadKeys, icon, labels }) {
+  return function bind({ $, request, start, invalidate, loadKeys, icon, explain, labels }) {
     let action, codeOnly = false, addPrepared, confirmAddition = false;
     const add = $('passkey-add');
     function resetAddition() {
@@ -125,12 +125,12 @@ const bindPasskeys = (() => {
     if (channel) channel.onmessage = invalidate;
     function changed() { channel?.postMessage('changed'); }
 
-    function show(screen, message = '') {
+    function show(screen, message) {
       for (const pane of $('login').querySelectorAll('[id^="entry-"]')) pane.hidden = pane.id !== 'entry-' + screen;
       $('back-login').hidden = screen === 'login' || screen === 'saved';
       labels.back(screen === 'providers' ? "auth.backToMethod" :
         screen === 'invite' && canReselect() ? "auth.chooseMethodAgain" : "auth.backToSignIn");
-      $('login-message').textContent = message;
+      labels.message(message);
       $('gate').scrollTop = 0;
     }
     function busy(state) {
@@ -139,7 +139,7 @@ const bindPasskeys = (() => {
       add.setAttribute('aria-busy', String(state));
       $('login').setAttribute('aria-busy', String(state));
     }
-    function clear(message = '') {
+    function clear(message) {
       action?.abort();
       action = null;
       resetAddition();
@@ -148,7 +148,9 @@ const bindPasskeys = (() => {
       ssoFailed = false;
       $('sso-providers').replaceChildren();
       $('sso-choice').hidden = $('retry-methods').hidden = true;
-      $('method-status').textContent = '';
+      labels.methodStatus();
+      labels.joinHint();
+      labels.pendingHint();
       $('verification-number').textContent = '';
       labels.passkeyStatus();
       $('recovery-code').value = $('recovery-input').value = $('join-name').value = '';
@@ -163,9 +165,7 @@ const bindPasskeys = (() => {
     }
     function join(selected) {
       method = selected;
-      $('join-hint').textContent = method === 'sso'
-        ? t("auth.joinPasskeyHint")
-        : t("auth.joinCodeHint");
+      labels.joinHint(method === 'sso' ? "auth.joinPasskeyHint" : "auth.joinCodeHint");
       show('invite');
     }
 
@@ -174,7 +174,7 @@ const bindPasskeys = (() => {
     async function methods() {
       show('method');
       $('retry-methods').hidden = true;
-      $('method-status').textContent = t("auth.loadingMethods");
+      labels.methodStatus("auth.loadingMethods");
       try {
         const { providers } = await request('sso/providers', { token });
         if (entry !== 'invite' || !token) return;
@@ -194,15 +194,15 @@ const bindPasskeys = (() => {
           button.onclick = () => beginSSO(provider);
           return button;
         });
-        $('method-status').textContent = '';
+        labels.methodStatus();
         $('sso-providers').replaceChildren(...buttons);
         codeOnly = $('sso-choice').hidden = !buttons.length;
         if (codeOnly && !method) join('code');
       } catch (error) {
         if (entry !== 'invite' || !token) return;
-        if (error.status === 401) return clear(t("auth.inviteUnavailable"));
-        if (error.status === 403) return clear(t("auth.joinForbidden"));
-        $('method-status').textContent = t("auth.providerLoadFailed");
+        if (error.status === 401) return clear(() => t("auth.inviteUnavailable"));
+        if (error.status === 403) return clear(() => t("auth.joinForbidden"));
+        labels.methodStatus("auth.providerLoadFailed");
         $('retry-methods').hidden = false;
       }
       if (method === 'code' && !canReselect()) labels.back("auth.backToSignIn");
@@ -212,7 +212,7 @@ const bindPasskeys = (() => {
       if (action || entry !== 'invite' || method || !token || $('entry-providers').hidden) return;
       const current = action = new AbortController();
       busy(true);
-      $('login-message').textContent = '';
+      labels.message();
       try {
         const result = await request('sso/start', { token, provider: provider.id });
         if (current.signal.aborted) return;
@@ -225,8 +225,7 @@ const bindPasskeys = (() => {
         if (action !== current) return;
         action = null;
         busy(false);
-        $('login-message').textContent = error.code === 'RATE_LIMITED' ? error.message :
-          t("auth.providerStartFailed");
+        labels.message(() => error.code === 'RATE_LIMITED' ? explain(error) : t("auth.providerStartFailed"));
       }
     }
 
@@ -235,7 +234,7 @@ const bindPasskeys = (() => {
       const inSettings = mode === 'add' || mode === 'confirm_add';
       const status = read => {
         if (inSettings) labels.passkeyStatus(read);
-        else $('login-message').textContent = read();
+        else labels.message(read);
       };
       if (!isSecureContext || !window.PublicKeyCredential || !navigator.credentials) {
         status(() => t("auth.passkeyRequirements"));
@@ -305,8 +304,7 @@ const bindPasskeys = (() => {
               (typeof result.confirmation !== 'string' || !/^\d{6}$/.test(result.confirmation))))
             throw new Error('pending');
           token = method = $('join-name').value = '';
-          $('pending-hint').textContent = code ? t("auth.shareCodeOnly") :
-            t("auth.requestSent");
+          labels.pendingHint(code ? "auth.shareCodeOnly" : "auth.requestSent");
           $('verification-number').textContent = code ? result.confirmation : '';
           $('verification-number').hidden = !code;
           show('pending');
@@ -332,7 +330,10 @@ const bindPasskeys = (() => {
         if (signal.aborted) return;
         if (mode === 'add' && error.code === 'REAUTH_REQUIRED') requestConfirmation();
         else if (mode === 'add' && prepared?.verified && finishing && error.status === 401) requestConfirmation();
-        else status(() => failure(error, mode, finishing));
+        else {
+          const linked = method === 'sso';
+          status(() => failure(error, mode, finishing, linked));
+        }
       } finally {
         if (action === current) {
           action = null;
@@ -375,14 +376,14 @@ const bindPasskeys = (() => {
         labels.copy("common.copied");
       } catch {
         $('recovery-code').select();
-        $('login-message').textContent = t("auth.manualCopy");
+        labels.message(() => t("auth.manualCopy"));
       }
     };
     $('recovery-saved').onclick = () => { clear(); void start(); };
     function init() {
       if (!entry) return start();
-      if (ssoFailed) return clear(t("auth.verificationIncomplete"));
-      if (!token) return clear(t("auth.incompleteLink"));
+      if (ssoFailed) return clear(() => t("auth.verificationIncomplete"));
+      if (!token) return clear(() => t("auth.incompleteLink"));
       if (entry === 'invite') return method === 'sso' ? join(method) : methods();
       show(entry);
     }

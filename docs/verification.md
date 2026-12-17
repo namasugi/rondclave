@@ -6,7 +6,7 @@
 
 ## 準備
 
-安定版 Rust、C コンパイラ、Node.js 22.12 以上、Wrangler 4、Python 3 と Python 版 Playwright を用意します。以下はリポジトリのルートで実行します。動作確認には Linux、Rust 1.100.1、Node.js 24、Wrangler 4.173.1 を使いました。
+安定版 Rust、C コンパイラ、Node.js 24 LTS、Wrangler 4、Python 3 と Python 版 Playwright を用意します。フロントエンドのビルドのみなら Node.js 22.12 以上で動きますが、Wrangler には[別の動作要件](https://developers.cloudflare.com/workers/wrangler/install-and-update/#wrangler-system-requirements)があります。以下はリポジトリのルートで実行します。動作確認には Linux、Rust 1.100.1、Node.js 24、Wrangler 4.173.1 を使いました。
 
 ```sh
 rustup target add wasm32-unknown-unknown

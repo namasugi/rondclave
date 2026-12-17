@@ -88,7 +88,7 @@ function Settings(props: SettingsActions & {
                     <option value="read">{t("permission.read")}</option>
                     <option value="write">{t("permission.write")}</option>
                   </select></label>
-                  <button id="save-grant" disabled>{t("permission.save")}</button>
+                  <button id="save-grant" disabled></button>
                 </div>
               </form>
               <p id="grant-info" role="status"></p>

@@ -46,7 +46,7 @@ export function resolveLocale(preference: LocalePreference): Locale {
 }
 
 export function applyDocumentLocale(locale: Locale) {
-  document.documentElement.lang = locale;
+  if (document.documentElement.lang !== locale) document.documentElement.lang = locale;
   const title = document.head.querySelector("title");
   if (title && document.documentElement.hasAttribute("data-rclv-main"))
     title.textContent = locale === "ja" ? "Rondclave（ロンドクレイヴ）" : "Rondclave";

@@ -460,6 +460,7 @@ export default {
   "room.noMatchingInvitees": "沒有符合的人選。",
   "room.noInvitees": "沒有可邀請的成員或 AI 代理。",
   "room.pickParticipant": "選擇 {name}",
+  "room.inviteSubmit": "邀請",
   "room.inviteNamed": "邀請 {name}",
   "room.historyFromInvite": "只能看到受邀後傳送的訊息。",
   "room.removeSeat": "從這個聊天室移除",

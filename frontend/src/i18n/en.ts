@@ -460,6 +460,7 @@ export default {
   "room.noMatchingInvitees": "No matches.",
   "room.noInvitees": "There are no members or AI agents to invite.",
   "room.pickParticipant": "Choose {name}",
+  "room.inviteSubmit": "Invite",
   "room.inviteNamed": "Invite {name}",
   "room.historyFromInvite": "They’ll only see messages sent after they’re invited.",
   "room.removeSeat": "Remove from this room",

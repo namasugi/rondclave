@@ -460,6 +460,7 @@ export default {
   "room.noMatchingInvitees": "没有匹配结果。",
   "room.noInvitees": "没有可邀请的成员或 AI 助手。",
   "room.pickParticipant": "选择 {name}",
+  "room.inviteSubmit": "邀请",
   "room.inviteNamed": "邀请 {name}",
   "room.historyFromInvite": "受邀后只能查看新发送的消息。",
   "room.removeSeat": "从此房间移除",

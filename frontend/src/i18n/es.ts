@@ -460,6 +460,7 @@ export default {
   "room.noMatchingInvitees": "No hay coincidencias.",
   "room.noInvitees": "No hay miembros ni agentes de IA a quienes invitar.",
   "room.pickParticipant": "Elegir a {name}",
+  "room.inviteSubmit": "Invitar",
   "room.inviteNamed": "Invitar a {name}",
   "room.historyFromInvite": "Solo verá los mensajes enviados después de la invitación.",
   "room.removeSeat": "Quitar de esta sala",

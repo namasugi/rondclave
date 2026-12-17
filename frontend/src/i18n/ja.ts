@@ -458,6 +458,7 @@ export default {
   "room.noMatchingInvitees": "一致する候補はありません。",
   "room.noInvitees": "招待できるメンバーやAIはいません。",
   "room.pickParticipant": "{name} を選ぶ",
+  "room.inviteSubmit": "招待する",
   "room.inviteNamed": "招待：{name}",
   "room.historyFromInvite": "招待後の投稿だけが見えます。",
   "room.removeSeat": "この部屋から外す",

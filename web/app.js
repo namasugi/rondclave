@@ -98,6 +98,34 @@ function el(tag, cls, text) {
   return element;
 }
 
+// Keep labels on native controls current without recreating the form, moving
+// focus, or writing a permission change. Removed nodes leave no locale state.
+const uiLabels = new WeakMap();
+function bindUiLabel(node, apply) {
+  uiLabels.set(node, apply);
+  node.setAttribute('data-ui-label', '');
+  apply();
+}
+function setUiLabel(node, message, ...controls) {
+  node.replaceChildren();
+  if (!message) {
+    uiLabels.delete(node);
+    node.removeAttribute('data-ui-label');
+    return;
+  }
+  const text = document.createTextNode('');
+  node.append(text, ...controls);
+  bindUiLabel(node, () => { text.data = message(); });
+}
+function uiOption(message, value) {
+  const option = new Option('', value);
+  bindUiLabel(option, () => { option.text = message(); });
+  return option;
+}
+new MutationObserver(() => {
+  for (const node of all('[data-ui-label]')) uiLabels.get(node)?.();
+}).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+
 function icon(id) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
@@ -281,7 +309,7 @@ async function request(path, data, { checkSessionOnDenied = false } = {}) {
         await api('chat_whoami');
         if (session !== sessionVersion || proof !== screenKey) throw new Error('expired');
       } else {
-        endSession(t("auth.sessionExpired"));
+        endSession(() => t("auth.sessionExpired"));
         throw new Error('expired');
       }
     }
@@ -317,7 +345,8 @@ async function request(path, data, { checkSessionOnDenied = false } = {}) {
 }
 
 function explain(e) {
-  return typeof e.code === 'string' ? e.message : t("error.connectionUnconfirmed");
+  return typeof e.code === 'string' ? t(Object.hasOwn(errors, e.code) ? errors[e.code] : "error.serverUnknown") :
+    t("error.connectionUnconfirmed");
 }
 
 async function run(fn, b) {
@@ -410,7 +439,7 @@ async function checkControl() {
     const state = await api('chat_whoami');
     if (version !== controlVersion) return;
     if (state?.id !== me?.id || state?.role !== me?.role) {
-      return endSession(t("auth.sessionChanged"));
+      return endSession(() => t("auth.sessionChanged"));
     }
     if (profileRead === accountVersion) displayAccount(state);
     appUpdate.observe(state.web_release);
@@ -735,7 +764,7 @@ function installRoomInfo() {
     info.hidden = true;
     opener.setAttribute('aria-expanded', 'false');
     closeRoomEditor();
-    $('participant-change').textContent = '';
+    setUiLabel($('participant-change'));
     clearRoomParticipants();
     scheduleReads();
   }
@@ -898,7 +927,7 @@ document.addEventListener('keydown', e => {
 });
 // No session credentials or drafts in web storage. Clear even a suspended
 // history entry (bfcache), and reject responses from the previous session.
-function endSession(message = '') {
+function endSession(message) {
   reopen = undefined;
   roomManagement.reset();
   closeEmojiDialog(active);
@@ -981,7 +1010,7 @@ function returnTarget() {
 function leaveScreen() {
   const target = me ? active && returnTarget() : reopen;
   $('app').hidden = true;
-  endSession(t("security.locked"));
+  endSession(() => t("security.locked"));
   reopen = target;
 }
 document.addEventListener('visibilitychange', () => {
@@ -2058,9 +2087,10 @@ function inviteePerson(person, action) {
   const row = el('div', 'room-person');
   const who = el('span', 'who');
   const meta = el('span', 'participant-meta');
-  const labels = { owner: t("common.owner"), member: t("common.member"), agent: 'AI' };
-  const role = el('span', 'participant-role', labels[person.role]);
-  role.hidden = person.role === 'owner' && person.display_name === labels.owner;
+  const role = el('span', 'participant-role');
+  const labels = { owner: "common.owner", member: "common.member", agent: "common.agent" };
+  setUiLabel(role, () => t(labels[person.role]));
+  role.hidden = person.role === 'owner' && person.display_name === t("common.owner");
   meta.append(handle(person), role);
   who.append(nameLabel(person), meta);
   row.append(portrait(person.id), who);
@@ -2076,7 +2106,7 @@ function renderRoomParticipants(people) {
   const trigger = edit && permissionButton(edit.id);
   if (edit && trigger !== edit.trigger && !edit.saving) {
     closeRoomEditor(true);
-    $('participant-change').textContent = t("room.membersChanged");
+    setUiLabel($('participant-change'), () => t("room.membersChanged"));
   } else if (focusID && document.activeElement !== focused) {
     (permissionButton(focusID) || $('room-invite')).focus({ preventScroll: true });
   } else if (trigger && edit.panel.contains(focused) && document.activeElement !== focused) {
@@ -2484,7 +2514,7 @@ function closeProfileEditor() {
   profileForm.hidden = true;
   profileForm.inert = false;
   profileForm.reset();
-  $('profile-error').textContent = '';
+  setUiLabel($('profile-error'));
   $('edit-profile').setAttribute('aria-expanded', 'false');
   $('edit-profile').disabled = false;
 }
@@ -2492,12 +2522,12 @@ function validateProfile() {
   if (!accountDraft || accountDraft.stale) return;
   const display_name = nameField.value.trim();
   const raw = handleField.value.trim();
-  let error = '';
-  if ([...display_name].length > 80) error = t("profile.displayNameTooLong");
-  else if (raw && !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(raw)) error = t("profile.handleInvalid");
+  let error;
+  if ([...display_name].length > 80) error = "profile.displayNameTooLong";
+  else if (raw && !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(raw)) error = "profile.handleInvalid";
   const handle = raw.toLowerCase();
-  if (/^m_[a-f0-9]{24}$/.test(handle) && handle !== me.id) error = t("profile.handleReserved");
-  $('profile-error').textContent = error;
+  if (/^m_[a-f0-9]{24}$/.test(handle) && handle !== me.id) error = "profile.handleReserved";
+  setUiLabel($('profile-error'), error ? () => t(error) : undefined);
   $('profile-save').disabled = !!error || !display_name || !handle ||
     (display_name === accountDraft.expected_display_name && handle === accountDraft.expected_handle);
   if (!$('profile-save').disabled) return { display_name, handle };
@@ -2555,16 +2585,15 @@ profileForm.onsubmit = async event => {
     profileForm.inert = false;
     $('edit-profile').disabled = false;
     if (error.code === 'HANDLE_TAKEN') {
-      $('profile-error').textContent = t("profile.handleUnavailable");
+      setUiLabel($('profile-error'), () => t("profile.handleUnavailable"));
       handleField.focus();
     } else if (error.code === 'CONFLICT' || error.code === 'ACCESS_CHANGED') {
       edit.stale = true;
       $('profile-save').disabled = true;
-      $('profile-error').textContent = t("profile.concurrentUpdate");
+      setUiLabel($('profile-error'), () => t("profile.concurrentUpdate"));
       invalidate(0);
     } else {
-      $('profile-error').textContent = error.code === 'INVALID_INPUT' ?
-        t("profile.invalid") : explain(error);
+      setUiLabel($('profile-error'), () => error.code === 'INVALID_INPUT' ? t("profile.invalid") : explain(error));
       invalidate(0);
     }
   }
@@ -4966,7 +4995,7 @@ window.addEventListener('storage', event => {
   lockEnabled = event.newValue === 'on';
   renderLock();
   reopen = undefined;
-  if (me || screenKey) endSession(t("security.changedElsewhere"));
+  if (me || screenKey) endSession(() => t("security.changedElsewhere"));
 });
 
 lockControl.onchange = async () => {
@@ -4999,7 +5028,7 @@ lockControl.onchange = async () => {
     settingsView.keyStatus(() => enabled ? t("security.willLock") : '');
     auth.changed();
   } catch {
-    if (sessionVersion === current) endSession(t("security.lockUnconfirmed"));
+    if (sessionVersion === current) endSession(() => t("security.lockUnconfirmed"));
   } finally {
     changingLock = lockControl.disabled = false;
     renderLock();
@@ -5066,7 +5095,9 @@ function clearAccess() {
   grants = undefined;
   grantRoster = [];
   $('membership').hidden = $('grant-note').hidden = $('grant').hidden = true;
-  for (const id of ['invites', 'members', 'grant-person', 'grant-room', 'grant-info', 'roster']) $(id).replaceChildren();
+  for (const id of ['invites', 'members', 'grant-person', 'grant-room', 'roster']) $(id).replaceChildren();
+  setUiLabel($('grant-info'));
+  setUiLabel($('save-grant'), () => t("permission.save"));
   $('save-grant').disabled = true;
 }
 $('dismiss-invite').onclick = clearInvite;
@@ -5380,10 +5411,10 @@ function memberRow(person) {
   const summary = el('div', 'access-row');
   const personLabel = person.display_name + ' (@' + publicID(person) + ')';
   const selector = el('select', 'member-permission');
-  for (const p of ['read','write']) selector.add(new Option(permissionLabels[p], p));
+  for (const p of ['read','write']) selector.add(uiOption(() => permissionLabels[p], p));
   selector.value = person.permission;
-  const label = el('label', '', t("permission.defaultOpen"));
-  label.append(selector);
+  const label = el('label');
+  setUiLabel(label, () => t("permission.defaultOpen"), selector);
   async function update(permission) {
     const question = permission === 'none' ?
       t("participants.revokeMemberPrompt", { name: personLabel }) :
@@ -5395,9 +5426,12 @@ function memberRow(person) {
     notice(permission === 'none' ? t("participants.memberRevoked") : t("participants.defaultChanged"));
     await loadAgents();
   }
-  summary.append(displayName(person), button(t("participants.revokeMember"), 'mini danger revoke-member', () => update('none')));
+  const revoke = button('', 'mini danger revoke-member', () => update('none'));
+  setUiLabel(revoke, () => t("participants.revokeMember"));
+  summary.append(displayName(person), revoke);
   const controls = el('div', 'access-row');
-  const save = button(t("permission.save"), 'save-member', () => update(selector.value));
+  const save = button('', 'save-member', () => update(selector.value));
+  setUiLabel(save, () => t("permission.save"));
   save.disabled = true;
   selector.onchange = () => { save.disabled = selector.value === person.permission; };
   controls.append(label, save);
@@ -5429,16 +5463,16 @@ function drawAccess(access, agents) {
 
   const roomId = $('grant-room').value;
   const personId = $('grant-person').value;
-  $('grant-room').replaceChildren(new Option(t("participants.selectRoom"), ''),
-    ...rooms.map(r => new Option(t("sidebar.roomLabel", { scope: scope(r), name: r.name }), r.id)));
+  $('grant-room').replaceChildren(uiOption(() => t("participants.selectRoom"), ''),
+    ...rooms.map(r => uiOption(() => t("sidebar.roomLabel", { scope: scope(r), name: r.name }), r.id)));
   const names = new Map();
   for (const p of roster) names.set(p.display_name, (names.get(p.display_name) || 0) + 1);
-  $('grant-person').replaceChildren(new Option(t("participants.selectPerson"), ''),
-    ...roster.map(p => {
+  $('grant-person').replaceChildren(uiOption(() => t("participants.selectPerson"), ''),
+    ...roster.map(p => uiOption(() => {
       const gap = locale() === 'ja' ? '・' : ' · ';
       const suffix = names.get(p.display_name) > 1 ? gap + '@' + publicID(p) : '';
-      return new Option((p.agent ? 'AI' + gap : '') + p.display_name + suffix, p.id);
-    }));
+      return (p.agent ? t("common.agent") + gap : '') + p.display_name + suffix;
+    }, p.id)));
   if (rooms.some(r => r.id === roomId)) $('grant-room').value = roomId;
   if (roster.some(p => p.id === personId)) $('grant-person').value = personId;
   updateGrant();
@@ -5585,12 +5619,12 @@ function updateGrant(event) {
   const save = $('save-grant');
   save.disabled = true;
   selector.disabled = !grants || !room || !person;
-  $('grant-info').textContent = '';
+  const info = $('grant-info');
   if (selector.disabled) {
     selector.value = 'none';
-    save.textContent = t("permission.save");
-    if (!rooms.length) $('grant-info').textContent = t("permission.roomFirst");
-    else if (!grantRoster.length) $('grant-info').textContent = t("permission.participantFirst");
+    setUiLabel(save, () => t("permission.save"));
+    setUiLabel(info, !rooms.length ? () => t("permission.roomFirst") :
+      !grantRoster.length ? () => t("permission.participantFirst") : undefined);
     return;
   }
   const explicit = grants.find(g => g.id === person.id && g.room_id === room.id);
@@ -5599,9 +5633,9 @@ function updateGrant(event) {
   const permission = selector.value;
   save.disabled = !permission || permission === current;
   const newSeat = current === 'none' && permission !== 'none';
-  save.textContent = newSeat ? t("room.inviteHere") : t("permission.save");
-  $('grant-info').textContent = newSeat ? t("room.historyFromInvite") :
-    t(explicit ? "permission.override" : "permission.default", { permission: permissionLabels[current] });
+  setUiLabel(save, () => t(newSeat ? "room.inviteHere" : "permission.save"));
+  setUiLabel(info, () => newSeat ? t("room.historyFromInvite") :
+    t(explicit ? "permission.override" : "permission.default", { permission: permissionLabels[current] }));
   return { room, person, permission };
 }
 for (const id of ['grant-room', 'grant-person', 'grant-permission']) $(id).onchange = updateGrant;
@@ -5626,6 +5660,7 @@ $('grant').onsubmit = event => {
 // A disclosure is bound to a single room visit. All operations still go
 // through the owner-only room APIs, including when the browser is stale.
 let roomEdit;
+
 function canManageRoom() {
   return isOwner() && active && !active.room.archived;
 }
@@ -5645,7 +5680,8 @@ function closeRoomEditor(restore = false) {
     panel.hidden = true;
     panel.inert = false;
     $('seat-search').hidden = true;
-    $('seat-search').value = $('seat-feedback').textContent = '';
+    $('seat-search').value = '';
+    setUiLabel($('seat-feedback'));
     $('seats').replaceChildren();
   } else {
     trigger.removeAttribute('aria-controls');
@@ -5659,7 +5695,7 @@ function openRoomEditor(trigger, id) {
   const toggle = trigger.getAttribute('aria-expanded') === 'true';
   closeRoomEditor(toggle);
   if (toggle) return;
-  $('participant-change').textContent = '';
+  setUiLabel($('participant-change'));
   trigger.focus({ preventScroll: true });
   const invite = id == null;
   const panel = invite ? $('room-invitation') : el('div', 'seat-disclosure');
@@ -5680,7 +5716,7 @@ function openRoomEditor(trigger, id) {
 async function loadRoomSeats(edit) {
   if (!editingRoom(edit) || edit.loading) return;
   edit.loading = true;
-  edit.status.textContent = t("common.loading");
+  setUiLabel(edit.status, () => t("common.loading"));
   const room_id = edit.view.id;
   try {
     const result = await api('admin_access', { room_id });
@@ -5697,22 +5733,23 @@ async function loadRoomSeats(edit) {
     const person = result.seats.find(p => p.id === edit.id && p.permission !== 'none');
     if (!person || !edit.trigger.isConnected) {
       closeRoomEditor(true);
-      $('participant-change').textContent = t("room.membersChanged");
+      setUiLabel($('participant-change'), () => t("room.membersChanged"));
       void participants(true, room_id).catch(() => {});
       return;
     }
-    edit.status.textContent = '';
+    setUiLabel(edit.status);
     const form = roomSeatForm(edit, person);
     edit.panel.append(form);
     inkMotion(form, { opacity: [0, 1], translate: ['0 -5px', '0'] }, 170);
     form.scrollIntoView({ block: 'nearest' });
   } catch (error) {
     if (!editingRoom(edit)) return;
-    const retry = button(t("common.retry"), 'mini', () => {
+    const retry = button('', 'mini', () => {
       edit.trigger.focus({ preventScroll: true });
       return loadRoomSeats(edit);
     });
-    edit.status.replaceChildren(edit.invite ? t("room.inviteeSearchFailed") : t("permission.loadFailed"), retry);
+    setUiLabel(retry, () => t("common.retry"));
+    setUiLabel(edit.status, () => t(edit.invite ? "room.inviteeSearchFailed" : "permission.loadFailed"), retry);
     if (error.status === 404) invalidate(0);
   } finally { edit.loading = false; }
 }
@@ -5730,11 +5767,15 @@ function drawInvitees(edit) {
     .map(person => {
       const row = el('li');
       row.dataset.role = person.role;
-      const action = el('button', 'seat-pick', t("common.chooseLabel"));
+      const action = el('button', 'seat-pick');
       action.type = 'button';
-      action.setAttribute('aria-label', t("room.pickParticipant", { name: person.display_name + ' (@' + publicID(person) + ')' }));
       action.setAttribute('aria-expanded', 'false');
-      action.append(icon('down-icon'));
+      const caption = document.createTextNode('');
+      action.append(caption, icon('down-icon'));
+      bindUiLabel(action, () => {
+        caption.data = t("common.chooseLabel");
+        action.setAttribute('aria-label', t("room.pickParticipant", { name: person.display_name + ' (@' + publicID(person) + ')' }));
+      });
       row.append(inviteePerson(person, action));
       action.onclick = () => {
         if (!editingRoom(edit) || edit.saving) return;
@@ -5755,14 +5796,14 @@ function drawInvitees(edit) {
       return row;
     });
   list.replaceChildren(...rows);
-  edit.status.textContent = rows.length ? '' : query ? t("room.noMatchingInvitees") : t("room.noInvitees");
+  setUiLabel(edit.status, rows.length ? undefined : () => t(query ? "room.noMatchingInvitees" : "room.noInvitees"));
 }
 function roomSeatForm(edit, person) {
   const label = person.display_name + ' (@' + publicID(person) + ')';
   const form = el('form', 'seat-choices');
-  form.setAttribute('aria-label', t(edit.invite ? "room.inviteNamed" : "permission.named", { name: label }));
+  bindUiLabel(form, () => form.setAttribute('aria-label', t(edit.invite ? "room.inviteNamed" : "permission.named", { name: label })));
   const choices = el('fieldset', 'seat-options');
-  choices.setAttribute('aria-label', t("permission.room"));
+  bindUiLabel(choices, () => choices.setAttribute('aria-label', t("permission.room")));
   for (const value of ['read', 'write']) {
     const option = el('label');
     const radio = el('input');
@@ -5770,11 +5811,13 @@ function roomSeatForm(edit, person) {
     radio.name = 'permission';
     radio.value = value;
     radio.checked = value === (edit.invite ? 'read' : person.permission);
-    option.append(radio, permissionLabels[value]);
+    setUiLabel(option, () => permissionLabels[value]);
+    option.prepend(radio);
     choices.append(option);
   }
   const footer = el('div', 'row seat-footer');
-  const submit = el('button', 'primary', edit.invite ? (locale() === 'ja' ? '招待する' : t("common.invite")) : t("common.save"));
+  const submit = el('button', 'primary');
+  setUiLabel(submit, () => edit.invite ? t("room.inviteSubmit") : t("common.save"));
   submit.disabled = !edit.invite;
   form.onchange = () => { submit.disabled = form.elements.permission.value === person.permission; };
   form.onsubmit = event => {
@@ -5784,8 +5827,9 @@ function roomSeatForm(edit, person) {
       void saveRoomSeat(edit, person, form, permission);
     }
   };
-  if (edit.invite) footer.append(el('p', '', t("room.historyFromInvite")));
-  else footer.append(button(t("room.removeSeat"), 'danger remove-seat', () => saveRoomSeat(edit, person, form, 'none')));
+  const secondary = edit.invite ? el('p') : button('', 'danger remove-seat', () => saveRoomSeat(edit, person, form, 'none'));
+  setUiLabel(secondary, () => t(edit.invite ? "room.historyFromInvite" : "room.removeSeat"));
+  footer.append(secondary);
   footer.append(submit);
   form.append(choices, footer);
   return form;
@@ -5809,11 +5853,11 @@ async function saveRoomSeat(edit, person, form, permission) {
       room_id, id: person.id, permission, expected_permission: person.permission
     });
     if (result?.ok !== true) throw new Error('grant');
-    message = t(edit.invite ? "room.seatInvited" : permission === 'none' ? "room.seatRemoved" : "permission.changedFor",
+    message = () => t(edit.invite ? "room.seatInvited" : permission === 'none' ? "room.seatRemoved" : "permission.changedFor",
       { name: person.display_name });
   } catch (error) {
-    message = error.code === 'CONFLICT' ? t("permission.conflict") :
-      t("permission.saveUnconfirmed");
+    const conflict = error.code === 'CONFLICT';
+    message = () => t(conflict ? "permission.conflict" : "permission.saveUnconfirmed");
   } finally {
     // The invite region is reused across rooms. Never unfreeze a newer edit.
     if (roomEdit === edit) edit.panel.inert = false;
@@ -5821,7 +5865,7 @@ async function saveRoomSeat(edit, person, form, permission) {
   if (active !== edit.view || !canManageRoom() || !roomInfo.visible) return;
   const restore = roomEdit === edit;
   if (restore) closeRoomEditor(true);
-  if (!roomEdit) $('participant-change').textContent = message;
+  if (!roomEdit) setUiLabel($('participant-change'), message);
   const focus = document.activeElement;
   await participants(true, room_id).catch(() => {});
   if (restore && active === edit.view && roomInfo.visible && !roomEdit &&
@@ -6323,17 +6367,17 @@ async function start() {
     connectLive();
   } catch (e) {
     if (session !== sessionVersion) return;
-    endSession(e.status === 401 || e.code === 'UNAUTHORIZED' ? '' : explain(e));
+    endSession(e.status === 401 || e.code === 'UNAUTHORIZED' ? undefined : () => explain(e));
   }
 }
 const auth = bindPasskeys({
-  labels: { back: authView.back, copy: authView.copy, passkey: settingsView.passkeyLabel, passkeyStatus: settingsView.keyStatus },
-  $, icon, request: (op, args, mode) => request('/auth/' + op, args, {
+  labels: { ...authView, passkey: settingsView.passkeyLabel, passkeyStatus: settingsView.keyStatus },
+  $, icon, explain, request: (op, args, mode) => request('/auth/' + op, args, {
     checkSessionOnDenied: op === 'finish' && (mode === 'add' || mode === 'confirm_add')
   }), start, loadKeys,
   invalidate: () => {
     reopen = undefined;
-    if (me) endSession(t("auth.changedElsewhere"));
+    if (me) endSession(() => t("auth.changedElsewhere"));
   }
 });
 $('logout').onclick = () => run(async () => {
@@ -6874,3 +6918,4 @@ roomHeader.addEventListener('pointerup', e => {
 });
 
 void auth.init();
+$('boot-fallback')?.remove();

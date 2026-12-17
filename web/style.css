@@ -993,9 +993,10 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 
 /* Sign-in and access controls use the same paper, ink and type as chat. */
 #gate { display:flex; align-items:stretch; flex-direction:column }
-#login { width:min(394px,100%); margin:auto; padding:30px clamp(20px,6vw,36px); gap:15px;
+#login, #boot-fallback { width:min(394px,100%); margin:auto; padding:30px clamp(20px,6vw,36px); gap:15px;
   border:0; background:none; flex:none }
 #login .brand { margin-bottom:12px }
+#boot-fallback p { text-align:center; text-wrap:balance }
 #login section, #login form, .access-block {
   display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:13px;
 }

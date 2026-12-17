@@ -260,9 +260,9 @@ def run(scenario, label):
         engine = p.webkit if webkit else p.chromium
         browser = engine.launch() if webkit else chromium(p)
         try:
-            page = browser.new_page(viewport={"width": 390, "height": 780}, is_mobile=True,
-                                    has_touch=True, locale="ja-JP", ignore_https_errors=cloud)
-            scenario(page, session)
+            context = browser.new_context(viewport={"width": 390, "height": 780}, is_mobile=True,
+                                          has_touch=True, locale="ja-JP", ignore_https_errors=cloud)
+            scenario(context.new_page(), session)
             print(("workerd" if cloud else "native") + ": " + label + " PASS · " + engine.name, browser.version)
         finally:
             browser.close()
