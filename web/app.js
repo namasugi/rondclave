@@ -2270,7 +2270,8 @@ function resetProfileForm() {
   release(imageCandidate?.url);
   imageCandidate = null;
   editingProfile = false;
-  $('avatar-file').value = '';
+  closeAvatarMenu(false);
+  for (const field of avatarInputs) field.value = '';
   $('avatar-preview').removeAttribute('src');
   $('avatar-status').textContent = '';
   updateProfileForm();
@@ -2324,7 +2325,6 @@ async function stageAvatar(file) {
 }
 async function saveAvatar(clear) {
   if (editingProfile || !me || (!clear && !imageCandidate)) return;
-  if (clear && !confirm('自分のアイコンを解除し、標準の表示に戻しますか？')) return;
   const session = sessionVersion, version = profileVersion;
   editingProfile = true;
   updateProfileForm();
@@ -2340,6 +2340,7 @@ async function saveAvatar(clear) {
     setProfile(me.id, result.avatar_version);
     if (version === profileVersion) {
       resetProfileForm();
+      if (management.open && managePanel === 'settings') $('avatar-pick').focus({ preventScroll: true });
       $('avatar-status').textContent = clear ? '自分のアイコンを解除しました。' : '自分のアイコンを保存しました。';
     }
   } catch {
@@ -2353,11 +2354,155 @@ async function saveAvatar(clear) {
     }
   }
 }
-$('avatar-pick').onclick = () => $('avatar-file').click();
-$('avatar-file').onchange = () => void stageAvatar($('avatar-file').files[0]);
-$('avatar-cancel').onclick = resetProfileForm;
+const avatarMenu = $('avatar-menu'), avatarMenuSurface = $('avatar-menu-surface');
+const avatarSources = $('avatar-sources'), avatarReset = $('avatar-reset');
+const avatarInputs = [$('avatar-photo'), $('avatar-camera'), $('avatar-file')];
+const avatarChoices = [...avatarSources.querySelectorAll('button')];
+let avatarMenuTrigger, avatarMenuFrame, avatarOutside, avatarTouch;
+function closeAvatarMenu(restore = true) {
+  if (!avatarMenu.open) return;
+  const trigger = avatarMenuTrigger;
+  avatarMenuTrigger = avatarOutside = avatarTouch = null;
+  if (avatarMenuFrame) cancelAnimationFrame(avatarMenuFrame);
+  avatarMenuFrame = 0;
+  trigger?.setAttribute('aria-expanded', 'false');
+  avatarMenu.close();
+  if (restore && management.open && !trigger?.disabled && trigger?.getClientRects().length) {
+    trigger.focus({ preventScroll: true });
+  }
+}
+function placeAvatarMenu() {
+  if (!avatarMenu.open || !avatarMenuTrigger) return;
+  const trigger = avatarMenuTrigger.getBoundingClientRect(), frame = avatarMenu.getBoundingClientRect();
+  const viewport = window.visualViewport, css = getComputedStyle(document.documentElement);
+  const inset = name => parseFloat(css.getPropertyValue(name)) || 0;
+  const left = Math.max(frame.left, (viewport?.offsetLeft || 0) + inset('--panel-safe-left')) + 8;
+  const right = Math.min(frame.right, (viewport?.offsetLeft || 0) + (viewport?.width || innerWidth) - inset('--panel-safe-right')) - 8;
+  const top = Math.max(frame.top, (viewport?.offsetTop || 0) + inset('--safe-top')) + 8;
+  const bottom = Math.min(frame.bottom, (viewport?.offsetTop || 0) + (viewport?.height || innerHeight) - inset('--bottom')) - 8;
+  const upper = Math.max(top, Math.min(bottom, trigger.top - 6));
+  const lower = Math.max(top, Math.min(bottom, trigger.bottom + 6));
+  const above = bottom - lower < avatarMenuSurface.scrollHeight && upper - top > bottom - lower;
+  const width = Math.min(avatarReset.hidden ? 194 : 250, Math.max(0, right - left));
+  const x = Math.max(left, Math.min(trigger.left, right - width));
+  avatarMenuSurface.style.width = width + 'px';
+  avatarMenuSurface.style.left = x - frame.left + 'px';
+  avatarMenuSurface.style.top = above ? 'auto' : lower - frame.top + 'px';
+  avatarMenuSurface.style.bottom = above ? frame.bottom - upper + 'px' : 'auto';
+  avatarMenuSurface.style.maxHeight = Math.max(0, above ? upper - top : bottom - lower) + 'px';
+  avatarMenuSurface.style.transformOrigin = Math.max(12, Math.min(width - 12, trigger.left + trigger.width / 2 - x)) +
+    'px ' + (above ? 'bottom' : 'top');
+  avatarMenuSurface.toggleAttribute('data-below', !above);
+}
+function followAvatarMenu() {
+  if (!avatarMenu.open || avatarMenuFrame) return;
+  avatarMenuFrame = requestAnimationFrame(() => {
+    avatarMenuFrame = 0;
+    if (!avatarMenu.open) return;
+    placeAvatarMenu();
+    if ($('manage-card').getAnimations?.().some(a => a.playState === 'running')) followAvatarMenu();
+  });
+}
+function focusAvatarChoice(index) {
+  avatarChoices.forEach((choice, i) => { choice.tabIndex = i === index ? 0 : -1; });
+  avatarChoices[index].focus({ preventScroll: true });
+}
+function openAvatarMenu(trigger, reset, index = 0) {
+  if (!me || editingProfile || !management.open || manageMotion.closing || managePanel !== 'settings' ||
+      avatarMenu.open || trigger.hidden || (reset && !profiles.has(me.id))) return;
+  avatarMenuTrigger = trigger;
+  avatarMenu.setAttribute('aria-label', reset ? 'アイコンを解除' : 'アイコン画像');
+  avatarMenu.toggleAttribute('data-reset', reset);
+  avatarSources.hidden = reset;
+  avatarReset.hidden = !reset;
+  avatarMenu.showModal();
+  trigger.setAttribute('aria-expanded', 'true');
+  placeAvatarMenu();
+  followAvatarMenu();
+  if (reset) $('avatar-reset-cancel').focus({ preventScroll: true });
+  else focusAvatarChoice(index);
+}
+$('avatar-pick').onclick = e => openAvatarMenu(e.currentTarget, false);
+$('avatar-pick').onkeydown = e => {
+  if (!['ArrowDown','ArrowUp'].includes(e.key)) return;
+  e.preventDefault();
+  openAvatarMenu(e.currentTarget, false, e.key === 'ArrowUp' ? avatarChoices.length - 1 : 0);
+};
+$('avatar-clear').onclick = e => openAvatarMenu(e.currentTarget, true);
+$('avatar-cancel').onclick = () => { resetProfileForm(); $('avatar-pick').focus({ preventScroll: true }); };
 $('avatar-save').onclick = () => void saveAvatar(false);
-$('avatar-clear').onclick = () => void saveAvatar(true);
+$('avatar-reset-cancel').onclick = () => closeAvatarMenu();
+$('avatar-reset-ok').onclick = () => {
+  if (!avatarMenu.open || avatarReset.hidden || !profiles.has(me?.id)) return;
+  closeAvatarMenu();
+  void saveAvatar(true);
+};
+avatarSources.onkeydown = e => {
+  if (e.isComposing) return;
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    return closeAvatarMenu();
+  }
+  const i = avatarChoices.indexOf(document.activeElement), n = avatarChoices.length;
+  const next = { ArrowDown: (i + 1) % n, ArrowUp: (i + n - 1) % n, Home: 0, End: n - 1 }[e.key];
+  if (!Number.isInteger(next)) return;
+  e.preventDefault();
+  focusAvatarChoice(next);
+};
+avatarMenu.oncancel = e => {
+  e.preventDefault();
+  e.stopPropagation();
+  closeAvatarMenu();
+};
+// Keep the transparent hit layer above Settings until the click finishes.
+// Closing on pointerdown would let a synthetic tap reach the parent backdrop.
+avatarMenu.onpointerdown = e => { avatarOutside = e.target === avatarMenu && e.button === 0; };
+avatarMenu.onclick = e => {
+  const outside = avatarOutside && e.target === avatarMenu;
+  avatarOutside = false;
+  if (outside) closeAvatarMenu();
+};
+avatarMenu.addEventListener('touchstart', e => {
+  avatarTouch = e.target === avatarMenu && e.touches.length === 1 ?
+    [e.touches[0].clientX, e.touches[0].clientY] : null;
+}, { passive: true });
+avatarMenu.addEventListener('touchmove', e => {
+  if (!avatarTouch || e.touches.length !== 1 || !e.cancelable) return;
+  if (Math.hypot(e.touches[0].clientX - avatarTouch[0], e.touches[0].clientY - avatarTouch[1]) > 12) {
+    avatarTouch[2] = true;
+    e.preventDefault();
+  }
+}, { passive: false });
+avatarMenu.addEventListener('touchend', e => {
+  if (avatarTouch?.[2] && !e.touches.length && e.cancelable) {
+    e.preventDefault();
+    closeAvatarMenu();
+  }
+  avatarTouch = null;
+}, { passive: false });
+avatarMenu.addEventListener('touchcancel', () => { avatarTouch = null; });
+window.addEventListener('resize', followAvatarMenu);
+window.visualViewport?.addEventListener('resize', followAvatarMenu);
+window.visualViewport?.addEventListener('scroll', followAvatarMenu);
+for (const [i, field] of avatarInputs.entries()) {
+  let start;
+  avatarChoices[i].onclick = () => {
+    if (!avatarMenu.open || avatarSources.hidden || !me || editingProfile || !management.open) return;
+    start = { session: sessionVersion, profile: profileVersion };
+    closeAvatarMenu();
+    // Native capture/selection must stay in this button's user gesture.
+    field.click();
+  };
+  field.onchange = () => {
+    const file = field.files[0];
+    field.value = '';
+    const scope = start;
+    start = null;
+    if (file && scope?.session === sessionVersion && scope.profile === profileVersion &&
+        management.open && managePanel === 'settings') void stageAvatar(file);
+  };
+  field.addEventListener('cancel', () => { start = null; });
+}
 
 let accountVersion = 0, accountDraft;
 const profileForm = $('profile-editor');
@@ -3741,9 +3886,18 @@ function installRoomDrawer() {
   const behind = $('split').querySelector('main');
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   let drag, motion, dim, stackMotion, progress = 0, swiped = false;
-  let choice;
-  function underline() {
-    const stroke = icon('underline');
+  const inks = ['underline', 'underline-sweep', 'underline-wave', 'underline-dry'];
+  let choice, settledInk, latestInk;
+  const currentInk = () => settledInk && settledInk.id === active?.id ? settledInk.ink : inks[0];
+
+  function nextInk() {
+    // An abandoned choice should not repeat immediately, but neither should the
+    // mark still visible on the active room. Pick only at deliberate selection.
+    const available = inks.filter(ink => ink !== latestInk && (!active || ink !== currentInk()));
+    return latestInk = available[Math.floor(Math.random() * available.length)];
+  }
+  function underline(ink) {
+    const stroke = icon(ink);
     stroke.setAttribute('class', 'selected-stroke');
     return stroke;
   }
@@ -3754,7 +3908,7 @@ function installRoomDrawer() {
     b.append(label);
     if (cls === 'room-link' && room.id === active?.id) {
       b.setAttribute('aria-current', 'page');
-      label.append(underline());
+      label.append(underline(currentInk()));
     }
     // A live unread-count refresh can rebuild this row while the pen is moving.
     if (choice?.id === room.id && choice.cls === cls && choice.seq === seq) label.append(choice.pen);
@@ -3770,8 +3924,9 @@ function installRoomDrawer() {
   async function choose(label, cls, id, seq) {
     if (choice?.pen.parentNode === label || dialog.open && motion && !progress) return;
     cancelChoice();
+    const ink = nextInk();
     if (!reduce.matches && label.animate && !document.hidden) {
-      const pen = underline();
+      const pen = underline(ink);
       pen.classList.add('drawing');
       label.append(pen);
       // Reveal the existing hand-drawn mark without stretching it. Leave the
@@ -3793,7 +3948,12 @@ function installRoomDrawer() {
       if (!visible || document.hidden || document.querySelector('dialog[open]:not(#room-drawer)')) return;
     }
     const allowed = rooms.find(r => r.id === id);
-    if (allowed) return roomDrawer.select(allowed, seq);
+    if (!allowed) return;
+    settledInk = { id, ink };
+    // Re-selecting the active room closes the drawer without redrawing its rows.
+    // Keep the completed mark there too, without resetting the list or the feed.
+    if (id === active?.id) panel.querySelector('.room-link[aria-current] .selected-stroke use')?.setAttribute('href', '#' + ink);
+    return roomDrawer.select(allowed, seq);
   }
   function mount() {
     if (dialog.open) return;

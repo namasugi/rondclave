@@ -30,9 +30,19 @@ def exercise(page, session):
             "room_id": room, "body": "昨日のメモ " + actor, "epoch": epoch, "client_msg_id": actor
         }, agent=token)
 
-    def choose():
+    menu = get("#avatar-menu")
+    settings = get("#management")
+    trigger = get("#avatar-pick")
+    def choose(channel="photo"):
+        trigger.tap()
+        expect(menu).to_be_visible()
         with page.expect_file_chooser() as picker:
-            get("#avatar-pick").tap()
+            get(f"#avatar-use-{channel}").tap()
+        assert picker.value.element.get_attribute("id") == f"avatar-{channel}"
+        if channel == "camera":
+            assert picker.value.element.get_attribute("capture") == "environment"
+        expect(menu).to_be_hidden()
+        expect(settings).to_be_visible()
         picker.value.set_files(e2e.ROOT / "web" / "apple-touch-icon.png")
         loaded("#avatar-preview")
         expect(get("#avatar-save")).to_be_enabled()
@@ -55,7 +65,68 @@ def exercise(page, session):
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
     page.set_viewport_size({"width": 320, "height": 568})
     sidebar_tap(page, '[data-open="settings"]')
-    choose()
+    file_choosers = []
+    page.on("filechooser", lambda event: file_choosers.append(event.element.get_attribute("id")))
+    trigger.tap()
+    expect(menu).to_be_visible()
+    expect(trigger).to_have_attribute("aria-expanded", "true")
+    affordance = get("#avatar-menu-surface")
+    box = affordance.bounding_box()
+    assert 0 <= box["x"] <= 320 - box["width"] and 0 <= box["y"] <= 568 - box["height"], box
+    assert affordance.evaluate("el => getComputedStyle(el.querySelector('button')).borderTopWidth") == "0px"
+    # Tap exactly where Settings' own full-screen backdrop sits. The first
+    # tap closes only the popup, not the sheet behind it.
+    page.touchscreen.tap(160, 4)
+    expect(menu).to_be_hidden()
+    expect(settings).to_be_visible()
+    expect(trigger).to_be_focused()
+    expect(trigger).to_have_attribute("aria-expanded", "false")
+    assert not file_choosers and not writes
+    # Closing Settings from the same spot is still possible on the next tap.
+    page.touchscreen.tap(160, 4)
+    expect(settings).to_be_hidden()
+    sidebar_tap(page, '[data-open="settings"]')
+    trigger.press("ArrowUp")
+    expect(get("#avatar-use-file")).to_be_focused()
+    get("#avatar-use-file").press("ArrowDown")
+    expect(get("#avatar-use-photo")).to_be_focused()
+    get("#avatar-use-photo").press("Escape")
+    expect(menu).to_be_hidden()
+    expect(settings).to_be_visible()
+    expect(trigger).to_be_focused()
+    trigger.press("ArrowDown")
+    get("#avatar-use-photo").press("Tab")
+    expect(menu).to_be_hidden()
+    expect(settings).to_be_visible()
+
+    # A downward touch outside the menu is consumed as well; it must not
+    # start the settings sheet's swipe-to-close recognizer underneath.
+    trigger.tap()
+    if "--webkit" in sys.argv:
+        menu.evaluate("""dialog => {
+          function touch(type, y) {
+            const point = {clientX:160, clientY:y};
+            const event = new Event(type, { bubbles:true, cancelable:true });
+            Object.defineProperties(event, {touches:{value:type === 'touchend' ? [] : [point]},
+                changedTouches:{value:[point]}});
+            dialog.dispatchEvent(event);
+          }
+          touch('touchstart', 4);
+          touch('touchmove', 68);
+          touch('touchend', 76);
+        }""")
+    else:
+        cdp = page.context.new_cdp_session(page)
+        for kind, points in (("touchStart", [{"x":160,"y":4,"id":1}]),
+                             ("touchMove", [{"x":160,"y":68,"id":1}]),
+                             ("touchEnd", [])):
+            cdp.send("Input.dispatchTouchEvent", {"type":kind,"touchPoints":points})
+        cdp.detach()
+    expect(menu).to_be_hidden()
+    expect(settings).to_be_visible()
+    choose("camera")
+    get("#avatar-cancel").tap()
+    choose("file")
     get("#avatar-cancel").tap()
     assert not writes and e2e.post("chat_whoami")["avatar_version"] is None
     choose()
@@ -103,10 +174,22 @@ def exercise(page, session):
     layout(page, 1320, 820)
     sidebar_tap(page, "#sidebar-manage")
     loaded("#identity " + avatar("boss"))
-    page.once("dialog", lambda dialog: dialog.accept())
+    clear = get("#avatar-clear")
+    clear.tap()
+    expect(get("#avatar-reset")).to_be_visible()
+    expect(get("#avatar-reset-cancel")).to_be_focused()
+    assert writes == [{"mime", "data_base64"}]
+    get("#avatar-reset-cancel").press("Escape")
+    expect(menu).to_be_hidden()
+    expect(settings).to_be_visible()
+    expect(clear).to_be_focused()
+    clear.tap()
     with page.expect_response("**/api/chat_set_avatar") as event:
-        get("#avatar-clear").tap()
+        get("#avatar-reset-ok").tap()
+    expect(menu).to_be_hidden()
+    expect(settings).to_be_visible()
     assert event.value.ok and event.value.json()["avatar_version"] is None
+    expect(trigger).to_be_focused()
     assert e2e.post("chat_whoami", agent=agent)["avatar_version"] == other["avatar_version"]
     assert writes == [{"mime", "data_base64"}, {"clear"}]
     sidebar_tap(page, ".room-link")

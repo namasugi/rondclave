@@ -309,25 +309,27 @@ main { position:relative; grid-area:main; background:var(--ink) }
 .attach-anchor { position: relative; display: flex; flex: none }
 #attach-menu {
   position: absolute; z-index: 3; inset: auto auto calc(100% + 8px) -4px;
-  display: grid; gap: 1px; width: 178px; max-height: var(--attach-space, 148px);
+  width: 178px; max-height: var(--attach-space, 148px); transform-origin: 26px bottom;
+}
+.attachment-menu-surface {
+  display: grid; gap: 1px;
   padding: 4px; overflow: auto; overscroll-behavior: contain;
   border-radius: 15px 9px 14px 9px / 10px 14px 11px 14px;
   background: var(--tile); box-shadow: 0 7px 26px var(--board-shadow), 0 1px 3px var(--board-shadow);
-  transform-origin: 26px bottom;
 }
-#attach-menu button {
+.attachment-menu-surface button {
   min-height: 44px; width: 100%; justify-content: flex-start; gap: 11px;
   padding: 6px 11px; border: 0; border-radius: 10px 7px 9px 7px;
   background: transparent; color: var(--print); white-space: nowrap;
 }
-#attach-menu button:first-child { background: var(--paper) }
-#attach-menu button:active { background: var(--hover) }
-#attach-menu button .icon { width: 22px; height: 22px; color: var(--good) }
-#attach-menu button:focus-visible { outline-offset: -3px }
+#attach-menu button:first-child, #avatar-use-photo { background: var(--paper) }
+.attachment-menu-surface button:active { background: var(--hover) }
+.attachment-menu-surface button .icon { width: 22px; height: 22px; color: var(--good) }
+.attachment-menu-surface button:focus-visible { outline-offset: -3px }
 @media (prefers-reduced-motion: no-preference) {
-  #attach-menu:not([hidden]) { animation: spread-attachment .19s cubic-bezier(.18,.8,.26,1) }
+  #attach-menu:not([hidden]), #avatar-menu[open] #avatar-menu-surface { animation: spread-attachment .19s cubic-bezier(.18,.8,.26,1) }
   @keyframes spread-attachment {
-    from { opacity: 0; transform: translateY(5px) scale(.86,.72) rotate(-2deg) }
+    from { opacity: 0; transform: translateY(var(--attachment-entry-y,5px)) scale(.86,.72) rotate(-2deg) }
     to { opacity: 1; transform: none }
   }
 }
@@ -928,6 +930,31 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 .profile-image { position:absolute; inset:0; width:100%; height:100%; background:var(--paper) }
 .profile-controls { display:flex; gap:10px; flex-wrap:wrap; align-items:center }
 #avatar-current .avatar { width:78px; height:78px }
+.avatar-controls { display:flex; flex:1 1 auto; flex-wrap:wrap; gap:4px 7px }
+.avatar-controls > button {
+  border:0; padding:7px 11px; background:var(--tile); color:var(--print);
+  border-radius:10px 7px 9px 7px;
+}
+.avatar-controls > button.primary { background:var(--accent); color:var(--contrast) }
+.avatar-controls > button.primary:disabled { background:var(--paper); color:var(--muted) }
+.avatar-controls > button .icon { width:19px; height:19px; color:var(--good) }
+#avatar-clear { background:transparent; color:var(--warning) }
+#avatar-clear .icon, #avatar-reset-ok .icon { color:inherit }
+#avatar-menu {
+  position:fixed; inset:var(--screen-top,0px) 0 auto; margin:0; padding:0;
+  width:100%; height:var(--screen-height,100dvh); max-width:none; max-height:none;
+  border:0; overflow:hidden; overscroll-behavior:contain; background:transparent; color:var(--text);
+}
+#avatar-menu::backdrop { background:transparent }
+#avatar-menu-surface { position:absolute; width:min(194px,calc(100% - 16px)) }
+#avatar-menu-surface[data-below] { --attachment-entry-y:-5px }
+#avatar-sources { display:grid; gap:1px }
+#avatar-menu[data-reset] #avatar-menu-surface { width:min(250px,calc(100% - 16px)); padding:10px }
+#avatar-reset h2 { margin:2px 5px 6px; color:var(--print); font-weight:600 }
+.avatar-reset-actions { display:flex; justify-content:flex-end; gap:4px }
+.avatar-reset-actions button { width:auto; padding-inline:8px }
+#avatar-reset-ok { color:var(--warning); background:var(--red-dim) }
+
 #avatar-status:empty { display:none }
 #avatar-status { color:var(--accent) }
 
