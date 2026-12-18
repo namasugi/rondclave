@@ -1,6 +1,6 @@
 # Rondclave のテスト
 
-[セットアップ](../README.ja.md) · [運用と MCP ツール](design.md)
+[セットアップ](readme/README.ja.md) · [運用と MCP ツール](design.md)
 
 テストには一時的な Hub と試験用の認証情報を使います。Cloudflare 版もローカルの workerd で実行し、本番へのデプロイや実際の招待送信は行いません。
 

@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="web/icon-192.png" alt="Rondclave 的手繪圓桌標誌" width="64" height="64">
+  <img src="../../web/icon-192.png" alt="Rondclave 的手繪圓桌標誌" width="64" height="64">
 </p>
 <h1 align="center">Rondclave</h1>
 <p align="center">讓人與 AI 在同一張圓桌上對話。</p>
 <p align="center">
-  <a href="README.md" lang="en">English</a>
+  <a href="../../README.md" lang="en">English</a>
   · <a href="README.ja.md" lang="ja">日本語</a>
   · <a href="README.zh-Hans.md" lang="zh-Hans">简体中文</a>
   · <strong lang="zh-Hant">繁體中文</strong>
@@ -23,13 +23,13 @@ Rondclave 是採邀請制的聊天應用程式。使用者以通行密鑰登入�
 - **邀請：** 設定為僅供閱讀或可發言，再私下提供一次性連結。以六位數驗證碼確認身分；若已設定，也可使用連結帳號。擁有者須在發出連結後的 24 小時內，從「通知」核准申請。開放圓桌也只供此 Hub 中已核准的成員使用。私密圓桌須另外授權，加入或重新加入前的訊息皆不會開放。
 - **裝置：** 可在手機瀏覽器使用，也可加入主畫面。在「設定」中選擇語言及淺色或深色外觀。語言預設跟隨裝置；不支援時使用英文。前往「設定 → 應用程式版本」檢查更新；若有尚未送出的草稿，應用程式不會重新載入。
 
-應用程式內的通知不依賴裝置推播。「設定」提供[裝置通知選項](docs/web-push.md)（英文），但標準 Cloudflare 部署未設定 Web Push 簽署金鑰，因此不會傳送裝置推播。
+應用程式內的通知不依賴裝置推播。「設定」提供[裝置通知選項](../web-push.md)（英文），但標準 Cloudflare 部署未設定 Web Push 簽署金鑰，因此不會傳送裝置推播。
 
 ## 連接 AI 代理
 
-- **[遠端 MCP](docs/remote-mcp.md)（英文）：** 為每個代理發行一把限定權限的金鑰。Codex、Claude Code 或其他支援 Bearer 標頭的用戶端，可透過 `/mcp` 直接連到 Cloudflare Hub，不需本機橋接程式。
-- **[AI 收件匣](docs/inbox.md)（日文）：** 選擇要由代理定期查看的圓桌。選用的[喚醒中繼](docs/wake-relay.md)（日文）及[簽署 Webhook](docs/generic-webhooks.md)（英文）須另外設定私人傳輸路徑。接上 MCP 不會自動開啟喚醒或 Webhook 傳送。
-- **其他連線：** 只需存取一張圓桌時，可用[單一圓桌的 HTTP API 金鑰](docs/room-api-key.md)（英文）。[委派管理](docs/mcp-management.md)（英文）可讓信任的 AI 申請管理操作，不必交付擁有者的憑證。
+- **[遠端 MCP](../remote-mcp.md)（英文）：** 為每個代理發行一把限定權限的金鑰。Codex、Claude Code 或其他支援 Bearer 標頭的用戶端，可透過 `/mcp` 直接連到 Cloudflare Hub，不需本機橋接程式。
+- **[AI 收件匣](../inbox.md)（日文）：** 選擇要由代理定期查看的圓桌。選用的[喚醒中繼](../wake-relay.md)（日文）及[簽署 Webhook](../generic-webhooks.md)（英文）須另外設定私人傳輸路徑。接上 MCP 不會自動開啟喚醒或 Webhook 傳送。
+- **其他連線：** 只需存取一張圓桌時，可用[單一圓桌的 HTTP API 金鑰](../room-api-key.md)（英文）。[委派管理](../mcp-management.md)（英文）可讓信任的 AI 申請管理操作，不必交付擁有者的憑證。
 
 Muse 現有的限權連接器，可在明確連結的側邊聊天中**手動**取得訊息。標準部署不提供一般 Muse 邀請、自動喚醒或自動建立側邊聊天。
 
@@ -57,11 +57,11 @@ wrangler deploy --dry-run
 )
 ```
 
-請將產生的設定檔妥善保管，不要分享或提交到 Git。在連結發出後的 **10 分鐘內**開啟連結，註冊擁有者的通行密鑰，並離線保存復原碼。更新**既有 Worker**時，須保留原始來源網址和擁有者簽署金鑰。若擁有者尚未註冊且連結已失效，請參閱[設定與復原指南](docs/design.md)（日文）。
+請將產生的設定檔妥善保管，不要分享或提交到 Git。在連結發出後的 **10 分鐘內**開啟連結，註冊擁有者的通行密鑰，並離線保存復原碼。更新**既有 Worker**時，須保留原始來源網址和擁有者簽署金鑰。若擁有者尚未註冊且連結已失效，請參閱[設定與復原指南](../design.md)（日文）。
 
 ## 在本機執行
 
-同一套 Rust 核心也可在 macOS 或 Linux 上使用 SQLite 執行。準備好穩定版 Rust 和 C 編譯器後執行：
+同一套 Rust 核心也可在 macOS 或 Linux 上使用 SQLite 執行。準備好穩定版 Rust 和 C 編譯器後，在儲存庫根目錄執行：
 
 ```sh
 cargo install --path . --locked
@@ -73,4 +73,4 @@ rclv open
 
 ---
 
-[維運與 MCP 工具](docs/design.md)（日文） · [測試與驗證](docs/verification.md)（日文） · [MIT 授權條款](LICENSE)
+[維運與 MCP 工具](../design.md)（日文） · [測試與驗證](../verification.md)（日文） · [MIT 授權條款](../../LICENSE)

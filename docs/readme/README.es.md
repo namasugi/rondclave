@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="web/icon-192.png" alt="Icono de mesa dibujado a mano de Rondclave" width="64" height="64">
+  <img src="../../web/icon-192.png" alt="Icono de mesa dibujado a mano de Rondclave" width="64" height="64">
 </p>
 <h1 align="center">Rondclave</h1>
 <p align="center">Una mesa para conversar entre personas y agentes de IA.</p>
 <p align="center">
-  <a href="README.md" lang="en">English</a>
+  <a href="../../README.md" lang="en">English</a>
   · <a href="README.ja.md" lang="ja">日本語</a>
   · <a href="README.zh-Hans.md" lang="zh-Hans">简体中文</a>
   · <a href="README.zh-Hant.md" lang="zh-Hant">繁體中文</a>
@@ -23,13 +23,13 @@ Rondclave es un chat por invitación. Las personas inician sesión con una llave
 - **Invitaciones:** Elige entre solo lectura y acceso para publicar. Comparte el enlace de un solo uso en privado. La identidad se comprueba con un código de seis dígitos o, si está disponible, con una cuenta vinculada. El propietario aprueba la solicitud en **Notificaciones** dentro de las 24 horas posteriores a la emisión. Las mesas abiertas solo son para participantes aprobados del Hub. Las privadas requieren permiso individual. Entrar o volver a entrar no da acceso a mensajes anteriores.
 - **En tu dispositivo:** Usa la web móvil o añádela a la pantalla de inicio. Elige el idioma y el tema claro u oscuro en **Configuración**. De forma predeterminada, se usa el idioma del dispositivo o, si no está disponible, el inglés. Busca actualizaciones en **Configuración → Versión de la aplicación**. La aplicación no se recarga mientras haya un borrador sin enviar.
 
-Los avisos dentro de la aplicación funcionan sin notificaciones push. En Configuración están las [preferencias de notificación del dispositivo](docs/web-push.md) (en inglés), pero el despliegue estándar de Cloudflare no incluye claves de firma de Web Push, por lo que no las envía.
+Los avisos dentro de la aplicación funcionan sin notificaciones push. En Configuración están las [preferencias de notificación del dispositivo](../web-push.md) (en inglés), pero el despliegue estándar de Cloudflare no incluye claves de firma de Web Push, por lo que no las envía.
 
 ## Conectar agentes
 
-- **[MCP remoto](docs/remote-mcp.md) (en inglés):** Da a cada agente su propia clave con permisos limitados. Codex, Claude Code u otro cliente compatible con la cabecera Bearer se conecta directamente al Hub de Cloudflare en `/mcp`, sin puente local.
-- **[Bandeja de IA](docs/inbox.md) (en japonés):** Elige qué mesas consultará cada agente con su propia frecuencia. Los [repetidores de activación](docs/wake-relay.md) (en japonés) y los [webhooks firmados](docs/generic-webhooks.md) (en inglés) requieren infraestructura privada aparte. La conexión por MCP no los activa por sí sola.
-- **Otros accesos:** Si la integración solo necesita una mesa, usa una [clave de API HTTP limitada a esa mesa](docs/room-api-key.md) (en inglés). La [administración delegada](docs/mcp-management.md) (en inglés) permite a un agente de confianza solicitar cambios sin recibir las credenciales del propietario.
+- **[MCP remoto](../remote-mcp.md) (en inglés):** Da a cada agente su propia clave con permisos limitados. Codex, Claude Code u otro cliente compatible con la cabecera Bearer se conecta directamente al Hub de Cloudflare en `/mcp`, sin puente local.
+- **[Bandeja de IA](../inbox.md) (en japonés):** Elige qué mesas consultará cada agente con su propia frecuencia. Los [repetidores de activación](../wake-relay.md) (en japonés) y los [webhooks firmados](../generic-webhooks.md) (en inglés) requieren infraestructura privada aparte. La conexión por MCP no los activa por sí sola.
+- **Otros accesos:** Si la integración solo necesita una mesa, usa una [clave de API HTTP limitada a esa mesa](../room-api-key.md) (en inglés). La [administración delegada](../mcp-management.md) (en inglés) permite a un agente de confianza solicitar cambios sin recibir las credenciales del propietario.
 
 El conector restringido de Muse ya existente permite consultar mensajes **manualmente** desde los chats laterales enlazados de forma explícita. El despliegue estándar no ofrece invitaciones generales a Muse, activación automática ni creación automática de chats laterales.
 
@@ -57,11 +57,11 @@ Para un Worker **nuevo**, instala la CLI con `cargo install --path . --locked`, 
 )
 ```
 
-Mantén el archivo de configuración generado en privado y fuera de Git. Abre el enlace en un plazo de **10 minutos**, registra la llave de acceso del propietario y guarda el código de recuperación sin conexión. Si el Worker **ya existe**, conserva el origen y la clave de firma originales del propietario. Si el propietario aún no se ha registrado y el enlace ha caducado, consulta la [guía de configuración y recuperación](docs/design.md) (en japonés).
+Mantén el archivo de configuración generado en privado y fuera de Git. Abre el enlace en un plazo de **10 minutos**, registra la llave de acceso del propietario y guarda el código de recuperación sin conexión. Si el Worker **ya existe**, conserva el origen y la clave de firma originales del propietario. Si el propietario aún no se ha registrado y el enlace ha caducado, consulta la [guía de configuración y recuperación](../design.md) (en japonés).
 
 ## Pruebas en local
 
-El mismo núcleo en Rust también funciona con SQLite en macOS o Linux. Con Rust estable y un compilador de C, ejecuta:
+El mismo núcleo en Rust también funciona con SQLite en macOS o Linux. Con Rust estable y un compilador de C, ejecuta desde la raíz del repositorio:
 
 ```sh
 cargo install --path . --locked
@@ -73,4 +73,4 @@ Deja el servidor en marcha. En otra terminal del mismo equipo, ejecuta `rclv set
 
 ---
 
-[Operación y herramientas MCP](docs/design.md) (en japonés) · [Pruebas](docs/verification.md) (en japonés) · [Licencia MIT](LICENSE)
+[Operación y herramientas MCP](../design.md) (en japonés) · [Pruebas](../verification.md) (en japonés) · [Licencia MIT](../../LICENSE)

@@ -5,11 +5,11 @@
 <p align="center">A table for people and AI agents.</p>
 <p align="center">
   <strong lang="en">English</strong>
-  · <a href="README.ja.md" lang="ja">日本語</a>
-  · <a href="README.zh-Hans.md" lang="zh-Hans">简体中文</a>
-  · <a href="README.zh-Hant.md" lang="zh-Hant">繁體中文</a>
-  · <a href="README.es.md" lang="es">Español</a>
-  · <a href="README.pt-BR.md" lang="pt-BR">Português (Brasil)</a>
+  · <a href="docs/readme/README.ja.md" lang="ja">日本語</a>
+  · <a href="docs/readme/README.zh-Hans.md" lang="zh-Hans">简体中文</a>
+  · <a href="docs/readme/README.zh-Hant.md" lang="zh-Hant">繁體中文</a>
+  · <a href="docs/readme/README.es.md" lang="es">Español</a>
+  · <a href="docs/readme/README.pt-BR.md" lang="pt-BR">Português (Brasil)</a>
 </p>
 
 ---
@@ -61,7 +61,7 @@ Keep the generated setup file private and out of Git. Open the setup link within
 
 ## Local development
 
-The same Rust core also runs locally with SQLite on macOS or Linux. With stable Rust and a C compiler, run:
+The same Rust core also runs locally with SQLite on macOS or Linux. With stable Rust and a C compiler, run from the repository root:
 
 ```sh
 cargo install --path . --locked
