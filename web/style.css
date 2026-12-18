@@ -654,7 +654,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 /* The search field takes the space between the loupe and the two actions.
    Keep the toolbar one row high, including while the keyboard is moving. */
 #sidebar-tools {
-  --search-lift:1;
+  --search-lift:1; --toolbar-drop:1; --toolbar-directional-drop:1;
   position:relative; z-index:1; justify-self:center; display:flex; align-items:center; width:164px; max-width:100%; padding:4px 7px;
   border:1px solid var(--line); border-radius:14px 12px 14px 13px;
   background:var(--tile); box-shadow:0 3px 0 -1px var(--board-shadow), 0 8px 14px -9px var(--board-shadow);
@@ -702,6 +702,19 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   box-shadow:0 3px 0 -1px var(--board-shadow), 0 8px 14px -9px var(--board-shadow);
 }
 .surface-launch.search-round::before { opacity:var(--search-round-fill,1) }
+.surface-launch.returning-drop .surface-carry { transition:color .07s ease-out }
+
+#sidebar #sidebar-tools[data-toolbar-lift] { width:var(--source-width); transition:none }
+#sidebar-tools button[data-toolbar-lifted] {
+  width:var(--source-button-width); flex:0 0 var(--source-button-width); min-width:0;
+  margin-inline-start:var(--source-gap); padding-inline:0; overflow:clip;
+}
+#sidebar-tools button[data-toolbar-lifted] .icon { visibility:hidden }
+.lift-liquid {
+  display:none; position:absolute; inset:0 auto auto 0; z-index:2; overflow:visible;
+  fill:var(--tile); pointer-events:none;
+}
+.lift-liquid:is([data-lift-linked],[data-lift-pulling]) { display:block }
 
 @media (max-width:760px) {
   #room-drawer #drawer-fold { display:inline-flex }
@@ -1128,7 +1141,7 @@ svg[data-carry-hidden] { visibility:hidden }
 .surface-launch::before {
   content:""; position:absolute; inset:0; z-index:-1; border-radius:inherit;
   background:var(--tile); box-shadow:0 4px 12px var(--board-shadow);
-  transition:opacity .08s ease-out;
+  transition:opacity .08s ease-out; transform:var(--drop-stretch,none);
 }
 .surface-launch-landed::before { opacity:0 }
 .surface-launch .surface-carry { display:block; overflow:visible }
@@ -1581,19 +1594,47 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
   #agents .people-action .icon { width:16px; height:16px }
 }
 
-/* Human notification settings and the compact per-table opt-out. */
-#push-preferences label.row, #table-push-control label.row {
-  min-block-size: 44px;
-  gap: .7rem;
-  cursor: pointer;
+/* Human notification settings. */
+#push-preferences label.row {
+  min-block-size:44px; gap:.7rem; cursor:pointer;
 }
-#push-preferences input[type=checkbox], #table-push-enabled {
-  accent-color: var(--accent);
-  flex: none;
+#push-preferences input[type=checkbox] { accent-color:var(--accent); flex:none }
+
+/* The whole row is the hit area, not the 40px painted switch. Keep the
+   native checkbox and its label, but not the full-width text-input styles. */
+#table-push-control { margin-block:.6rem }
+#table-push-control label.row {
+  display:grid; grid-template-columns:20px minmax(0,1fr) 40px;
+  align-items:center; min-block-size:44px; gap:10px; padding-block:4px;
+  cursor:pointer; line-height:1.45; touch-action:manipulation;
 }
-#table-push-control {
-  margin-block: .6rem;
-}
+#table-push-control .icon { color:var(--muted) }
 #table-push-enabled {
-  margin-inline-start: auto;
+  --table-switch-stroke:var(--edge); --table-switch-fill:var(--paper);
+  --table-switch-thumb:var(--muted);
+  -webkit-appearance:none; appearance:none;
+  inline-size:40px; block-size:22px; min-block-size:0; padding:0; margin:0;
+  border:1px solid var(--table-switch-stroke); border-radius:999px; cursor:inherit;
+  background:radial-gradient(circle, var(--table-switch-thumb) 6px, transparent 6.5px)
+    2px center / 16px 100% no-repeat var(--table-switch-fill);
+}
+#table-push-enabled:checked {
+  --table-switch-stroke:var(--good); --table-switch-fill:var(--good); --table-switch-thumb:var(--ink);
+  background-position:calc(100% - 2px) center;
+}
+#table-push-enabled:focus:not(:focus-visible) { outline:none }
+#table-push-enabled:disabled { cursor:default; opacity:.67 }
+#table-push-control label:has(:disabled) { cursor:default }
+@media (prefers-reduced-motion:no-preference) {
+  #table-push-enabled { transition:background-position .15s ease-out, background-color .15s ease-out }
+}
+@media (forced-colors:active) {
+  #table-push-enabled {
+    forced-color-adjust:none;
+    --table-switch-stroke:CanvasText; --table-switch-fill:Canvas; --table-switch-thumb:CanvasText;
+  }
+  #table-push-enabled:checked {
+    --table-switch-stroke:Highlight; --table-switch-fill:Highlight; --table-switch-thumb:HighlightText;
+  }
+  #table-push-enabled:focus-visible { outline-color:Highlight }
 }

@@ -97,6 +97,8 @@ def exercise(page, session):
               toolbar:box(tools), visible:visible(subject), searchField:search && opacity(searchTray),
               buttons:search && actions.map(id => box(document.getElementById(id))),
               strip:search && [...tools.parentElement.querySelectorAll('.search-paper')].map(node => [box(node),opacity(node)]),
+              water:[...(search ? tools.parentElement : card?.closest('dialog') ?? document)
+                .querySelectorAll('.lift-liquid[data-lift-linked]')].map(node=>[box(node),getComputedStyle(node).pointerEvents]),
               plate:box(plate), round:plate && getComputedStyle(plate).borderRadius,
               phase:search ? tools.dataset.searchMotion : card?.dataset.surfaceLaunch,
               paper:paper(card), card:rect, appearance:appearance()});
@@ -104,7 +106,8 @@ def exercise(page, session):
             sample.end = box(card);
             sample.endInk = box(target);
             sample.finishedInk = color(target || source);
-            sample.out = !copy?.isConnected && (!target || visible(target)) && (!source || visible(source));
+            sample.out = !copy?.isConnected && (!target || visible(target)) &&
+              (!source || visible(source) || control.hasAttribute('data-toolbar-lifted'));
             sample.finished = true;
           }
           requestAnimationFrame(read);
@@ -162,9 +165,24 @@ def exercise(page, session):
         body = min(f["elapsed"] for f in expand if f["appearance"]["body"] > .05)
         assert first["elapsed"] <= recolor < title - 90 <= body - 100
         assert 60 < body - first["elapsed"] < 360
+        if button in ("sidebar-manage","add-room"):
+            widths=[f["toolbar"][2] for f in travel]
+            assert any(117 < w < 157 for w in widths), widths
+            assert abs(sample["beforeSearch"][2] - sample["frames"][-1]["toolbar"][2] - 51) <= 2
+            wetted = [f for f in travel if f["water"]]
+            assert len(wetted) >= 2 and not expand[0]["water"], (button,widths,[f["elapsed"] for f in wetted])
+            assert all(x[0][2] < 100 and x[0][3] < 100 and x[1]=="none"
+                       for f in wetted for x in f["water"])
+        else:
+            assert abs(sample["beforeSearch"][2] - sample["frames"][-1]["toolbar"][2]) <= 1, (
+                sample["beforeSearch"],sample["frames"][-1]["toolbar"])
+            assert all(not f["water"] for f in travel)
         assert sample["frames"][-1]["appearance"]["body"] == 1 and sample["frames"][-1]["appearance"]["title"] == 1
         assert not sample["frames"][-1].get("phase") and sample["frames"][-1]["paper"][4] is None
         if captures:
+            if button in ("sidebar-manage","add-room"):
+                print(f"{button}: source {sample['beforeSearch'][2]:.0f}→{sample['frames'][-1]['toolbar'][2]:.0f}px; "
+                      f"liquid joined across {wetted[-1]['elapsed']-wetted[0]['elapsed']:.0f} ms")
             print(f"{button}: circle landed {first['elapsed']:.0f} ms; title {title:.0f} ms; body {body:.0f} ms; paper settled {expand[-1]['elapsed']:.0f} ms")
 
     def layered(sample, direction):
@@ -215,6 +233,7 @@ def exercise(page, session):
     expect(get("#avatar-pick")).to_be_focused()
     get("#close-manage").tap()
     expect(get("#management")).to_be_hidden()
+    assert abs(get("#sidebar-tools").bounding_box()["width"] - 164) < 2
 
     check_carry("add-room")
     leading(page, "#create-mark", "#create-title")
@@ -244,8 +263,12 @@ def exercise(page, session):
     assert len(moved) > 4 and len(growing) > 7
     assert all(f["searchField"] == 0 and f["strip"][1][1] == 0 and f["round"] == "50%"
                and f["ink"] == search["ink"] and f["strip"][0][0][2] < 166 for f in moved)
+    widths=[f["strip"][0][0][2] for f in moved]
+    assert max(widths) > 159 and min(widths) < 116, widths
+    assert any(f["water"] for f in moved) and not growing[0]["water"]
+    assert all(w[1]=="none" and max(w[0][2:]) < 100 for f in moved for w in f["water"])
     for actual, old in zip(moved[-1]["buttons"], search["beforeActions"]):
-        approximate(actual,old,2)
+        approximate(actual,[old[0]-25.5,*old[1:]],3)
     assert min(f["box"][0] for f in moved) < search["initialInk"][0] - 36
     assert min(f["box"][1] for f in moved) < search["initialInk"][1] - 4
     end_glyph = search["frames"][-1]["box"]
@@ -376,9 +399,9 @@ def exercise(page, session):
             closing = tab.locator("#" + close).evaluate("""(button, panel) => {
               button.click();
               return document.getElementById(panel).getAnimations()
-                .find(a => a.effect.getKeyframes().some(f => 'scale' in f))?.effect.getTiming().duration;
+                .find(a => a.effect.getKeyframes().some(f => 'scale' in f || 'clipPath' in f))?.effect.getTiming().duration;
             }""", panel)
-            assert closing == (190 if button == "bell" else 246), (button, closing)
+            assert closing == (190 if button == "bell" else 148), (button, closing)
             expect(tab.locator("#" + dialog)).to_be_hidden()
             expect(tab.locator("#" + button)).to_be_focused()
 

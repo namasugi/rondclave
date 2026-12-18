@@ -52,7 +52,7 @@ def exercise(page, session):
     cdp = None if "--webkit" in sys.argv else page.context.new_cdp_session(page)
 
     def settled(node):
-        expect(node.locator("xpath=self::*[@data-surface-launch]")).to_have_count(0)
+        expect(node.locator("xpath=self::*[@data-surface-launch or @data-search-motion]")).to_have_count(0)
         node.evaluate("""async n => {
           await new Promise(requestAnimationFrame);
           await Promise.all(n.getAnimations().map(a => a.finished.catch(() => {})));

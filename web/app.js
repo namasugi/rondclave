@@ -720,7 +720,7 @@ function showManagement(next, toolbarSource, animateEntry = true) {
   if (!management.open) {
     management.showModal();
     placeAlert();
-    manageMotion.open(toolbarSource?.box, toolbarSource?.ink, toolbarSource?.keyboard);
+    manageMotion.open(toolbarSource?.box, toolbarSource?.ink, toolbarSource?.keyboard, toolbarSource?.lift);
   } else {
     if (returning) {
       const trigger = $(settingsPages[previous].trigger);
@@ -926,9 +926,11 @@ $('home').onclick = () => {
 };
 $('bell').onclick = $('review-invites').onclick = openInbox;
 function toolbarPress(button) {
-  // Capture the point of contact before an expanded search field retracts.
+  // Capture the pressed ink and current group before changing search layout.
   const source = surfacePress(button);
-  setSidebarSearch(false);
+  if (!source.keyboard) source.lift = window.RondclaveSurface?.toolbarLift?.(button,searchLaunch?.footprint?.());
+  searchLaunch?.finish();
+  if (!sidebarFilter.value.trim()) setSidebarSearch(false,false,false);
   button.focus({ preventScroll: true });
   return source;
 }
@@ -2131,7 +2133,7 @@ function editRoom(open, toolbarSource) {
     placeAlert();
     $('create').scrollTop = 0;
     $('create-title').focus({ preventScroll: true });
-    createMotion.open(toolbarSource?.box, toolbarSource?.ink, toolbarSource?.keyboard);
+    createMotion.open(toolbarSource?.box, toolbarSource?.ink, toolbarSource?.keyboard, toolbarSource?.lift);
   } else if (createDialog.open) {
     createDialog.close();
     clearNotice();
@@ -8522,7 +8524,7 @@ function toolbarFrame(rect, source, x = 0, y = x) {
 function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark, entryTitle, mobile = phone, blocked, back, canBack } = {}) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const attached = anchor && anchorSheet(panel, anchor, origin);
-  let motion, dim, size, start, launch, closing = false, fold, fromTrigger = false, pressed;
+  let motion, dim, size, start, launch, sourceLift, returningDrop, closing = false, closeCallback, fold, fromTrigger = false, pressed;
   const contents = [];
   function clearContents() {
     for (const a of contents) a.cancel();
@@ -8530,6 +8532,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
   }
   function finishHandoff() {
     clearContents();
+    if (launch) sourceLift?.shift(1);
     launch?.stop();
     launch = null;
   }
@@ -8554,11 +8557,11 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
       ], { ...timing, delay: travel + unfold * .71, duration: 130 }));
     }
   }
-  function fadeContentsOut() {
+  function fadeContentsOut(keepInk=false) {
     // An immediate reversal must not flash text that had yet to appear.
     const nodes = entryTitle ? [entryTitle, ...panel.children] : [...panel.children];
     const legacyOpacity = entryTitle ? null : getComputedStyle(grip).opacity;
-    const snapshot = nodes.filter(item => !item.hidden).map(item => {
+    const snapshot = nodes.filter(item => !item.hidden && (!keepInk || item!==grip)).map(item => {
       const { opacity, visibility } = getComputedStyle(item);
       return { item, opacity: legacyOpacity ?? opacity, visibility };
     });
@@ -8568,7 +8571,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
       contents.push(item.animate([
         { opacity, visibility },
         // Its parent grip already fades out; keep the heading's current ink.
-        { opacity: item === entryTitle ? opacity : 0, visibility }
+        { opacity: item === entryTitle && !keepInk ? opacity : 0, visibility }
       ], timing));
     }
   }
@@ -8578,11 +8581,15 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
       // see the complete tab order before the default navigation happens.
       if (event.key === 'Tab' && !closing) finishHandoff();
     }, true);
-    reduced.addEventListener('change', () => {
-      if (!reduced.matches || closing) return;
+    function stopPainting() {
+      if (closing) return completeClose();
       finishHandoff();
+      sourceLift?.reset();
+      sourceLift = null;
       if (!start?.drag) { motion?.cancel(); dim?.cancel(); }
-    });
+    }
+    reduced.addEventListener('change', () => { if (reduced.matches) stopPainting(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) stopPainting(); });
   }
   const still = () => reduced.matches || !panel.animate;
   function reset() {
@@ -8591,16 +8598,21 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     dim?.cancel();
     size?.cancel();
     finishHandoff();
+    returningDrop?.stop();
+    returningDrop = null;
+    sourceLift?.reset();
+    sourceLift = null;
     motion = dim = size = start = null;
     fromTrigger = false;
     pressed = null;
     closing = false;
+    closeCallback = null;
     attached?.stop();
     panel.style.removeProperty('translate');
     panel.style.removeProperty('scale');
     shade?.style.removeProperty('opacity');
   }
-  function open(source, sourceInk, keyboard) {
+  function open(source, sourceInk, keyboard, lift) {
     reset();
     attached?.start();
     pressed = source;
@@ -8615,14 +8627,19 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     if (still()) return;
     if (fromTrigger && entryTitle && keyboard) return;
     if (fromTrigger) {
-      const travel = attached ? 216 : 246, unfold = attached ? 340 : 370;
+      const travel = attached ? 216 : lift ? 298 : 246, unfold = attached ? 340 : 370;
       launch = entryTitle && window.RondclaveSurface?.launch?.(
-        panel.closest('dialog'), panel, source, sourceInk, mark, { travel, unfold,
+        panel.closest('dialog'), panel, source, sourceInk, mark, { travel, unfold, lift,
           settled: interrupted => {
             launch = null;
-            if (interrupted) clearContents();
+            if (interrupted) {
+              sourceLift?.reset();
+              sourceLift = null;
+              clearContents();
+            }
           } });
       if (launch) {
+        sourceLift=lift;
         stageHandoff(travel, unfold);
         dim = shade?.animate([
           { opacity: 0 }, { opacity: .30, offset: travel / (travel + unfold) }, { opacity: 1 }
@@ -8661,14 +8678,20 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     if (fromTrigger) frame.borderRadius = css.borderRadius;
     return frame;
   }
+  function completeClose() {
+    const done=closeCallback;
+    reset();
+    done?.();
+  }
   function close(done) {
     if (closing) return;
     if (still()) { reset(); return done(); }
     closing = true;
+    closeCallback = done;
     const y = start?.dy || 0;
     const current = presented();
     const alpha = shade ? getComputedStyle(shade).opacity : 1;
-    const trigger = origin?.()?.getBoundingClientRect();
+    const trigger = sourceLift?.home() || origin?.()?.getBoundingClientRect();
     const target = fromTrigger && (trigger?.width ? trigger : pressed);
     motion?.cancel();
     dim?.cancel();
@@ -8676,14 +8699,26 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
       // Before the paper appears, take only the released button back.
       const duration = attached ? 155 : 185;
       motion = launch.retreat(target, duration);
+      sourceLift?.restore(duration,panel.closest('dialog'),()=>launch?.plate,target);
       dim = shade?.animate({ opacity: [alpha, 0] }, { duration, fill: 'forwards' });
-      motion.onfinish = () => { reset(); done(); };
+      motion.onfinish = completeClose;
       return;
     }
     if (launch) {
       current.clipPath = panel.style.clipPath;
       launch.stop();
       launch = null;
+    }
+    if (sourceLift && !y && target?.width) {
+      returningDrop=window.RondclaveSurface?.returnDrop?.(panel.closest('dialog'),panel,mark,target,
+        current.clipPath,sourceLift,completeClose);
+      if (returningDrop) {
+        fadeContentsOut(true);
+        dim=shade?.animate([{opacity:alpha},{opacity:alpha*.55,offset:.48},{opacity:0}],{
+          duration:returningDrop.duration,fill:'forwards',easing:'ease-out'
+        });
+        return;
+      }
     }
     let end;
     if (target?.width && (!attached || !y)) {
@@ -8702,10 +8737,13 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     } else end = fold || { translate: '0 32px', scale: '.95', opacity: 0 };
     if (current.clipPath) end.clipPath = 'inset(0 round 50%)';
     const duration = y ? Math.max(105, 232 * (1 - y / panel.offsetHeight)) : attached ? 190 : 246;
-    const options = { duration, easing: 'cubic-bezier(.4,0,.74,.56)', fill: 'forwards' };
+    const options = { duration, easing: sourceLift && !y ?
+      'cubic-bezier(.38,.1,.28,1)' : 'cubic-bezier(.4,0,.74,.56)', fill: 'forwards' };
     motion = panel.animate([current, end], options);
+    if (y) sourceLift?.restore(duration);
+    else sourceLift?.restore(duration,panel.closest('dialog'),()=>panel);
     dim = shade?.animate({ opacity: [alpha, 0] }, options);
-    motion.onfinish = () => { reset(); done(); };
+    motion.onfinish = completeClose;
   }
   function cancel() {
     if (closing || !start) return;
