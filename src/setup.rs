@@ -103,8 +103,7 @@ pub fn inbox_key(origin: &str, id: &str, file: &Path, out: &Path) -> App<()> {
         &out.join(".env.inbox"),
         &format!("RCLV_INBOX_MCP={verifier}"),
     )?;
-    let date = time::OffsetDateTime::from_unix_timestamp(expires)?
-        .format(&time::format_description::well_known::Rfc3339)?;
+    let date = rondclave::iso(expires).map_err(|_| "Clock unavailable")?;
     eprintln!("Inbox key expires {date}. Worker: .env.inbox; connector only: connector.token.");
     Ok(())
 }

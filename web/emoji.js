@@ -52,18 +52,88 @@ window.RondclaveEmoji = (() => {
   const fold = s => s.normalize('NFKC').toLowerCase().replace(/\ufe0f/g, '')
     .replace(/[ァ-ヶ]/g, c => String.fromCodePoint(c.codePointAt(0) - 96));
 
+  const TONES_JA = ['薄い肌色', 'やや薄い肌色', '中間の肌色', 'やや濃い肌色', '濃い肌色'];
+  const TONES_EN = ['light skin tone', 'medium-light skin tone', 'medium skin tone', 'medium-dark skin tone', 'dark skin tone'];
+  const TONES_JA_FOLD = TONES_JA.map(fold);
+  const TONES_EN_FOLD = TONES_EN.map(fold);
+
   let catalog;
   async function load() {
-    const res = await fetch('/emoji-search-18.json', {
+    const res = await fetch('/emoji-search-18.v2.json', {
       mode: 'same-origin', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000)
     });
     if (!res.ok) throw new Error('emoji');
     const groups = await res.json();
-    return Object.entries(groups).flatMap(([category, entries]) => entries.map(([i, label, english, words]) => {
+    const rawByIndex = new Map();
+    const resolved = new Map();
+    const ordered = [];
+    for (const [category, entries] of Object.entries(groups)) {
+      for (const entry of entries) {
+        const pair = [category, entry];
+        rawByIndex.set(entry[0], pair);
+        ordered.push(pair);
+      }
+    }
+    function resolve(category, entry) {
+      const i = entry[0];
+      const existing = resolved.get(i);
+      if (existing) return existing;
       const glyph = emojiPalette[i];
-      const names = [glyph, label, english].map(fold);
-      return { glyph, category, label, english, names, text: ' ' + names.join(' ') + ' ' + fold(words || '') + ' ' };
-    }));
+      const foldedGlyph = fold(glyph);
+      let label, english, foldedLabel, foldedEnglish, foldedWords;
+      if (typeof entry[1] === 'number') {
+        const basePair = rawByIndex.get(entry[1]);
+        const base = resolve(basePair[0], basePair[1]);
+        let includeBaseNames = true;
+        if (entry.length === 3) {
+          const t = entry[2];
+          label = base.label + ': ' + TONES_JA[t];
+          english = base.english + ': ' + TONES_EN[t];
+          foldedLabel = base.names[1] + ': ' + TONES_JA_FOLD[t];
+          foldedEnglish = base.names[2] + ': ' + TONES_EN_FOLD[t];
+          foldedWords = (base._w ? base._w + ' ' : '') + TONES_JA_FOLD[t] + ' ' + TONES_EN_FOLD[t];
+        } else if (entry.length === 4) {
+          const t1 = entry[2], t2 = entry[3];
+          label = base.label + ': ' + TONES_JA[t1] + ' ' + TONES_JA[t2];
+          english = base.english + ': ' + TONES_EN[t1] + ', ' + TONES_EN[t2];
+          foldedLabel = base.names[1] + ': ' + TONES_JA_FOLD[t1] + ' ' + TONES_JA_FOLD[t2];
+          foldedEnglish = base.names[2] + ': ' + TONES_EN_FOLD[t1] + ', ' + TONES_EN_FOLD[t2];
+          foldedWords = (base._w ? base._w + ' ' : '') + TONES_JA_FOLD[t1] + ' ' + TONES_JA_FOLD[t2] +
+            ' ' + TONES_EN_FOLD[t1] + ' ' + TONES_EN_FOLD[t2];
+        } else {
+          includeBaseNames = false;
+          const [, , sl, se, extra] = entry;
+          label = base.label + ': ' + sl;
+          english = base.english + ': ' + se;
+          foldedLabel = base.names[1] + ': ' + fold(sl);
+          foldedEnglish = base.names[2] + ': ' + fold(se);
+          const foldedExtra = extra ? fold(extra) : '';
+          foldedWords = base._w && foldedExtra ? base._w + ' ' + foldedExtra : (base._w || foldedExtra);
+        }
+        const names = [foldedGlyph, foldedLabel, foldedEnglish];
+        const baseTokens = includeBaseNames ? base.names[1] + ' ' + base.names[2] + ' ' : '';
+        const item = {
+          glyph, category, label, english, names, _w: foldedWords,
+          text: ' ' + names[0] + ' ' + names[1] + ' ' + names[2] + ' ' + baseTokens + foldedWords + ' ',
+        };
+        resolved.set(i, item);
+        return item;
+      }
+      const [, rawLabel, rawEnglish, rawWords] = entry;
+      label = rawLabel;
+      english = rawEnglish;
+      foldedLabel = fold(label);
+      foldedEnglish = fold(english);
+      foldedWords = rawWords ? fold(rawWords) : '';
+      const names = [foldedGlyph, foldedLabel, foldedEnglish];
+      const item = {
+        glyph, category, label, english, names, _w: foldedWords,
+        text: ' ' + names[0] + ' ' + names[1] + ' ' + names[2] + ' ' + foldedWords + ' ',
+      };
+      resolved.set(i, item);
+      return item;
+    }
+    return ordered.map(([category, entry]) => resolve(category, entry));
   }
 
   function open({ trigger, pressed, choose, dismiss, sheetMotion }) {
@@ -187,13 +257,27 @@ window.RondclaveEmoji = (() => {
     function filter() {
       if (!data) return;
       const text = fold(query.value.trim());
-      const terms = text.split(/\s+/);
-      matches = data.filter(item => (!category.value || item.category === category.value) &&
-        terms.every(term => item.text.includes(term)));
-      if (text) {
+      const cat = category.value;
+      if (!text) {
+        matches = cat ? data.filter(item => item.category === cat) : data.slice();
+      } else {
+        const terms = text.split(/\s+/);
+        const exactWord = ' ' + text + ' ';
         // An exact glyph or name (e.g. “cat”) beats a keyword or substring.
-        const rank = item => item.names.includes(text) ? 0 : item.text.includes(' ' + text + ' ') ? 1 : 2;
-        matches.sort((a, b) => rank(a) - rank(b));
+        const r0 = [], r1 = [], r2 = [];
+        for (let i = 0; i < data.length; i++) {
+          const item = data[i];
+          if (cat && item.category !== cat) continue;
+          let ok = true;
+          for (let j = 0; j < terms.length; j++) {
+            if (!item.text.includes(terms[j])) { ok = false; break; }
+          }
+          if (!ok) continue;
+          if (item.names[0] === text || item.names[1] === text || item.names[2] === text) r0.push(item);
+          else if (item.text.includes(exactWord)) r1.push(item);
+          else r2.push(item);
+        }
+        matches = r0.concat(r1, r2);
       }
       count.textContent = resultCount();
       grid.replaceChildren();

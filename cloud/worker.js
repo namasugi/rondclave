@@ -2,8 +2,7 @@
 // No user-supplied SQL, identity, clock, epoch or quota policy enters the host ABI.
 import { DurableObject } from "cloudflare:workers";
 import module from "./build/rondclave.wasm";
-import { ceremony, validOrigin } from "./passkeys.js";
-import { callbackPath, callbackResult, handleSSO, labelRequests } from "./oidc.js";
+import { callbackPath, callbackResult, validOrigin } from "./origin.js";
 import { inboxMcp, remoteMcp } from "./inbox-mcp.js";
 import { verifyRemoteMcp } from "./remote-mcp-auth.js";
 import { MUSE_ABI, MUSE_CLIENT, MUSE_OWNER, MUSE_PROBE, SERVICE_OWNER, SERVICE_CLIENT, isService, museTarget, museRegularTarget, REGULAR_ROOT, museWeb } from "./muse-web.js";
@@ -58,6 +57,22 @@ const BROWSER_ADMISSION = /^rcd3_[a-f0-9]{108}$/u;
 const BROWSER_ROOM = /^[a-f0-9]{32}$/u;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const fatalDecoder = new TextDecoder("utf-8", { fatal: true });
+const webReleaseHeader = JSON.stringify(webRelease);
+const ZERO_RANDOM = "0".repeat(64);
+let passkeysMod, oidcMod;
+const loadPasskeys = () => (passkeysMod ??= import("./passkeys.js").catch(e => { passkeysMod = null; throw e; }));
+const loadOidc = () => (oidcMod ??= import("./oidc.js").catch(e => { oidcMod = null; throw e; }));
+const schemaFingerprint = (() => {
+  const full = `${schema}\0${inboxSchema}\0${pushSchema}\0${museInviteTriggers}`;
+  let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
+  for (let i = 0; i < full.length; i++) {
+    const c = full.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return `${full.length}:${h1.toString(16)}:${h2.toString(16)}`;
+})();
 const hex = b => Array.from(new Uint8Array(b), n => n.toString(16).padStart(2, "0")).join("");
 const random = () => hex(crypto.getRandomValues(new Uint8Array(32)));
 const digest = async s => hex(await crypto.subtle.digest("SHA-256", encoder.encode(s)));
@@ -91,7 +106,7 @@ const assets = new Map([
   ["/surface-motion.js", [surfaceMotion, "text/javascript; charset=utf-8"]],
   ["/app.js", [js, "text/javascript; charset=utf-8"]],
   ["/emoji.js", [emoji, "text/javascript; charset=utf-8"]],
-  ["/emoji-search-18.json", [emojiSearch, "application/json; charset=utf-8"]],
+  ["/emoji-search-18.v2.json", [emojiSearch, "application/json; charset=utf-8"]],
   ["/media.js", [media, "text/javascript; charset=utf-8"]],
   ["/theme.js", [theme, "text/javascript; charset=utf-8"]],
   ["/media.css", [mediaCss, "text/css; charset=utf-8"]],
@@ -121,15 +136,25 @@ async function boundedJSON(req, op) {
   if (Number(req.headers.get("Content-Length")) > max) throw new RangeError();
   const reader = req.body.getReader();
   let len = 0;
-  const body = new Uint8Array(max);
+  const chunks = [];
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     if (len + value.length > max) { await reader.cancel(); throw new RangeError(); }
-    body.set(value, len);
+    chunks.push(value);
     len += value.length;
   }
-  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body.subarray(0, len)));
+  let body;
+  if (chunks.length === 0) {
+    body = new Uint8Array(0);
+  } else if (chunks.length === 1) {
+    body = chunks[0];
+  } else {
+    body = new Uint8Array(len);
+    let offset = 0;
+    for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.length; }
+  }
+  return JSON.parse(fatalDecoder.decode(body));
 }
 
 export default {
@@ -348,8 +373,8 @@ export default {
       if (!["chat_whoami","browser_sync"].includes(op) || ["agent","room_agent"].includes(auth) || !reply.ok) return reply;
       // Identify the web build actually served at this edge, not the Hub ABI.
       const h = new Headers(reply.headers);
-      h.set("X-Rondclave-Release", JSON.stringify(webRelease));
-      h.set("X-Rondclave-Live",op==="browser_sync" && env.RCLV_BROWSER_DELTA==="1" ? "3-ws" : "hints-ws");
+      h.set("X-Rondclave-Release", webReleaseHeader);
+      h.set("X-Rondclave-Live", op === "browser_sync" && env.RCLV_BROWSER_DELTA === "1" ? "3-ws" : "hints-ws");
       return new Response(reply.body, { status: reply.status, headers: h });
     } catch { return callback ? callbackResult(headers) : fail(503, "UNAVAILABLE"); }
   },
@@ -372,7 +397,14 @@ function bind(sql) {
       return (BigInt(out) << 32n) | BigInt(length);
     } catch (e) { return isFull(e) ? 1n : 0n; }
   }
-  const wasm = new WebAssembly.Instance(module, { rondclave: { query } }).exports;
+  function exec(ptr, size) {
+    try {
+      const [stmt, values] = JSON.parse(decoder.decode(bytes(ptr, size)));
+      sql.exec(stmt, ...values).toArray();
+      return 0;
+    } catch (e) { return isFull(e) ? 1 : 2; }
+  }
+  const wasm = new WebAssembly.Instance(module, { rondclave: { query, exec } }).exports;
   return input => {
     const raw = wasm.invoke(...put(input));
     const ptr = Number(raw >> 32n), length = Number(raw & 0xffffffffn);
@@ -399,27 +431,39 @@ export class Hub extends DurableObject {
     this.waiters = new Set();
     this.run = bind(ctx.storage.sql);
     // Fixed transport-only heartbeat: no cookies, room data, SQL, or wake dispatch.
-    if (env.RCLV_BROWSER_DELTA==="1") {
+    if (env.RCLV_BROWSER_DELTA === "1") {
       ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(BROWSER_PING, "rclv-delta-pong/v3"));
     } else {
       // Hibernated peers can outlive a deployment. Do not wait for a scope
       // command or publish: quiet/pre-scope sockets can otherwise pong forever.
-      if (ctx.getWebSocketAutoResponse()?.request===BROWSER_PING)
+      if (ctx.getWebSocketAutoResponse()?.request === BROWSER_PING)
         ctx.setWebSocketAutoResponse();
       this.#resetBrowserTransport();
     }
-    ctx.storage.transactionSync(() => {
-      // Migrate existing hubs once. Never expose the old permission view
-      // between its removal and the rest of this transaction.
-      if (!ctx.storage.sql.exec("PRAGMA table_info(room_lifecycle)").toArray().length)
-        ctx.storage.sql.exec("DROP VIEW IF EXISTS room_access");
-      // Schema statements are static, contain no embedded semicolons.
-      for (const ddl of [schema, inboxSchema, pushSchema])
-        for (const stmt of ddl.split(";")) if (stmt.trim()) ctx.storage.sql.exec(stmt);
-      // Each separately delimited trigger has one complete SQLite statement.
-      for (const trigger of museInviteTriggers.split("-- next-trigger"))
-        if (trigger.trim()) ctx.storage.sql.exec(trigger);
-    });
+    let schemaCurrent = false;
+    try {
+      schemaCurrent = ctx.storage.kv?.get("rondclave_schema_sig") === schemaFingerprint &&
+        !ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type='index' AND name='messages_room_seq'").toArray().length;
+    } catch { schemaCurrent = false; }
+    if (!schemaCurrent) {
+      ctx.storage.transactionSync(() => {
+        // Migrate existing hubs once. Never expose the old permission view
+        // between its removal and the rest of this transaction.
+        if (!ctx.storage.sql.exec("PRAGMA table_info(room_lifecycle)").toArray().length)
+          ctx.storage.sql.exec("DROP VIEW IF EXISTS room_access");
+        // Schema statements are static, contain no embedded semicolons.
+        for (const ddl of [schema, inboxSchema, pushSchema])
+          for (const stmt of ddl.split(";")) if (stmt.trim()) ctx.storage.sql.exec(stmt);
+        // Each separately delimited trigger has one complete SQLite statement.
+        for (const trigger of museInviteTriggers.split("-- next-trigger"))
+          if (trigger.trim()) ctx.storage.sql.exec(trigger);
+      });
+      try { ctx.storage.kv?.put("rondclave_schema_sig", schemaFingerprint); } catch {}
+    }
+    this.museWakeEnabled = !!museWakeConfig(env);
+    this.museProductEnabled = !!museProductConfig(env);
+    this.#armPromise = null;
+    this.#armDirty = false;
     // Only a deployment-owned service binding can receive hints. During
     // maintenance there must be no background operation on the agent plane.
     this.wakeAgents = wakeAgents(env.INBOX_WAKE_AGENTS);
@@ -458,12 +502,30 @@ export class Hub extends DurableObject {
       }
     });
   }
+  #armPromise;
+  #armDirty;
+
+  #readOnly(input) {
+    const now = Date.now();
+    return this.run({
+      ...input, random: ZERO_RANDOM, guard: this.guard, now: Math.floor(now / 1000),
+      read_only: true,
+      gadget_send_scope: null,
+      now_ms: now,
+      dispatch_available: this.dispatchAvailable,
+      webhook_available: this.webhookAvailable,
+      push_available: !!this.humanPush,
+      storage_bytes: this.storage.sql.databaseSize, storage_limit: this.storageLimit,
+    });
+  }
+
   transact(input) {
     try {
       const entropy = random(), now = Date.now();
       return this.storage.transactionSync(() => {
         const reply = this.run({
           ...input, random: entropy, guard: this.guard, now: Math.floor(now / 1000),
+          read_only: false,
           // Hosted transport policy comes only from the live Hub environment.
           // Never let arbitrary chat args or internal input select a fanout.
           gadget_send_scope: input.op === "chat_send" && this.pilotDigest ? gadgetScope(this.env) : null,
@@ -633,13 +695,16 @@ export class Hub extends DurableObject {
     const step = (op, args) => this.transact({ ...input, op, args });
     if (input.auth === "sso") {
       // Parsing exceptions can include configuration secrets. Keep them local.
-      try { return await handleSSO(this.env, input, step, headers, random); }
-      catch { return op === "callback" ? callbackResult(headers) : fail(503, "UNAVAILABLE"); }
+      try {
+        const { handleSSO } = await loadOidc();
+        return await handleSSO(this.env, input, step, headers, random);
+      } catch { return op === "callback" ? callbackResult(headers) : fail(503, "UNAVAILABLE"); }
     }
     if (input.auth === "ceremony") {
       const expires = Number(this.env.RCLV_SETUP_EXPIRES);
       input.setup_hash = /^[a-f0-9]{64}$/.test(this.env.RCLV_SETUP_HASH) ? this.env.RCLV_SETUP_HASH : null;
       input.setup_expires = Number.isSafeInteger(expires) && expires > 0 ? expires : 0;
+      const { ceremony } = await loadPasskeys();
       reply = await ceremony(input, step);
     } else {
       reply = this.transact(input);
@@ -711,7 +776,9 @@ export class Hub extends DurableObject {
         return fail(502, "CALLBACK_FAILED");
       return Response.json({ delivered: true, verified: true }, { headers });
     }
-    if (op === "admin_access" && args?.pending_only === true && reply.status === 200) {
+    if (op === "admin_access" && args?.pending_only === true && reply.status === 200 &&
+        reply.data.invites?.some(i => i.method === "sso")) {
+      const { labelRequests } = await loadOidc();
       labelRequests(this.env, reply.data.invites);
     }
     const h = { ...headers };
@@ -821,19 +888,46 @@ export class Hub extends DurableObject {
     return next;
   }
 
-  async #arm(owner_hash) {
+  #arm(owner_hash) {
+    if (this.#armPromise) {
+      this.#armDirty = true;
+      return this.#armPromise;
+    }
+    const p = (async () => {
+      try {
+        do {
+          this.#armDirty = false;
+          await this.#armOnce(owner_hash);
+        } while (this.#armDirty);
+      } finally {
+        if (this.#armPromise === p) this.#armPromise = null;
+      }
+    })();
+    this.#armPromise = p;
+    return p;
+  }
+
+  async #armOnce(owner_hash) {
     // A failed reservation is safe to retry, unlike an ambiguous delivery.
     // Re-read SQL each time: a concurrent stop, claim or new post can change it.
     for (let attempt = 0; ; attempt++) {
       let due;
       try {
-        const inboxAt = this.dispatchAvailable ? this.#dispatch(owner_hash, "schedule") : null;
-        const webhookAt = this.webhookAvailable ? this.#dispatch(owner_hash, "webhook_schedule") : null;
-        const pushAt = this.humanPush ? this.#dispatch(owner_hash, "push_schedule") : null;
-        const pilotAt = this.pilotDigest && gadgetScope(this.env) ? this.#dispatch(owner_hash, "gadget_schedule") : null;
-        const museWakeAt = this.#wakeTick(owner_hash);
-        due = Math.min(this.purgeAt, inboxAt ?? Infinity, webhookAt ?? Infinity, pilotAt ?? Infinity, museWakeAt,
-          this.#productTick(owner_hash), pushAt ?? Infinity);
+        const pilotScope = this.pilotDigest ? gadgetScope(this.env) : null;
+        let combinedAt = null;
+        if (this.dispatchAvailable || this.webhookAvailable || this.humanPush || pilotScope) {
+          const reply = this.#readOnly({
+            owner_hash, dispatch: "schedule_all", args: { wake_agents: this.wakeAgents },
+            ...(pilotScope ? { gadget_pilot: pilotScope } : {}),
+          });
+          if (!reply.commit) throw new Error("Inbox alarm transaction failed");
+          combinedAt = reply.data;
+        }
+        const museWakeAt = this.museWakeEnabled || this.ctx.getWebSockets(WAKE_TAG).length
+          ? this.#wakeTick(owner_hash) : Infinity;
+        const museProductAt = this.museProductEnabled || this.ctx.getWebSockets(PRODUCT_TAG).length
+          ? this.#productTick(owner_hash) : Infinity;
+        due = Math.min(this.purgeAt, combinedAt ?? Infinity, museWakeAt, museProductAt);
         this.recheckAlarm = false;
         if (due === null || due >= this.armedFor) return;
         this.armedFor = due;
@@ -858,53 +952,71 @@ export class Hub extends DurableObject {
       try { this.purgeAt = this.#dispatch(owner_hash, "purge") ?? Infinity; }
       catch { this.purgeAt = Date.now() + 60_000; }
     }
-    // Bound work per alarm and re-arm from SQL. No external URL or user data
-    // is accepted by this transport. An ambiguous delivery is left pullable.
-    for (let i = 0; this.dispatchAvailable && i < 8; ++i) {
-      const ready = this.#dispatch(owner_hash, "take");
-      if (!ready) break;
-      let retry = false;
-      try {
-        const response = await this.env.INBOX_WAKE.fetch("https://inbox.internal/wake", {
-          method: "POST", redirect: "manual", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(ready.event), signal: AbortSignal.timeout(5000),
-        });
-        retry = response.status === 429;
-        await response.body?.cancel();
-      } catch { /* unknown acceptance is not permission to resend */ }
-      this.#dispatch(owner_hash, "settle", {
-        attempt_id: ready.attempt_id, batch_id: ready.event.batch_id, retry,
-      });
-    }
-    if (this.pilotDigest && gadgetScope(this.env)) {
-      const event = this.#dispatch(owner_hash, "gadget_take");
-      if (event) {
-        try {
-          const response = await this.env.MUSE_PILOT_WAKE.fetch("https://pilot.internal/wake", {
-            method:"POST", redirect:"manual", signal:AbortSignal.timeout(5000),
-            headers:{"Content-Type":"application/json"}, body:JSON.stringify(event),
+    // Bound work per alarm and re-arm from SQL. Independent egress subsystems
+    // run concurrently, while gadget pilot stays serialized after inbox takes.
+    const tasks = [];
+    const pilotActive = !!(this.pilotDigest && gadgetScope(this.env));
+    if (this.dispatchAvailable || pilotActive) {
+      tasks.push((async () => {
+        for (let i = 0; this.dispatchAvailable && i < 8; ++i) {
+          const ready = this.#dispatch(owner_hash, "take");
+          if (!ready) break;
+          let retry = false;
+          try {
+            const response = await this.env.INBOX_WAKE.fetch("https://inbox.internal/wake", {
+              method: "POST", redirect: "manual", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(ready.event), signal: AbortSignal.timeout(5000),
+            });
+            retry = response.status === 429;
+            await response.body?.cancel();
+          } catch { /* unknown acceptance is not permission to resend */ }
+          this.#dispatch(owner_hash, "settle", {
+            attempt_id: ready.attempt_id, batch_id: ready.event.batch_id, retry,
           });
-          await response.body?.cancel();
-        } catch { /* One synthetic attempt: never retry an uncertain wake. */ }
-      }
+        }
+        if (pilotActive && gadgetScope(this.env)) {
+          const event = this.#dispatch(owner_hash, "gadget_take");
+          if (event) {
+            try {
+              const response = await this.env.MUSE_PILOT_WAKE.fetch("https://pilot.internal/wake", {
+                method:"POST", redirect:"manual", signal:AbortSignal.timeout(5000),
+                headers:{"Content-Type":"application/json"}, body:JSON.stringify(event),
+              });
+              await response.body?.cancel();
+            } catch { /* One synthetic attempt: never retry an uncertain wake. */ }
+          }
+        }
+      })());
     }
-    for (let i = 0; this.webhookAvailable && i < 8; ++i) {
-      const ready = this.#dispatch(owner_hash, "webhook_take");
-      if (!ready) break;
-      if (ready.skipped) continue;
-      const delivered = await this.#webhookReply(ready.envelope);
-      this.#dispatch(owner_hash, "webhook_settle", {
-        attempt_id: ready.attempt_id, event_id: ready.event_id, retry: delivered.code === 429,
-      });
+    if (this.webhookAvailable) {
+      tasks.push((async () => {
+        for (let i = 0; i < 8; ++i) {
+          const ready = this.#dispatch(owner_hash, "webhook_take");
+          if (!ready) break;
+          if (ready.skipped) continue;
+          const delivered = await this.#webhookReply(ready.envelope);
+          this.#dispatch(owner_hash, "webhook_settle", {
+            attempt_id: ready.attempt_id, event_id: ready.event_id, retry: delivered.code === 429,
+          });
+        }
+      })());
     }
-    for (let n=0; this.humanPush && n<4; ++n) {
-      const job=this.#dispatch(owner_hash,"push_take");
-      if (!job) break;
-      if (job.skip) continue;
-      const state=await deliverHumanPush(job,this.humanPush,{
-        consent:()=>this.#dispatch(owner_hash,"push_guard",{ticket:job.ticket})===true,
-      });
-      if (state==="gone") this.#dispatch(owner_hash,"push_gone",{device:job.device,revision:job.revision});
+    if (this.humanPush) {
+      tasks.push((async () => {
+        for (let n=0; n<4; ++n) {
+          const job=this.#dispatch(owner_hash,"push_take");
+          if (!job) break;
+          if (job.skip) continue;
+          const state=await deliverHumanPush(job,this.humanPush,{
+            consent:()=>this.#dispatch(owner_hash,"push_guard",{ticket:job.ticket})===true,
+          });
+          if (state==="gone") this.#dispatch(owner_hash,"push_gone",{device:job.device,revision:job.revision});
+        }
+      })());
+    }
+    if (tasks.length) {
+      const results = await Promise.allSettled(tasks);
+      for (const r of results) if (r.status === "rejected") throw r.reason;
     }
     await this.#arm(owner_hash);
   }
@@ -930,39 +1042,41 @@ export class Hub extends DurableObject {
   #resetBrowserTransport(peers) {
     // A detected publisher failure must not leave a live client displaying
     // an unconfirmed grant. No room metadata, cause or bodies in this close.
-    const sockets=peers ?? this.ctx.getWebSockets();
+    const sockets = peers ?? this.ctx.getWebSockets();
     for (const socket of sockets) {
       try {
-        if (socket.readyState===WebSocket.OPEN &&
+        if (socket.readyState === WebSocket.OPEN &&
             (peers || this.ctx.getTags(socket).includes(BROWSER_TAG) ||
-             socket.deserializeAttachment()?.browser===true)) socket.close(4002);
+             socket.deserializeAttachment()?.browser === true)) socket.close(4002);
       } catch { /* disconnected or not a browser peer */ }
     }
   }
 
   #publish(change, auth) {
     if (Array.isArray(change?.Group)) {
-      for (const item of change.Group) this.#publish(item,auth);
+      for (const item of change.Group) this.#publish(item, auth);
       return;
     }
     // Discover peers from runtime attachments after hibernation.
-    const legacy = [], browser=[];
+    const legacy = [], browser = [];
     for (const socket of this.ctx.getWebSockets()) {
       try {
-        const info=socket.deserializeAttachment();
-        if (!info || socket.readyState!==WebSocket.OPEN) continue;
-        if (info.browser===true) {
-          if (info.cursor>0 || change==="Sessions") browser.push({socket,info});
-        } else if (info.wake!==true) legacy.push({socket,info});
+        const info = socket.deserializeAttachment();
+        if (!info || socket.readyState !== WebSocket.OPEN) continue;
+        if (info.browser === true) {
+          if (info.cursor > 0 || change === "Sessions") browser.push({ socket, info });
+        } else if (info.wake !== true) legacy.push({ socket, info });
       } catch { /* disconnected or unrelated peer */ }
     }
     if (legacy.length) {
-      const r=this.transact({...auth,live:"publish",change,subscribers:legacy.map(p=>p.info)});
-      if (r.status===200 && r.data?.length===legacy.length) for (const [i,{socket}] of legacy.entries()) {
+      const r = this.#readOnly({ ...auth, live: "publish", change, subscribers: legacy.map(p => p.info) });
+      if (r.status === 200 && r.data?.length === legacy.length) for (const [i, { socket }] of legacy.entries()) {
         try {
-          if (r.data[i]==="Refresh") socket.send("update");
-          if (r.data[i]==="Close") socket.close(4001);
-        } catch { /* a send failure must not affect another viewer */ }
+          if (r.data[i] === "Refresh") socket.send("update");
+          if (r.data[i] === "Close") socket.close(4001);
+        } catch {
+          try { socket.close(1011, "resync"); } catch { /* already closed */ }
+        }
       }
     }
     if (!browser.length || this.env.RCLV_BROWSER_DELTA!=="1") return;

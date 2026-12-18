@@ -17,6 +17,16 @@ function localDate(options) {
 }
 const stamp = localDate({ month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const clock = localDate({ hour: '2-digit', minute: '2-digit' });
+const fullDate = localDate({ year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+let pluralLang, pluralRules;
+function pluralRule(count) {
+  const lang = locale();
+  if (pluralLang !== lang) {
+    pluralLang = lang;
+    pluralRules = new Intl.PluralRules(lang);
+  }
+  return pluralRules.select(count);
+}
 const phone = matchMedia('(max-width: 760px)');
 
 // A dialog can restore focus to its opener and WebKit can keep treating
@@ -260,22 +270,24 @@ const errors = {
 
 // Reuse only revalidated snapshots. Keep mutable reaction and deletion
 // updates in the view, never in the serialized page retained by this tab.
-const pageCache = new Map(), fileCache = new Map();
+// Split thumbnails from full attachments so large downloads never evict thumbnails.
+const pageCache = new Map(), thumbCache = new Map(), fullFileCache = new Map();
 let cacheEpoch = 0;
 function dropCache() {
   ++cacheEpoch;
   pageCache.clear();
-  fileCache.clear();
+  thumbCache.clear();
+  fullFileCache.clear();
 }
 function viewer() {
   return { id: me.id, role: me.role, generation: me.generation };
 }
-function rememberPrivate(cache, key, value, size, budget) {
+function rememberPrivate(cache, key, value, size, budget, maxEntries = 64) {
   cache.delete(key);
   cache.set(key, { ...value, size });
   let used = 0;
   for (const item of cache.values()) used += item.size;
-  while (used > budget || cache.size > 64) {
+  while (used > budget || cache.size > maxEntries) {
     const oldest = cache.keys().next().value;
     used -= cache.get(oldest).size;
     cache.delete(oldest);
@@ -283,10 +295,11 @@ function rememberPrivate(cache, key, value, size, budget) {
 }
 
 async function readPage(args) {
-  const key = JSON.stringify(args);
+  const scope = viewer();
+  const key = JSON.stringify([scope.id, scope.role, scope.generation, args]);
   const saved = pageCache.get(key), epoch = cacheEpoch;
   const result = await api('chat_read', {
-    ...args, cache: { ...viewer(), revision: saved?.revision }
+    ...args, cache: { ...scope, revision: saved?.revision }
   });
   if (epoch !== cacheEpoch) throw new Error('expired');
   if (result.not_modified === true) {
@@ -3290,12 +3303,13 @@ async function fileBytes(file, seq, thumbnail = false) {
   const expected = thumbnail ? file.thumbnail : file;
   const max = thumbnail ? 32768 : BYTE_LIMIT;
   if (!Number.isInteger(expected.size) || expected.size <= 0 || expected.size > max) throw new Error('size');
-  const key = JSON.stringify([file.id, thumbnail, expected.sha256, expected.mime, expected.size, file.previewable]);
-  const saved = fileCache.get(key), epoch = cacheEpoch;
+  const scope = viewer();
+  const cache = thumbnail ? thumbCache : fullFileCache;
+  const key = JSON.stringify([scope.id, scope.role, scope.generation, file.id, thumbnail, expected.sha256, expected.mime, expected.size, file.previewable]);
+  const saved = cache.get(key), epoch = cacheEpoch;
   const chunked = !thumbnail && file.part_bytes !== undefined;
   if (chunked ? file.part_bytes !== PART_BYTES : expected.size > MiB) return;
   const step = chunked ? PART_BYTES : expected.size;
-  const scope = viewer();
   let bytes;
   for (let offset = 0; offset < expected.size; offset += step) {
     const part = chunked ? offset / step : undefined;
@@ -3306,8 +3320,8 @@ async function fileBytes(file, seq, thumbnail = false) {
     if (epoch !== cacheEpoch) return;
     if (data.not_modified === true) {
       if (!saved || file.id !== data.id || expected.sha256 !== data.revision) return;
-      fileCache.delete(key);
-      fileCache.set(key, saved);
+      cache.delete(key);
+      cache.set(key, saved);
       return saved.bytes;
     }
     const length = Math.min(step, expected.size - offset);
@@ -3322,7 +3336,9 @@ async function fileBytes(file, seq, thumbnail = false) {
   }
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   if (epoch !== cacheEpoch || Array.from(digest, b => b.toString(16).padStart(2, '0')).join('') !== expected.sha256) return;
-  if (bytes.byteLength <= 8 * MiB) rememberPrivate(fileCache, key, { bytes, seq }, bytes.byteLength, 8 * MiB);
+  const budget = thumbnail ? Math.round(2.5 * MiB) : Math.round(5.5 * MiB);
+  const maxEntries = thumbnail ? 96 : 32;
+  if (bytes.byteLength <= budget) rememberPrivate(cache, key, { bytes, seq }, bytes.byteLength, budget, maxEntries);
   return bytes;
 }
 
@@ -3422,6 +3438,7 @@ function attachments(view, files, seq) {
         open.dataset.fileId = file.id;
         open.textContent = t("attachment.openImage");
         const record = view.thumbnails.get(file.id) || { file, seq };
+        if (record.button && record.button !== open) visibleThumbnails.unobserve(record.button);
         record.button = open;
         record.visible = false;
         view.thumbnails.set(file.id, record);
@@ -3653,7 +3670,7 @@ function updateReactions(view, msg, root = $('msg-' + msg.seq), changed) {
     const pressed = String(mine(reaction));
     if (chip.getAttribute('aria-pressed') !== pressed) chip.setAttribute('aria-pressed', pressed);
     const people = whoReacted(reaction);
-    const label = t(new Intl.PluralRules(locale()).select(count) === 'one'
+    const label = t(pluralRule(count) === 'one'
       ? "message.reactionPeople.one" : "message.reactionPeople", { emoji, count: number(count), names: people });
     if (chip.title !== people) chip.title = people;
     if (chip.getAttribute('aria-label') !== label) chip.setAttribute('aria-label', label);
@@ -4406,7 +4423,8 @@ function applyDeletions(seqs) {
   postDeletion.reconcile(seqs);
   if ([...seqs].some(seq => active?.entries.get(seq)?.kind === 'text') ||
       [...pageCache.values()].some(page => page.seqs.some(seq => seqs.has(seq))) ||
-      [...fileCache.values()].some(file => seqs.has(file.seq))) dropCache();
+      [...thumbCache.values()].some(file => seqs.has(file.seq)) ||
+      [...fullFileCache.values()].some(file => seqs.has(file.seq))) dropCache();
   const view = active;
   const results = $('results');
   const previous = results.childElementCount;
@@ -4421,6 +4439,19 @@ function applyDeletions(seqs) {
     }
   }
   if (!view?.loaded) return;
+  let needsDomUpdate = seqs.has(view.previewSeq);
+  if (!needsDomUpdate) {
+    for (const seq of seqs) {
+      const msg = view.entries.get(seq);
+      if (msg && msg.kind !== 'deleted') { needsDomUpdate = true; break; }
+    }
+  }
+  if (!needsDomUpdate) {
+    for (const msg of view.entries.values()) {
+      if (msg.reference && !msg.reference.deleted && seqs.has(msg.reference.seq)) { needsDomUpdate = true; break; }
+    }
+  }
+  if (!needsDomUpdate) return;
   const feed = $('feed'), top = feed.getBoundingClientRect().top;
   const anchor = [...all('#messages article')].find(row => row.getBoundingClientRect().bottom > top);
   const y = anchor?.getBoundingClientRect().top;
@@ -4478,7 +4509,7 @@ function localizePost(article, msg, view) {
   if (date) {
     const when = new Date(msg.created_at);
     date.textContent = clock.format(when);
-    date.title = when.toLocaleString(locale()) + ' · #' + msg.seq;
+    date.title = fullDate.format(when) + ' · #' + msg.seq;
   }
   const deleted = article.querySelector('.deleted-label');
   if (deleted) {
@@ -4505,9 +4536,10 @@ function populatePost(article, msg, view) {
   const avatar = portrait(msg.author.id, !!view.archive);
   const entry = el('div', 'entry');
   const meta = el('div', 'meta');
-  const date = el('time', '', clock.format(new Date(msg.created_at)));
+  const when = new Date(msg.created_at);
+  const date = el('time', '', clock.format(when));
   date.dateTime = msg.created_at;
-  date.title = new Date(msg.created_at).toLocaleString(locale()) + ' · #' + msg.seq;
+  date.title = fullDate.format(when) + ' · #' + msg.seq;
   const id = handle(msg.author);
   const mentionable = !own && msg.kind === 'text' && canWrite(view.room);
   meta.append(nameLabel(msg.author), mentionable ? authorMentionButton(view, msg, id) : id, date);
@@ -4724,7 +4756,7 @@ function feedBox() {
   const feed = $('feed');
   return [feed.clientWidth, feed.clientHeight, feed.scrollHeight].join(':');
 }
-$('feed').onscroll = () => {
+$('feed').addEventListener('scroll', () => {
   if (!active?.loaded) return;
   scheduleReads();
   syncLatest();
@@ -4737,7 +4769,7 @@ $('feed').onscroll = () => {
   if (active.following && active.box !== feedBox()) return;
   active.following = atBottom() && !active.historical;
   if (active.following) void run(() => mark(active));
-};
+}, { passive: true });
 // Track the intent to follow before a keyboard, notice or multi-line draft
 // shrinks the feed. Reading earlier messages must never jump to the end.
 const followLayout = new ResizeObserver(() => {
@@ -4801,9 +4833,9 @@ function renderWindow(view, items) {
   dismissSwipe();
   stopReplyGesture();
   const live = new Set(items.flatMap(m => (m.attachments || []).map(f => f.id)));
-  visibleThumbnails.disconnect();
   for (const [id, record] of view.thumbnails) {
     if (live.has(id)) continue;
+    if (record.button) visibleThumbnails.unobserve(record.button);
     release(record.url);
     view.thumbnails.delete(id);
   }
@@ -4816,6 +4848,11 @@ function renderWindow(view, items) {
   if (!chosen || chosen.kind === 'deleted') closeEmojiDialog(view);
   view.first = items[0]?.seq;
   view.last = items.at(-1)?.seq || 0;
+  const prevRows = view.rowCache || new Map();
+  const nextRows = new Map();
+  const prevDates = view.dateCache || new Map();
+  const nextDates = new Map();
+  const writable = canWrite(view.room);
   const visible = [];
   const speakers = new Map();
   const deleted = new Set();
@@ -4824,16 +4861,29 @@ function renderWindow(view, items) {
     if (msg.kind === 'deleted') deleted.add(msg.seq);
     if (msg.reference?.deleted) deleted.add(msg.reference.seq);
     const date = new Date(msg.created_at);
-    if (day !== date.toDateString()) {
-      day = date.toDateString();
-      visible.push({ key: 'date-' + day, kind: 'date', date });
+    const dayKey = date.toDateString();
+    if (day !== dayKey) {
+      day = dayKey;
+      const dateRow = prevDates.get(dayKey) || { key: 'date-' + dayKey, kind: 'date', date };
+      nextDates.set(dayKey, dateRow);
+      visible.push(dateRow);
     }
-    visible.push({ key: 'message-' + msg.seq, kind: 'message', seq: msg.seq, authorId: msg.author.id,
-      own: msg.author.id === me.id, visibleAuthor: msg.kind === 'text', post: msg, view });
+    const own = msg.author.id === me.id;
+    const visibleAuthor = msg.kind === 'text';
+    const prev = prevRows.get(msg.seq);
+    const row = prev && prev.post === msg && prev.view === view &&
+      prev.own === own && prev.visibleAuthor === visibleAuthor && prev.writable === writable
+      ? prev
+      : { key: 'message-' + msg.seq, kind: 'message', seq: msg.seq, authorId: msg.author.id,
+          own, visibleAuthor, writable, post: msg, view };
+    nextRows.set(msg.seq, row);
+    visible.push(row);
     const speaker = speakers.get(msg.author.id) || { person: msg.author, count: 0 };
     ++speaker.count;
     speakers.set(msg.author.id, speaker);
   }
+  view.rowCache = nextRows;
+  view.dateCache = nextDates;
   feedView.show(visible);
   if (!view.archive) {
     postDeletion.reconcile(deleted);
@@ -8491,12 +8541,12 @@ async function start() {
     if (first?.rooms && !first.rooms_overflow) {
       acceptDeltaRooms(first.rooms, true);
       roomsRevision = first.rooms_revision;
-    } else if (first?.rooms_overflow===true) {
+    } else if (first?.rooms_overflow === true) {
       // The one consolidated snapshot identified this explicit large-view
       // case. Read the authorized room list once without retrying v3.
-      const roomList=await api('chat_list_rooms',{viewer:viewer()});
-      if (session!==sessionVersion || !me) return;
-      acceptDeltaRooms(roomList,true);
+      const roomList = await api('chat_list_rooms', { viewer: viewer() });
+      if (session !== sessionVersion || !me) return;
+      acceptDeltaRooms(roomList, true);
     } else await run(refresh);
     if (session !== sessionVersion || !me) return;
     // An already-open older build may still have saved a room before reloading
@@ -8933,9 +8983,11 @@ function growComposer() {
   const textScroll = field.scrollTop;
   const oldHeight = field.clientHeight;
   field.style.height = 'auto';
-  field.style.height = field.scrollHeight + 'px';
+  const nextHeight = field.scrollHeight;
+  field.style.height = nextHeight + 'px';
+  const changed = nextHeight !== oldHeight;
   if (document.activeElement === field && field.selectionStart === field.value.length &&
-      (field.clientHeight !== oldHeight || candidates.length)) field.scrollTop = field.scrollHeight;
+      (changed || candidates.length)) field.scrollTop = nextHeight;
   else if (textScroll) field.scrollTop = textScroll;
   if (wasFollowing) $('feed').scrollTop = $('feed').scrollHeight;
 }

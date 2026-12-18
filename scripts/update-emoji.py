@@ -2,12 +2,76 @@
 """Regenerate the vendored keyboard and Rust allowlist. Not run at build time."""
 import hashlib
 import json
+import sys
 from pathlib import Path
 from urllib.request import urlopen
 
 VENDOR = Path(__file__).resolve().parents[1] / "web" / "vendor"
 UNICODE = "https://www.unicode.org/"
 CLDR = "https://raw.githubusercontent.com/unicode-org/cldr-json/49.0.0/cldr-json/"
+
+TONES_JA = ("薄い肌色", "やや薄い肌色", "中間の肌色", "やや濃い肌色", "濃い肌色")
+TONES_EN = ("light skin tone", "medium-light skin tone", "medium skin tone", "medium-dark skin tone", "dark skin tone")
+JA_TONE = {name: i for i, name in enumerate(TONES_JA)}
+EN_TONE = {name: i for i, name in enumerate(TONES_EN)}
+
+
+def compact_search(search):
+    """Deduplicate skin-tone and derived variants against their base emoji entry."""
+    all_entries = {}
+    by_name = {}
+    for entries in search.values():
+        for entry in entries:
+            if isinstance(entry[1], int):
+                return search  # already compacted
+            idx, label, eng, words = entry
+            all_entries[idx] = (label, eng, words)
+            by_name.setdefault((label, eng), idx)
+
+    compacted = {}
+    for group, entries in search.items():
+        out = []
+        for idx, label, eng, words in entries:
+            base_idx = None
+            sl = se = ""
+            if ": " in label and ": " in eng:
+                for splitter in (lambda s: s.rsplit(": ", 1), lambda s: s.split(": ", 1)):
+                    bl, cand_sl = splitter(label)
+                    be, cand_se = splitter(eng)
+                    cand = by_name.get((bl, be))
+                    if cand is not None and cand != idx:
+                        base_idx, sl, se = cand, cand_sl, cand_se
+                        break
+            if base_idx is not None:
+                bl, be, bw = all_entries[base_idx]
+                w_tokens = words.split()
+                w_set = set(w_tokens)
+                b_set = set(bw.split())
+                if b_set.issubset(w_set):
+                    extra_tokens = [w for w in w_tokens if w not in b_set]
+                    base_name_toks = set((bl + " " + be).split())
+                    has_base_names = base_name_toks.issubset(w_set | set((label + " " + eng).split()))
+                    if has_base_names and sl in JA_TONE and se in EN_TONE and JA_TONE[sl] == EN_TONE[se]:
+                        tone_toks = set((sl + " " + se).split()) | base_name_toks
+                        if not any(w not in tone_toks for w in extra_tokens):
+                            out.append([idx, base_idx, JA_TONE[sl]])
+                            continue
+                    sl_parts = sl.split(" ")
+                    se_parts = se.split(", ")
+                    if (has_base_names and len(sl_parts) == 2 and len(se_parts) == 2 and
+                            sl_parts[0] in JA_TONE and sl_parts[1] in JA_TONE and
+                            se_parts[0] in EN_TONE and se_parts[1] in EN_TONE and
+                            JA_TONE[sl_parts[0]] == EN_TONE[se_parts[0]] and
+                            JA_TONE[sl_parts[1]] == EN_TONE[se_parts[1]]):
+                        tone_toks = set((sl + " " + se.replace(",", "")).split()) | base_name_toks
+                        if not any(w not in tone_toks for w in extra_tokens):
+                            out.append([idx, base_idx, JA_TONE[sl_parts[0]], JA_TONE[sl_parts[1]]])
+                            continue
+                    out.append([idx, base_idx, sl, se, " ".join(extra_tokens)])
+                    continue
+            out.append([idx, label, eng, words])
+        compacted[group] = out
+    return compacted
 
 
 def read(url, expected):
@@ -67,8 +131,14 @@ def main():
 
     (VENDOR / "unicode-LICENSE.txt").write_text(license_text, encoding="utf-8")
     write("emoji-18.json", palette)
-    write("emoji-search-18.json", search)
+    write("emoji-search-18.json", compact_search(search))
 
 
 if __name__ == "__main__":
-    main()
+    if "--compact" in sys.argv[1:]:
+        path = VENDOR / "emoji-search-18.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        compacted = compact_search(data)
+        path.write_text(json.dumps(compacted, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+    else:
+        main()

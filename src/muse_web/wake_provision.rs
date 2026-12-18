@@ -88,14 +88,7 @@ impl Call<'_> {
         Ok(())
     }
 
-    fn auto_job(&self, p: &InstallScope<'_>, invite: &str) -> Result<V> {
-        if !p.provision_enabled || !exact_id(invite) {
-            return Err(UNAUTH);
-        }
-        let i = self.product_muse_install_current(p)?;
-        if self.state()?["paused"] == true {
-            return Err(CONFLICT);
-        }
+    fn auto_job_for(&self, p: &InstallScope<'_>, install_gen: &V, invite: &str) -> Result<V> {
         self.db.query("SELECT j.*,x.permission,x.after_seq FROM muse_wake_provision_jobs j
             JOIN muse_wake_room_invites x ON x.generation=j.invite_id AND x.agent_id=j.agent_id AND x.room_id=j.room_id
             JOIN inbox_channels c ON c.channel_id=j.channel_id AND c.agent_id=j.agent_id AND c.room_id=j.room_id
@@ -105,13 +98,22 @@ impl Call<'_> {
               AND ((j.done=0 AND x.channel_id IS NULL) OR (j.done=1 AND x.channel_id=j.channel_id
                 AND EXISTS(SELECT 1 FROM muse_service_routes s WHERE s.channel_id=j.channel_id
                   AND s.chat_hash=j.candidate_hash AND s.approval=x.approval)))",
-            json!([invite,p.agent,i["generation"]]))?.into_iter().next().ok_or(UNAUTH)
+            json!([invite,p.agent,install_gen]))?.into_iter().next().ok_or(UNAUTH)
     }
 
-    fn product_first_work(&self, job: &V) -> Result<Option<V>> {
-        let epoch = self.state()?["epoch"].clone();
-        let now = self.db.inbox_host().ok_or(NOT_FOUND)?.now_ms;
-        if !job["claim_epoch"].is_null() && job["claim_epoch"] != epoch {
+    fn auto_job(&self, p: &InstallScope<'_>, invite: &str) -> Result<V> {
+        if !p.provision_enabled || !exact_id(invite) {
+            return Err(UNAUTH);
+        }
+        let i = self.product_muse_install_current(p)?;
+        if self.state()?["paused"] == true {
+            return Err(CONFLICT);
+        }
+        self.auto_job_for(p, &i["generation"], invite)
+    }
+
+    fn product_first_work_at(&self, job: &V, epoch: &V, now: i64) -> Result<Option<V>> {
+        if !job["claim_epoch"].is_null() && &job["claim_epoch"] != epoch {
             return Ok(None);
         }
         Ok(self
@@ -137,6 +139,12 @@ impl Call<'_> {
             .next())
     }
 
+    fn product_first_work(&self, job: &V) -> Result<Option<V>> {
+        let epoch = self.state()?["epoch"].clone();
+        let now = self.db.inbox_host().ok_or(NOT_FOUND)?.now_ms;
+        self.product_first_work_at(job, &epoch, now)
+    }
+
     fn product_validate_claim(&self, job: &V) -> Result<()> {
         let state = self.state()?;
         if state["epoch"] != job["claim_epoch"]
@@ -154,10 +162,15 @@ impl Call<'_> {
     }
 
     pub(crate) fn product_provision_jobs(&self, p: &InstallScope<'_>) -> Result<Reply> {
-        self.product_muse_install_current(p)?;
+        let install = self.product_muse_install_current(p)?;
         if !p.provision_enabled {
             return Err(NOT_FOUND);
         }
+        let state = self.state()?;
+        if state["paused"] == true {
+            return Ok(Reply::ok(json!({"jobs":[]})));
+        }
+        let now = self.db.inbox_host().ok_or(NOT_FOUND)?.now_ms;
         let rows = self.db.query(
             "SELECT invite_id FROM muse_wake_provision_jobs
             WHERE agent_id=? AND attempt_id IS NULL ORDER BY invite_id LIMIT 16",
@@ -167,8 +180,13 @@ impl Call<'_> {
             .into_iter()
             .filter(|j| {
                 j["invite_id"].as_str().is_some_and(|id| {
-                    self.auto_job(p, id)
-                        .is_ok_and(|job| self.product_first_work(&job).is_ok_and(|w| w.is_some()))
+                    exact_id(id)
+                        && self
+                            .auto_job_for(p, &install["generation"], id)
+                            .is_ok_and(|job| {
+                                self.product_first_work_at(&job, &state["epoch"], now)
+                                    .is_ok_and(|w| w.is_some())
+                            })
                 })
             })
             .collect::<Vec<_>>();

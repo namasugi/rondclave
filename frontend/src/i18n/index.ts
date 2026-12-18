@@ -54,19 +54,47 @@ export function t(key: MessageKey, variables: Variables = {}): string {
     Object.hasOwn(variables, name) ? String(variables[name]) : match);
 }
 
+let cachedLocale: Locale | undefined;
+let cachedNumberFormat: Intl.NumberFormat | undefined;
+let cachedPluralRules: Intl.PluralRules | undefined;
+const cachedDateFormats = new Map<string, Intl.DateTimeFormat>();
+
+function syncFormatCache(current: Locale) {
+  if (cachedLocale !== current) {
+    cachedLocale = current;
+    cachedNumberFormat = undefined;
+    cachedPluralRules = undefined;
+    cachedDateFormats.clear();
+  }
+}
+
 export function dateTime(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  return new Intl.DateTimeFormat(locale(), options);
+  const current = locale();
+  syncFormatCache(current);
+  const key = JSON.stringify(options);
+  let fmt = cachedDateFormats.get(key);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(current, options);
+    cachedDateFormats.set(key, fmt);
+  }
+  return fmt;
 }
 
 export function number(value: number): string {
-  return new Intl.NumberFormat(locale()).format(value);
+  const current = locale();
+  syncFormatCache(current);
+  cachedNumberFormat ??= new Intl.NumberFormat(current);
+  return cachedNumberFormat.format(value);
 }
 
 export function applyLocaleToDocument() { applyDocumentLocale(locale()); }
 
 export function quantity(key: MessageKey, count: number): string {
+  const current = locale();
+  syncFormatCache(current);
+  cachedPluralRules ??= new Intl.PluralRules(current);
   const singular = (key + ".one") as MessageKey;
-  const template = new Intl.PluralRules(locale()).select(count) === "one" &&
+  const template = cachedPluralRules.select(count) === "one" &&
     Object.hasOwn(en, singular) ? singular : key;
   return t(template, { count: number(count) });
 }

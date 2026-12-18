@@ -1,6 +1,6 @@
 // Optional launcher-only overlay. The existing V2 Connector owns content.
 import { museTarget } from "./muse-web.js";
-import { validOrigin } from "./passkeys.js";
+import { validOrigin } from "./origin.js";
 
 export const WAKE_PATH = "/connectors/muse/wake/v1/";
 export const WAKE_AUTH = "muse_wake_v1";

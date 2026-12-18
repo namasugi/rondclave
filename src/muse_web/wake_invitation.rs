@@ -210,13 +210,13 @@ impl Call<'_> {
         Ok(reply)
     }
 
-    pub(crate) fn product_muse_pin(
+    fn product_muse_pin_for(
         &self,
         p: &InstallScope<'_>,
+        seat: &V,
         channel: &str,
         chat: &str,
     ) -> Result<V> {
-        let seat = self.product_muse_install_current(p)?;
         self.db
             .query(
                 "SELECT x.after_seq AS wake_floor,x.room_id,x.generation,x.channel_id,x.last_seq,x.last_batch,
@@ -238,6 +238,16 @@ impl Call<'_> {
                 current
             })
             .ok_or(UNAUTH)
+    }
+
+    pub(crate) fn product_muse_pin(
+        &self,
+        p: &InstallScope<'_>,
+        channel: &str,
+        chat: &str,
+    ) -> Result<V> {
+        let seat = self.product_muse_install_current(p)?;
+        self.product_muse_pin_for(p, &seat, channel, chat)
     }
 }
 
@@ -336,7 +346,7 @@ impl Call<'_> {
     }
 
     pub(crate) fn product_muse_routes(&self, p: &InstallScope<'_>) -> Result<Reply> {
-        self.product_muse_install_current(p)?;
+        let seat = self.product_muse_install_current(p)?;
         let rows = self.db.query(
             "SELECT x.channel_id,x.chat_hash,x.generation
             FROM muse_wake_room_invites x WHERE x.agent_id=? AND x.channel_id IS NOT NULL
@@ -348,7 +358,7 @@ impl Call<'_> {
             .filter_map(|v| {
                 let channel = v["channel_id"].as_str()?;
                 let chat = v["chat_hash"].as_str()?;
-                self.product_muse_pin(p, channel, chat).ok()?;
+                self.product_muse_pin_for(p, &seat, channel, chat).ok()?;
                 Some(
                     json!({"channel_id":channel,"side_chat_hash":chat,"invite_id":v["generation"]}),
                 )
@@ -396,7 +406,7 @@ impl Call<'_> {
             {
                 return Err(INVALID);
             }
-            let Ok(scope) = self.product_muse_pin(p, channel, chat) else {
+            let Ok(scope) = self.product_muse_pin_for(p, &install, channel, chat) else {
                 continue;
             };
             if scope["generation"] != invitation {

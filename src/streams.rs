@@ -102,14 +102,14 @@ impl Streams {
             return;
         };
         let policy = hub.observer(now);
-        streams.retain(
-            |stream| match policy.signal(&stream.subscriber, change, false) {
-                Signal::Refresh => {
-                    !matches!(stream.tx.try_send(()), Err(TrySendError::Disconnected(_)))
-                }
-                Signal::Skip => true,
-                Signal::Close => false,
-            },
-        );
+        let signals = policy.signal_many(streams.iter().map(|s| &s.subscriber), change, false);
+        let mut sig_iter = signals.into_iter();
+        streams.retain(|stream| match sig_iter.next().unwrap_or(Signal::Skip) {
+            Signal::Refresh => {
+                !matches!(stream.tx.try_send(()), Err(TrySendError::Disconnected(_)))
+            }
+            Signal::Skip => true,
+            Signal::Close => false,
+        });
     }
 }

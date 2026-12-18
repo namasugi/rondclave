@@ -5,6 +5,7 @@ import {
   verifyAuthenticationResponse, verifyRegistrationResponse,
 } from "@simplewebauthn/server";
 import { decodeAttestationObject, decodeClientDataJSON, isoBase64URL } from "@simplewebauthn/server/helpers";
+export { validOrigin } from "./origin.js";
 
 const encoder = new TextEncoder();
 const algorithms = [-7, -257]; // ES256 and RS256 on both hosts
@@ -12,20 +13,6 @@ const denied = () => ({
   status: 401,
   data: { error: { code: "UNAUTHORIZED", message: "Passkey verification failed" } },
 });
-
-export function validOrigin(origin) {
-  if (typeof origin !== "string" || origin.length > 300) return false;
-  try {
-    const url = new URL(origin);
-    const host = url.hostname;
-    return url.protocol === "https:" && url.port !== "0" && url.origin === origin && host.length <= 253
-      && (host === "localhost" || host.includes("."))
-      && !/^[0-9.]+$/.test(host)
-      && host.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label));
-  } catch {
-    return false;
-  }
-}
 
 async function generate(origin, context) {
   const rpID = new URL(origin).hostname;

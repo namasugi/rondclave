@@ -40,30 +40,48 @@ fn optional(v: &V, default: i64) -> Result<i64> {
         number(v)
     }
 }
-pub(super) fn message(v: &V) -> Result<V> {
+pub(super) fn message(mut v: V) -> Result<V> {
     let reference = if v["ref_seq"].is_null() {
         V::Null
     } else {
-        let mut chars = v["ref_body"].as_str().ok_or(DB)?.chars();
-        let body = chars.by_ref().take(240).collect::<String>();
-        let mut reference = json!({"seq":v["ref_seq"],"author":{"id":v["ref_id"],"handle":v["ref_handle"],"display_name":v["ref_name"],"role":v["ref_role"]},
-            "body":body,"truncated":chars.next().is_some()});
+        let (body, truncated) = {
+            let mut chars = v["ref_body"].as_str().ok_or(DB)?.chars();
+            let body = chars.by_ref().take(240).collect::<String>();
+            (body, chars.next().is_some())
+        };
+        let mut reference = json!({"seq":v["ref_seq"].take(),"author":{"id":v["ref_id"].take(),"handle":v["ref_handle"].take(),"display_name":v["ref_name"].take(),"role":v["ref_role"].take()},
+            "body":body,"truncated":truncated});
         if v["ref_kind"] == "deleted" {
             reference["deleted"] = json!(true);
         }
         reference
     };
+    let reply_to = if reference.is_null() {
+        V::Null
+    } else {
+        v["reply_to"].take()
+    };
+    let quote_of = if reference.is_null() {
+        V::Null
+    } else {
+        v["quote_of"].take()
+    };
+    let mentions = list_json(&v["mentions_json"])?;
+    let attachments = list_json(&v["files_json"])?;
+    let reactions = list_json(&v["reactions_json"])?;
+    let created_at = iso(number(&v["created_at"])?)?;
+    let handles = v["handles_json"].take();
     let mut result = json!({
-        "seq":v["seq"],"room_id":v["room_id"],"kind":v["kind"],"body":v["body"],
-        "reply_to":if reference.is_null() {V::Null} else {v["reply_to"].clone()},
-        "quote_of":if reference.is_null() {V::Null} else {v["quote_of"].clone()},"reference":reference,
-        "mentions":list_json(&v["mentions_json"])?,
-        "attachments":list_json(&v["files_json"])?,
-        "reactions":list_json(&v["reactions_json"])?,
-        "created_at":iso(number(&v["created_at"])?)?,
-        "author":{"id":v["author_id"],"handle":v["author_handle"],"display_name":v["display_name"],"kind":v["author_kind"],"role":v["author_role"]}
+        "seq":v["seq"].take(),"room_id":v["room_id"].take(),"kind":v["kind"].take(),"body":v["body"].take(),
+        "reply_to":reply_to,
+        "quote_of":quote_of,"reference":reference,
+        "mentions":mentions,
+        "attachments":attachments,
+        "reactions":reactions,
+        "created_at":created_at,
+        "author":{"id":v["author_id"].take(),"handle":v["author_handle"].take(),"display_name":v["display_name"].take(),"kind":v["author_kind"].take(),"role":v["author_role"].take()}
     });
-    if let Some(handles) = v["handles_json"].as_str() {
+    if let Some(handles) = handles.as_str() {
         result["mention_handles"] = serde_json::from_str(handles).map_err(|_| DB)?;
     }
     Ok(result)
@@ -86,8 +104,8 @@ pub(super) fn page(
             if result.len() == max as usize {
                 return Ok((result, true));
             }
-            let msg = message(&row)?;
-            bytes += msg.to_string().len() + usize::from(!result.is_empty());
+            let msg = message(row)?;
+            bytes += json_byte_len(&msg) + usize::from(!result.is_empty());
             if bytes > BYTE_LIMIT {
                 if result.is_empty() {
                     return Err(Fault("TOO_LONG", "Single message exceeds page budget"));
@@ -111,7 +129,7 @@ impl Call<'_> {
         let mut row = self.db.one(&q, json!([OWNER, seq]))?;
         row["reactions_json"] = V::Null;
         // The empty [] in the skeleton and the outer page brackets cancel.
-        Ok(message(&row)?.to_string().len() + reaction_bytes <= BYTE_LIMIT)
+        Ok(json_byte_len(&message(row)?) + reaction_bytes <= BYTE_LIMIT)
     }
     pub(super) fn head(&self) -> Result<i64> {
         number(
@@ -247,19 +265,19 @@ impl Call<'_> {
             )?
             .is_empty()
         {
-            let prior = self.db.query(&q, json!([id, id, key]))?;
-            let old = prior.first().ok_or(CONFLICT)?;
-            return if old["kind"] == "text" && same(old)? {
+            let old = self
+                .db
+                .query(&q, json!([id, id, key]))?
+                .into_iter()
+                .next()
+                .ok_or(CONFLICT)?;
+            return if old["kind"] == "text" && same(&old)? {
                 message(old)
             } else {
                 Err(CONFLICT)
             };
         }
         self.check_write(id, a, state)?;
-        self.db.one(
-            "SELECT id FROM rooms WHERE id=? AND archived=0",
-            json!([room]),
-        )?;
         if let Some(target) = reply.or(extra.quote) {
             self.db.one(
                 "SELECT m.seq FROM messages m JOIN room_access r ON r.room_id=m.room_id
@@ -269,12 +287,17 @@ impl Call<'_> {
         }
         extra.check_mentions(self.db, room)?;
         if id != OWNER {
-            let last = format!(
-                "{MESSAGE} WHERE m.author_id=? AND m.room_id=? AND m.seq>? ORDER BY m.seq DESC LIMIT 1"
-            );
             if let Some(mut old) = self
                 .db
-                .query(&last, json!([id, id, room, dedup_floor]))?
+                .query(
+                    "SELECT m.room_id,m.body,m.reply_to,x.quote_of,x.mentions_json,x.files_json,ref.seq AS ref_seq
+                     FROM messages m
+                     JOIN room_access acl ON acl.viewer=? AND acl.room_id=m.room_id AND m.seq>acl.since_seq
+                     LEFT JOIN message_features x ON x.seq=m.seq
+                     LEFT JOIN messages ref ON ref.seq=COALESCE(m.reply_to,x.quote_of) AND ref.room_id=m.room_id AND ref.seq>acl.since_seq
+                     WHERE m.author_id=? AND m.room_id=? AND m.seq>? ORDER BY m.seq DESC LIMIT 1",
+                    json!([id, id, room, dedup_floor]),
+                )?
                 .into_iter()
                 .next()
             {
@@ -289,27 +312,25 @@ impl Call<'_> {
                 }
             }
         }
-        self.db.run(
-            "INSERT INTO messages(room_id,author_id,body,reply_to,client_msg_id,created_at) VALUES(?,?,?,?,?,?)",
-            json!([room,id,body,reply,key,self.now]))?;
+        let seq = number(
+            &self.db.one(
+                "INSERT INTO messages(room_id,author_id,body,reply_to,client_msg_id,created_at) VALUES(?,?,?,?,?,?) RETURNING seq",
+                json!([room,id,body,reply,key,self.now]),
+            )?["seq"],
+        )?;
         *cost = 5;
         if !extra.metadata.is_empty() || extra.quote.is_some() || !extra.mentions.is_empty() {
             // Append and all sidecars share one transaction; a failed insert leaves no orphan.
-            let seq = number(
-                &self.db.one(
-                    "SELECT seq FROM messages WHERE author_id=? AND client_msg_id=?",
-                    json!([id, key]),
-                )?["seq"],
-            )?;
             extra.save(self, seq, cost)?;
         }
-        let sent = message(&self.db.one(&q, json!([id, id, key]))?)?;
-        if sent.to_string().len() + 2 > BYTE_LIMIT {
+        let by_seq = format!("{MESSAGE} WHERE m.seq=?");
+        let sent = message(self.db.one(&by_seq, json!([id, seq]))?)?;
+        if json_byte_len(&sent) + 2 > BYTE_LIMIT {
             return Err(Fault("TOO_LONG", "Message metadata too large"));
         }
         // Never enqueue on a chat_send retry. Message and Inbox commit together.
         self.enqueue(&sent, state, cost)?;
-        self.push_message(&sent,cost)?;
+        self.push_message(&sent, cost)?;
         Ok(sent)
     }
     pub(super) fn delete(&self, id: &str, a: &V, state: &V, cost: &mut i64) -> Result<V> {

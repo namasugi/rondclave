@@ -79,13 +79,13 @@ FROM push_jobs j JOIN push_devices d ON d.id=j.device AND d.revision=j.device_re
 JOIN membership h ON h.id=d.actor AND h.role IN ('owner','member') AND h.generation=j.actor_generation
 JOIN identities i ON i.id=h.id AND i.disabled=0
 LEFT JOIN push_preferences p ON p.actor=h.id
-LEFT JOIN room_access a ON a.room_id=j.room_id AND a.viewer=h.id
 LEFT JOIN push_muted_tables mute ON mute.room_id=j.room_id AND mute.actor=h.id
 LEFT JOIN invitations inv ON inv.id=j.invite_id AND inv.expires>?1 AND inv.credential_id IS NOT NULL
 LEFT JOIN management_requests req ON req.id=j.management_id AND req.expires>?1
 WHERE d.expires>?1 AND j.created>?1-86400
 AND (j.categories & COALESCE(p.categories,CASE WHEN h.role='owner' THEN 9 ELSE 1 END))<>0
-AND ((j.room_id IS NOT NULL AND a.room_id IS NOT NULL AND mute.actor IS NULL AND j.seq>a.since_seq
+AND ((j.room_id IS NOT NULL AND mute.actor IS NULL
+       AND EXISTS(SELECT 1 FROM room_access a WHERE a.room_id=j.room_id AND a.viewer=h.id AND j.seq>a.since_seq)
        AND EXISTS(SELECT 1 FROM messages m WHERE m.seq=j.seq AND m.room_id=j.room_id AND m.kind='text'))
      OR (h.role='owner' AND (inv.id IS NOT NULL OR req.id IS NOT NULL)))";
 
@@ -115,10 +115,9 @@ impl Call<'_> {
             json!([id,default_prefs(id),self.random]))
     }
     fn push_cipher(&self) -> Result<Aes256Gcm> {
-        let mut mac =
-            <Hmac<Sha256> as Mac>::new_from_slice(self.owner_hash.as_bytes()).map_err(|_| DB)?;
+        let mut mac = HmacSha256::new(self.owner_hash.as_bytes());
         mac.update(b"rondclave.human-web-push.subscription.v1");
-        Aes256Gcm::new_from_slice(&mac.finalize().into_bytes()).map_err(|_| DB)
+        Aes256Gcm::new_from_slice(&mac.finalize()).map_err(|_| DB)
     }
     fn push_seal(&self, id: &str, s: &V) -> Result<String> {
         let digest = Sha256::digest(format!("rclv.push.nonce.v1:{}", self.random).as_bytes());
@@ -152,23 +151,28 @@ impl Call<'_> {
             .map_err(|_| UNAVAILABLE)?;
         serde_json::from_slice(&text).map_err(|_| DB)
     }
-    fn push_prefs(&self, id: &str) -> Result<(i64, V)> {
+    fn push_prefs_all(&self, id: &str) -> Result<(i64, V, V)> {
         let row = self.db.query(
-            "SELECT categories,revision FROM push_preferences WHERE actor=?",
+            "SELECT categories,revision,device_revision FROM push_preferences WHERE actor=?",
             json!([id]),
         )?;
-        Ok(row.first().map_or((default_prefs(id), V::Null), |r| {
+        Ok(row.first().map_or((default_prefs(id), V::Null, json!("")), |r| {
             (
                 r["categories"].as_i64().unwrap_or(default_prefs(id)),
                 r["revision"]
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .map_or(V::Null, |s| json!(s)),
+                r["device_revision"].clone(),
             )
         }))
     }
+    fn push_prefs(&self, id: &str) -> Result<(i64, V)> {
+        let (prefs, revision, _) = self.push_prefs_all(id)?;
+        Ok((prefs, revision))
+    }
     fn push_config_view(&self, id: &str, device: Option<&str>) -> Result<V> {
-        let (prefs, revision) = self.push_prefs(id)?;
+        let (prefs, revision, device_revision) = self.push_prefs_all(id)?;
         let expires = if let Some(key) = device {
             self.db
                 .query(
@@ -182,7 +186,7 @@ impl Call<'_> {
         };
         Ok(
             json!({"available":self.db.push_available(),"device_active":expires.is_some(),"device_expires":expires,
-            "revision":revision,"device_revision":self.push_device_revision(id)?,"mentions":prefs&MENTION!=0,"replies":prefs&REPLY!=0,"posts":prefs&POSTS!=0,
+            "revision":revision,"device_revision":device_revision,"mentions":prefs&MENTION!=0,"replies":prefs&REPLY!=0,"posts":prefs&POSTS!=0,
             "approvals":id==OWNER && prefs&APPROVAL!=0,"can_approve":id==OWNER}),
         )
     }
@@ -436,22 +440,25 @@ impl Call<'_> {
         if !self.db.push_available() || msg["kind"] != "text" {
             return Ok(());
         }
+        let has_mentions = i64::from(msg["mentions"].as_array().is_some_and(|m| !m.is_empty()));
         let rows=self.db.query(
-            "SELECT d.id,d.revision,h.generation,
-              (CASE WHEN EXISTS(SELECT 1 FROM json_each(f.mentions_json) WHERE value=h.id) THEN 1 ELSE 0 END
-              | CASE WHEN p.author_id=h.id AND p.seq>a.since_seq AND p.kind='text' THEN 2 ELSE 0 END
-              | CASE WHEN sender.role IN ('owner','member') THEN 4 ELSE 0 END) AS reasons
-             FROM messages m JOIN membership sender ON sender.id=m.author_id
-             JOIN room_access a ON a.room_id=m.room_id AND a.since_seq<m.seq AND a.viewer<>m.author_id
-             JOIN membership h ON h.id=a.viewer AND h.role IN ('owner','member')
-             JOIN push_devices d ON d.actor=h.id AND d.expires>?2
-             LEFT JOIN push_preferences cfg ON cfg.actor=h.id
-             LEFT JOIN push_muted_tables mute ON mute.actor=h.id AND mute.room_id=a.room_id
-             LEFT JOIN message_features f ON f.seq=m.seq
-             LEFT JOIN messages p ON p.seq=m.reply_to AND p.room_id=m.room_id
-             WHERE m.seq=?1 AND mute.actor IS NULL
-             AND (reasons & COALESCE(cfg.categories,CASE WHEN h.role='owner' THEN 9 ELSE 1 END))<>0
-             ORDER BY d.id LIMIT 64",json!([msg["seq"],self.now]))?;
+            "SELECT id,revision,generation,reasons FROM (
+              SELECT d.id,d.revision,h.generation,
+                COALESCE(cfg.categories,CASE WHEN h.role='owner' THEN 9 ELSE 1 END) AS cats,
+                (CASE WHEN ?3=1 AND EXISTS(SELECT 1 FROM json_each(f.mentions_json) WHERE value=h.id) THEN 1 ELSE 0 END
+                | CASE WHEN p.author_id=h.id AND p.seq>a.since_seq AND p.kind='text' THEN 2 ELSE 0 END
+                | CASE WHEN sender.role IN ('owner','member') THEN 4 ELSE 0 END) AS reasons
+               FROM messages m JOIN membership sender ON sender.id=m.author_id
+               JOIN room_access a ON a.room_id=m.room_id AND a.since_seq<m.seq AND a.viewer<>m.author_id
+               JOIN membership h ON h.id=a.viewer AND h.role IN ('owner','member')
+               JOIN push_devices d ON d.actor=h.id AND d.expires>?2
+               LEFT JOIN push_preferences cfg ON cfg.actor=h.id
+               LEFT JOIN push_muted_tables mute ON mute.actor=h.id AND mute.room_id=a.room_id
+               LEFT JOIN message_features f ON f.seq=m.seq
+               LEFT JOIN messages p ON p.seq=m.reply_to AND p.room_id=m.room_id
+               WHERE m.seq=?1 AND mute.actor IS NULL
+             ) WHERE (reasons & cats)<>0
+             ORDER BY id LIMIT 64",json!([msg["seq"],self.now,has_mentions]))?;
         self.push_jobs(
             &rows,
             msg["room_id"].clone(),
@@ -486,8 +493,12 @@ impl Call<'_> {
             return Ok(());
         }
         self.db.run(
-            "DELETE FROM push_jobs WHERE created<=? OR (attempted=0 AND created<=?)",
-            json!([self.now - TICKET_TTL, self.now - DELIVERY_TTL]),
+            "DELETE FROM push_jobs WHERE attempted=1 AND created<=?",
+            json!([self.now - TICKET_TTL]),
+        )?;
+        self.db.run(
+            "DELETE FROM push_jobs WHERE attempted=0 AND created<=?",
+            json!([self.now - DELIVERY_TTL.min(TICKET_TTL)]),
         )?;
         let approval = room.is_null();
         let max = if approval {

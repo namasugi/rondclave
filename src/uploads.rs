@@ -2,7 +2,7 @@
 //! Never concatenate an original in the Hub or accept a client-computed digest.
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use sha2_stream::{
+use sha2::{
     digest::common::hazmat::{SerializableState, SerializedState},
     Digest as StreamDigest, Sha256 as StreamHash,
 };

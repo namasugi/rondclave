@@ -43,14 +43,18 @@ export function pushConfig(env) {
   } catch { return null; }
 }
 
-export function checkPushSubscription(s) {
+function checkSubscription(s, parsedUrl) {
   try {
-    if (!s || Object.keys(s).sort().join(",") !== "auth,endpoint,expires,p256dh" || !pushEndpoint(s.endpoint))
+    if (!s || Object.keys(s).sort().join(",") !== "auth,endpoint,expires,p256dh" || !(parsedUrl || pushEndpoint(s.endpoint)))
       return false;
     const p = dec(s.p256dh), a = dec(s.auth);
     return p.length === 65 && p[0] === 4 && a.length === 16 &&
       (s.expires === null || Number.isSafeInteger(s.expires) && s.expires > 0);
   } catch { return false; }
+}
+
+export function checkPushSubscription(s) {
+  return checkSubscription(s, null);
 }
 
 async function mac(key, data) {
@@ -77,12 +81,41 @@ export async function pushCiphertext(subscription, plaintext, material = {}) {
   return concat(salt,Uint8Array.of(0,0,16,0,sender.length),sender,record);
 }
 
+const vapidKeyCache = new WeakMap();
+const vapidHeaderCache = new WeakMap();
+const VAPID_JWT_HEAD = b64(bytes('{"typ":"JWT","alg":"ES256"}'));
+
+function vapidKey(cfg) {
+  let promise = vapidKeyCache.get(cfg);
+  if (!promise) {
+    promise = crypto.subtle.importKey("jwk", cfg.jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"])
+      .catch(e => { if (vapidKeyCache.get(cfg) === promise) vapidKeyCache.delete(cfg); throw e; });
+    vapidKeyCache.set(cfg, promise);
+  }
+  return promise;
+}
+
 async function vapid(url, cfg, now) {
-  const key = await crypto.subtle.importKey("jwk",cfg.jwk,{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);
-  const base = b64(bytes('{"typ":"JWT","alg":"ES256"}')) + "." +
-    b64(bytes(JSON.stringify({aud:url.origin,exp:Math.floor(now/1000)+3600,sub:cfg.subject})));
-  const signature = new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},key,bytes(base)));
-  return `vapid t=${base}.${b64(signature)}, k=${cfg.publicKey}`;
+  const nowSec = Math.floor(now / 1000);
+  let byOrigin = vapidHeaderCache.get(cfg);
+  const cached = byOrigin?.get(url.origin);
+  if (cached && nowSec >= cached.iat && cached.exp - nowSec > 600) {
+    return cached.header;
+  }
+  const key = await vapidKey(cfg);
+  const exp = nowSec + 3600;
+  const base = VAPID_JWT_HEAD + "." +
+    b64(bytes(JSON.stringify({ aud: url.origin, exp, sub: cfg.subject })));
+  const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, bytes(base)));
+  const header = `vapid t=${base}.${b64(signature)}, k=${cfg.publicKey}`;
+  if (!byOrigin) {
+    byOrigin = new Map();
+    vapidHeaderCache.set(cfg, byOrigin);
+  } else if (byOrigin.size >= 16) {
+    byOrigin.clear();
+  }
+  byOrigin.set(url.origin, { iat: nowSec, exp, header });
+  return header;
 }
 
 // Exactly one generic encrypted click ticket, with no room/identity data sent
@@ -90,7 +123,7 @@ async function vapid(url, cfg, now) {
 export async function deliverHumanPush(job, cfg, {send=fetch, now=Date.now(), clock=Date.now, consent=()=>true}={}) {
   const subscription = job?.subscription;
   const url = pushEndpoint(subscription?.endpoint);
-  if (!cfg || !url || !checkPushSubscription(subscription) || !/^[a-f0-9]{64}$/.test(job.ticket || "")) return "reject";
+  if (!cfg || !url || !checkSubscription(subscription, url) || !/^[a-f0-9]{64}$/.test(job.ticket || "")) return "reject";
   try {
     const body = await pushCiphertext(subscription,bytes(JSON.stringify({v:1,ticket:job.ticket})));
     const authorization=await vapid(url,cfg,now);

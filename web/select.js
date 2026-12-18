@@ -360,18 +360,26 @@
     }
     draw(entries[active]?.option);
   }).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+  let messagesHost = null;
   new MutationObserver(records => {
+    if (!messagesHost?.isConnected) messagesHost = document.getElementById('messages');
     for (const change of records) {
-      if (change.target instanceof HTMLFieldSetElement && change.type === 'attributes') {
-        for (const field of change.target.querySelectorAll('select')) {
-          const record = enhanced.get(field);
-          if (record) refresh(record);
+      if (change.type === 'attributes') {
+        if (change.target instanceof HTMLFieldSetElement) {
+          for (const field of change.target.querySelectorAll('select')) {
+            const record = enhanced.get(field);
+            if (record) refresh(record);
+          }
         }
+        continue;
       }
+      if (messagesHost && (change.target === messagesHost || messagesHost.contains(change.target))) continue;
       for (const node of change.addedNodes) {
         if (!(node instanceof Element)) continue;
         if (node instanceof HTMLSelectElement) install(node);
-        else for (const field of node.querySelectorAll('select')) install(field);
+        else if (node.childElementCount) {
+          for (const field of node.querySelectorAll('select')) install(field);
+        }
       }
     }
     if (current && !current.record.trigger.isConnected) close();

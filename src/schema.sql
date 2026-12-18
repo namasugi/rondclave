@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS messages (
   body TEXT NOT NULL, reply_to INTEGER REFERENCES messages(seq), client_msg_id TEXT NOT NULL,
   created_at INTEGER NOT NULL, UNIQUE(author_id,client_msg_id)
 );
-CREATE INDEX IF NOT EXISTS messages_room_seq ON messages(room_id,seq);
+DROP INDEX IF EXISTS messages_room_seq;
+CREATE INDEX IF NOT EXISTS messages_room_seq_meta ON messages(room_id,seq,kind,author_id);
 CREATE INDEX IF NOT EXISTS messages_author_room ON messages(author_id,room_id,seq);
 CREATE TABLE IF NOT EXISTS owner_read(room_id TEXT PRIMARY KEY REFERENCES rooms(id), last_seq INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
@@ -257,6 +258,7 @@ CREATE TABLE IF NOT EXISTS management_requests (
   UNIQUE(agent_id,action,args)
 );
 CREATE INDEX IF NOT EXISTS management_requests_agent ON management_requests(agent_id,expires);
+CREATE INDEX IF NOT EXISTS management_requests_expiry ON management_requests(expires);
 CREATE TABLE IF NOT EXISTS management_audit (
   seq INTEGER PRIMARY KEY,
   actor_id TEXT NOT NULL,

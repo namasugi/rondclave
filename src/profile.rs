@@ -154,35 +154,39 @@ impl Call<'_> {
     }
 
     pub(super) fn agent_records(&self) -> Result<V> {
-        let mut rows = self.db.query(
+        let hosted = self.db.inbox_host().is_some();
+        let sql = if hosted {
+            "SELECT i.id,i.display_name,i.kind,i.disabled,i.created_at,i.last_seen_at,t.agent_type,
+                EXISTS(SELECT 1 FROM agent_management m WHERE m.agent_id=i.id) AS management_enabled,
+                EXISTS(SELECT 1 FROM room_agent_keys k WHERE k.agent_id=i.id) AS room_key,
+                EXISTS(SELECT 1 FROM remote_mcp_keys k WHERE k.agent_id=i.id) AS remote_key,
+                EXISTS(SELECT 1 FROM inbox_channels c WHERE c.agent_id=i.id) AS subscribed,
+                EXISTS(SELECT 1 FROM inbox_webhooks w WHERE w.agent_id=i.id) AS webhook,
+                EXISTS(SELECT 1 FROM muse_services s WHERE s.agent_id=i.id) AS muse
+             FROM identities i JOIN membership h ON h.id=i.id
+             LEFT JOIN agent_types t ON t.agent_id=i.id WHERE h.role='agent' ORDER BY i.id"
+        } else {
             "SELECT i.id,i.display_name,i.kind,i.disabled,i.created_at,i.last_seen_at,t.agent_type,
                 EXISTS(SELECT 1 FROM agent_management m WHERE m.agent_id=i.id) AS management_enabled,
                 EXISTS(SELECT 1 FROM room_agent_keys k WHERE k.agent_id=i.id) AS room_key,
                 EXISTS(SELECT 1 FROM remote_mcp_keys k WHERE k.agent_id=i.id) AS remote_key
              FROM identities i JOIN membership h ON h.id=i.id
-             LEFT JOIN agent_types t ON t.agent_id=i.id WHERE h.role='agent' ORDER BY i.id",
-            json!([]),
-        )?;
+             LEFT JOIN agent_types t ON t.agent_id=i.id WHERE h.role='agent' ORDER BY i.id"
+        };
+        let mut rows = self.db.query(sql, json!([]))?;
         for row in &mut rows {
             let selected = canonical_agent_type(row).to_string();
-            let hosted = if self.db.inbox_host().is_some() {
-                self.db.one(
-                    "SELECT EXISTS(SELECT 1 FROM inbox_channels WHERE agent_id=?1) AS subscribed,
-                            EXISTS(SELECT 1 FROM inbox_webhooks WHERE agent_id=?1) AS webhook,
-                            EXISTS(SELECT 1 FROM muse_services WHERE agent_id=?1) AS muse
-                        ", json!([row["id"]]),
-                )?
-            } else {
-                V::Null
-            };
             let connections = json!({
                 "http":row["room_key"]==1, "remote":row["remote_key"]==1,
-                "inbox":hosted["subscribed"]==1, "webhook":hosted["webhook"]==1,
-                "muse":hosted["muse"]==1
+                "inbox":hosted && row["subscribed"]==1, "webhook":hosted && row["webhook"]==1,
+                "muse":hosted && row["muse"]==1
             });
             let out = row.as_object_mut().ok_or(DB)?;
             out.remove("room_key");
             out.remove("remote_key");
+            out.remove("subscribed");
+            out.remove("webhook");
+            out.remove("muse");
             out.insert("agent_type".into(), json!(selected));
             out.insert("configured_connections".into(), connections);
         }

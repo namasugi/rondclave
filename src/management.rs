@@ -253,21 +253,25 @@ impl Call<'_> {
     pub(super) fn read_management(&self, a: &V) -> Result<V> {
         fields(a, &[])?;
         let mut pending = self.db.query(
-            "SELECT q.id,q.agent_id,q.action,q.args,q.expires,p.display_name AS manager_name
+            "SELECT q.id,q.agent_id,q.action,q.args,q.expires,p.display_name AS manager_name,
+                    r.name AS _room_name
              FROM management_requests q JOIN public_profiles p ON p.id=q.agent_id
+             LEFT JOIN rooms r ON q.action='room_access'
+               AND r.id=json_extract(q.args,'$.room_id') AND r.archived=0
+               AND NOT EXISTS (SELECT 1 FROM room_lifecycle v WHERE v.room_id=r.id AND v.deleted=1)
              WHERE q.expires>? ORDER BY q.expires,q.id LIMIT 40",
             json!([self.now]),
         )?;
         for request in &mut pending {
             let mut args: V =
                 serde_json::from_str(request["args"].as_str().ok_or(DB)?).map_err(|_| DB)?;
+            let room_name = request
+                .as_object_mut()
+                .ok_or(DB)?
+                .remove("_room_name")
+                .unwrap_or(V::Null);
             if request["action"] == "room_access" {
-                let row = self.db.query(
-                    "SELECT name FROM rooms r WHERE id=? AND archived=0
-                     AND NOT EXISTS (SELECT 1 FROM room_lifecycle v WHERE v.room_id=r.id AND v.deleted=1)",
-                    json!([args["room_id"]]),
-                )?;
-                args["room_name"] = row.first().map(|r| &r["name"]).unwrap_or(&V::Null).clone();
+                args["room_name"] = room_name;
             }
             request["args"] = args;
         }

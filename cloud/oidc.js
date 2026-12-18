@@ -1,18 +1,23 @@
 // Only the operator sets endpoint URLs and client credentials. No discovery,
 // login hint, userinfo lookup, session issuance or account linking here.
 import * as oauth from "oauth4webapi";
+import { callbackPath, callbackResult } from "./origin.js";
+export { callbackPath, callbackResult };
 
-export const callbackPath = "/auth/sso/callback";
 const bad = () => { throw new Error("SSO unavailable"); };
 const limit = 256 * 1024;
 const utf8 = new TextEncoder();
 const loopback = host => ["localhost", "127.0.0.1", "[::1]"].includes(host);
 const fields = ["id", "label", "issuer", "authorization_endpoint", "token_endpoint",
   "jwks_uri", "client_id", "client_secret"];
+let cachedRaw, cachedOrigin, cachedProviders;
 
 function providers(env) {
   const raw = env.RCLV_OIDC_PROVIDERS;
   if (!raw) return [];
+  if (typeof raw === "string" && raw === cachedRaw && env.RCLV_ORIGIN === cachedOrigin) {
+    return cachedProviders;
+  }
   const list = typeof raw === "string" ? JSON.parse(raw) : raw;
   if (!Array.isArray(list) || list.length > 8) bad();
   const local = new URL(env.RCLV_ORIGIN).hostname === "localhost";
@@ -32,6 +37,11 @@ function providers(env) {
           (loopback(url.hostname) && !local) ||
           !(url.protocol === "https:" || (url.protocol === "http:" && local && loopback(url.hostname) && url.port))) bad();
     }
+  }
+  if (typeof raw === "string") {
+    cachedRaw = raw;
+    cachedOrigin = env.RCLV_ORIGIN;
+    cachedProviders = list;
   }
   return list;
 }
@@ -56,16 +66,24 @@ async function boundedFetch(url, init) {
   const res = await fetch(url, { ...init, signal: AbortSignal.timeout(8000), redirect: "manual" });
   if (res.status !== 200 || !res.body || Number(res.headers.get("Content-Length")) > limit) bad();
   let used = 0;
-  const body = new Uint8Array(limit);
+  const chunks = [];
   const reader = res.body.getReader();
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     if (value.length + used > limit) { await reader.cancel(); bad(); }
-    body.set(value, used);
+    chunks.push(value);
     used += value.length;
   }
-  return new Response(body.subarray(0, used), {
+  let body;
+  if (chunks.length === 1) {
+    body = chunks[0];
+  } else {
+    body = new Uint8Array(used);
+    let offset = 0;
+    for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.length; }
+  }
+  return new Response(body, {
     headers: { "Content-Type": res.headers.get("Content-Type") ?? "" },
   });
 }
@@ -99,10 +117,6 @@ async function exchange(origin, p, record, params, verifiedState, requireIssuer)
     email: typeof claims.email === "string" ? claims.email : null,
     email_verified: claims.email_verified === true,
   };
-}
-
-export function callbackResult(headers, fragment = "error=sso") {
-  return new Response(null, { status: 303, headers: { ...headers, Location: "/invite#" + fragment } });
 }
 
 export async function handleSSO(env, input, step, headers, random) {

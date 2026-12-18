@@ -1,7 +1,7 @@
 // The normal Muse connection has separate credentials/capabilities from the
 // older test listener and from the provider's read/write V2 connector.
 import { museRegularTarget, REGULAR_ROOT } from "./muse-web.js";
-import { validOrigin } from "./passkeys.js";
+import { validOrigin } from "./origin.js";
 
 export const PRODUCT_PATH = "/connectors/muse/wake/v2/";
 export const PRODUCT_TAG = "muse-wake-v2";

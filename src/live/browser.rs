@@ -296,7 +296,7 @@ impl Call<'_> {
                 out["room_updates"] = self.browser_room(id, room)?;
                 if selected == Some(room) {
                     let sql = format!("{} WHERE m.room_id=?2 AND m.seq=?3", chat::MESSAGE);
-                    out["message"] = chat::message(&self.db.one(&sql, json!([id, room, seq]))?)?;
+                    out["message"] = chat::message(self.db.one(&sql, json!([id, room, seq]))?)?;
                 }
             }
             Change::Room(room) | Change::OwnRoom(_, room) => {

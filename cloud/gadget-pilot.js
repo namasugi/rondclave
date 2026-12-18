@@ -1,6 +1,6 @@
 // Deployment-only pilot. This transport accepts neither browser cookies nor
 // the general Muse, Inbox, API and MCP credential families.
-import { validOrigin } from "./passkeys.js";
+import { validOrigin } from "./origin.js";
 
 export const GADGET_AUTH = "muse_gadget_pilot_v1";
 export const GADGET_OWNER = "muse_gadget_owner_v1";

@@ -94,14 +94,9 @@ impl Call<'_> {
     fn webhook_key(&self, domain: &str, id: &V, generation: &V) -> [u8; 32] {
         // Independent derivation domains: the HMAC given to the receiver
         // cannot open sealed Hub URLs or derive a different signing key.
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(self.owner_hash.as_bytes())
-            .expect("arbitrary HMAC key");
-        mac.update(
-            json!(["rondclave.webhook.v1", domain, id, generation])
-                .to_string()
-                .as_bytes(),
-        );
-        mac.finalize().into_bytes().into()
+        let mut mac = HmacSha256::new(self.owner_hash.as_bytes());
+        let _ = serde_json::to_writer(&mut mac, &("rondclave.webhook.v1", domain, id, generation));
+        mac.finalize()
     }
 
     fn seal_url(&self, url: &str, id: &V, generation: &V) -> Result<String> {
@@ -154,18 +149,17 @@ impl Call<'_> {
             return Err(DB);
         }
         let time = self.now.to_string();
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.webhook_key(
+        let mut mac = HmacSha256::new(&self.webhook_key(
             "sign",
             &row["agent_id"],
             &row["generation"],
-        ))
-        .expect("valid HMAC key");
+        ));
         mac.update(time.as_bytes());
         mac.update(b".");
         mac.update(body.as_bytes());
         Ok(
             json!({"url":self.unseal_url(row)?,"body":body,"timestamp":time,
-            "signature":format!("v1={}",hex(&mac.finalize().into_bytes()))}),
+            "signature":format!("v1={}",hex(&mac.finalize()))}),
         )
     }
 
@@ -293,14 +287,13 @@ impl Call<'_> {
         if a["event_id"] != event || ts + 30_000 < now || now < ts {
             return Ok(json!(false));
         }
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.webhook_key(
+        let mut mac = HmacSha256::new(&self.webhook_key(
             "sign",
             &existing["agent_id"],
             &existing["generation"],
-        ))
-        .expect("valid HMAC key");
+        ));
         mac.update(format!("rclv.webhook.probe.v1.{}.{event}", ts / 1000).as_bytes());
-        if !eq(proof, &hex(&mac.finalize().into_bytes())) {
+        if !eq(proof, &hex(&mac.finalize())) {
             return Ok(json!(false));
         }
         self.db.run("UPDATE inbox_webhooks SET verified=1,last_probe_id=NULL WHERE agent_id=? AND generation=?",json!([id,generation]))?;
@@ -440,26 +433,20 @@ impl Call<'_> {
     ) -> Result<()> {
         let (due, urgent) = timing;
         let host = self.db.inbox_host().ok_or(DB)?;
-        let row = self.db.query(
-            "SELECT w.generation FROM inbox_webhooks w
-            JOIN inbox_agents i ON i.agent_id=w.agent_id AND i.mode='poll'
-            JOIN inbox_webhook_channels a ON a.channel_id=?3 AND a.generation=w.generation
-            WHERE w.agent_id=?1 AND w.verified=1 AND MAX(w.after_seq,a.after_seq)<?2",
-            json!([channel["agent_id"], msg["seq"], channel["channel_id"]]),
-        )?;
-        let Some(route) = row.first() else {
+        let generation = &channel["webhook_generation"];
+        if generation.is_null() {
             return Ok(());
-        };
+        }
         let removed=self.db.query(
             "DELETE FROM inbox_webhook_windows WHERE channel_id=? AND (expires_ms<=? OR epoch<>? OR generation<>?)
-             RETURNING 1",json!([channel["channel_id"],host.now_ms,state["epoch"],route["generation"]]),
+             RETURNING 1",json!([channel["channel_id"],host.now_ms,state["epoch"],generation]),
         )?;
         *cost += 2 * removed.len() as i64;
         let event_id = sign(
             self.owner_hash,
             json!([
                 "generic-event.v1",
-                route["generation"],
+                generation,
                 channel["channel_id"],
                 msg["seq"]
             ]),
@@ -469,7 +456,7 @@ impl Call<'_> {
              VALUES(?,?,?,?,?,?,?,?)
              ON CONFLICT(channel_id,generation,epoch) WHERE open=1 DO UPDATE SET
              through_seq=excluded.through_seq,due_ms=CASE WHEN ?9=1 THEN MIN(due_ms,excluded.due_ms) ELSE due_ms END",
-            json!([event_id,route["generation"],channel["channel_id"],state["epoch"],msg["seq"],msg["seq"],host.now_ms+EXPIRES_MS,due,urgent as i64]),
+            json!([event_id,generation,channel["channel_id"],state["epoch"],msg["seq"],msg["seq"],host.now_ms+EXPIRES_MS,due,urgent as i64]),
         )?;
         *cost += 4;
         Ok(())
@@ -515,36 +502,41 @@ impl Call<'_> {
             "follow_up":{"operation":"chat_read","room_id":row["room_id"],
                 "after_seq":number(&row["first_seq"])?-1,"through_seq":row["through_seq"]}});
         let mut interrupted = rows.len() > PREVIEW_ROWS;
+        let mut bytes_before = json_byte_len(&event);
         for m in rows.iter().take(PREVIEW_ROWS) {
             let partial = m["partial"] == 1;
             interrupted |= partial;
-            let bytes_before = event.to_string().len();
             let posts = event["posts"].as_array_mut().ok_or(DB)?;
+            let comma = usize::from(!posts.is_empty());
             let mut post = json!({"seq":m["seq"],"text":m["preview"],"attachment_count":m["attachment_count"],"truncated":partial});
+            let post_len = json_byte_len(&post);
             // Account for exact JSON escaping, including newlines and emoji.
-            if bytes_before + post.to_string().len() + 2 > PREVIEW_BYTES {
+            if bytes_before + post_len + 2 > PREVIEW_BYTES {
                 interrupted = true;
                 let text = m["preview"].as_str().ok_or(DB)?;
-                let chars: Vec<char> = text.chars().collect();
                 post["truncated"] = json!(true);
                 post["text"] = json!("");
-                if bytes_before + post.to_string().len() + 2 > PREVIEW_BYTES {
+                let empty_len = json_byte_len(&post);
+                if bytes_before + empty_len + 2 > PREVIEW_BYTES {
                     break;
                 }
-                let (mut lo, mut hi) = (0, chars.len());
+                let budget = PREVIEW_BYTES - bytes_before - 2 - (empty_len - 2);
+                let mut bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+                bounds.push(text.len());
+                let (mut lo, mut hi) = (0, bounds.len() - 1);
                 while lo < hi {
                     let mid = (lo + hi).div_ceil(2);
-                    post["text"] = json!(chars[..mid].iter().collect::<String>());
-                    if bytes_before + post.to_string().len() + 2 <= PREVIEW_BYTES {
+                    if json_byte_len(&&text[..bounds[mid]]) <= budget {
                         lo = mid;
                     } else {
                         hi = mid - 1;
                     }
                 }
-                post["text"] = json!(chars[..lo].iter().collect::<String>());
+                post["text"] = json!(&text[..bounds[lo]]);
                 posts.push(post);
                 break;
             }
+            bytes_before += comma + post_len;
             posts.push(post);
         }
         event["truncated"] = json!(interrupted);

@@ -260,13 +260,17 @@ impl Call<'_> {
         #[cfg(not(any(test, target_arch = "wasm32")))]
         let target: Option<&str> = None;
         let channels = self.db.query(
-            "SELECT c.channel_id,c.agent_id,c.watch_epoch,c.idle_until,g.ai_mentions,t.batch_delay_s,h.role AS sender_role
+            "SELECT c.channel_id,c.agent_id,c.watch_epoch,c.idle_until,g.ai_mentions,t.batch_delay_s,h.role AS sender_role,
+                    CASE WHEN ?5=1 AND g.mode='poll' AND w.verified=1 AND MAX(w.after_seq,wc.after_seq)<?3
+                         THEN w.generation ELSE NULL END AS webhook_generation
              FROM inbox_channels c JOIN inbox_agents g ON g.agent_id=c.agent_id
              JOIN room_access a ON a.viewer=c.agent_id AND a.room_id=c.room_id
-             JOIN membership h ON h.id=?
+             JOIN membership h ON h.id=?1
              LEFT JOIN inbox_timing t ON t.agent_id=c.agent_id
-             WHERE c.room_id=? AND a.role='agent' AND a.since_seq<? AND (?4 IS NULL OR c.agent_id=?4)",
-            json!([sender,msg["room_id"],msg["seq"],target]),
+             LEFT JOIN inbox_webhooks w ON ?5=1 AND w.agent_id=c.agent_id AND g.mode='poll' AND w.verified=1
+             LEFT JOIN inbox_webhook_channels wc ON wc.channel_id=c.channel_id AND wc.generation=w.generation
+             WHERE c.room_id=?2 AND a.role='agent' AND a.since_seq<?3 AND (?4 IS NULL OR c.agent_id=?4)",
+            json!([sender,msg["room_id"],msg["seq"],target,i64::from(host.webhook_available)]),
         )?;
         for c in channels {
             let own = sender == &c["agent_id"];
@@ -293,7 +297,7 @@ impl Call<'_> {
             let delay = c["batch_delay_s"].as_i64().unwrap_or(DEFAULT_BATCH_DELAY_S);
             let due = if mention { now } else { now + delay * 1000 };
             let human_due = (c["sender_role"] != "agent").then_some(due);
-            if host.webhook_available {
+            if host.webhook_available && !c["webhook_generation"].is_null() {
                 self.webhook_enqueue(msg, &c, state, (due, mention), cost)?;
             }
             // One wake covers the mutable tail. Keep its armed deadline even

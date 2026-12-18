@@ -250,7 +250,7 @@ main { position:relative; grid-area:main; background:var(--ink) }
   line-height:1.5; text-align:center;
 }
 .divider:first-child { margin-top:0 }
-.message { display:grid; min-width:0; scroll-margin:12px }
+.message { display:grid; min-width:0; scroll-margin:12px; contain:style }
 .message + .message:not(.continued) { margin-block-start:16px }
 .message.continued { margin-block-start:2px }
 .message-line { display:flex; align-items:flex-start; gap:8px; min-width:0; padding-inline:3px }

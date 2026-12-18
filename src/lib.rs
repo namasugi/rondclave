@@ -1,6 +1,5 @@
 //! One synchronous call is exactly one SQLite write transaction on either host.
 //! No network, timers, wall clock or RNG inside the critical section.
-use hmac::{Hmac, Mac};
 use serde_json::{json, Value as V};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -114,13 +113,14 @@ fn number(v: &V) -> Result<i64> {
         .filter(|n| (0..=9_007_199_254_740_991).contains(n))
         .ok_or(INVALID)
 }
-fn hex(data: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(data.len() * 2);
-    for b in data {
-        let _ = write!(out, "{b:02x}");
+pub fn hex(data: &[u8]) -> String {
+    const LUT: &[u8; 16] = b"0123456789abcdef";
+    let mut out = vec![0u8; data.len() * 2];
+    for (i, &b) in data.iter().enumerate() {
+        out[i * 2] = LUT[(b >> 4) as usize];
+        out[i * 2 + 1] = LUT[(b & 0x0f) as usize];
     }
-    out
+    String::from_utf8(out).expect("ASCII hex")
 }
 pub fn hash(value: &str) -> String {
     hex(&Sha256::digest(value.as_bytes()))
@@ -128,16 +128,136 @@ pub fn hash(value: &str) -> String {
 fn eq(a: &str, b: &str) -> bool {
     bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
-fn sign(key: &str, payload: V) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("arbitrary HMAC key");
-    mac.update(payload.to_string().as_bytes());
-    hex(&mac.finalize().into_bytes())
+
+struct ByteCounter(usize);
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
-fn iso(ts: i64) -> Result<String> {
-    time::OffsetDateTime::from_unix_timestamp(ts)
-        .map_err(|_| DB)?
-        .format(&time::format_description::well_known::Rfc3339)
-        .map_err(|_| DB)
+pub(crate) fn json_byte_len<T: serde::Serialize>(value: &T) -> usize {
+    let mut counter = ByteCounter(0);
+    serde_json::to_writer(&mut counter, value).expect("JSON serialization is infallible");
+    counter.0
+}
+
+struct Sha256Writer(Sha256);
+impl std::io::Write for Sha256Writer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+pub(crate) fn hash_json(value: &V) -> String {
+    let mut writer = Sha256Writer(Sha256::new());
+    serde_json::to_writer(&mut writer, value).expect("Value serialization is infallible");
+    hex(&writer.0.finalize())
+}
+
+pub(crate) struct HmacSha256 {
+    inner: Sha256,
+    opad: [u8; 64],
+}
+impl HmacSha256 {
+    pub(crate) fn new(key: &[u8]) -> Self {
+        let mut block = [0u8; 64];
+        if key.len() > 64 {
+            let digest = Sha256::digest(key);
+            block[..32].copy_from_slice(&digest);
+        } else {
+            block[..key.len()].copy_from_slice(key);
+        }
+        let mut ipad = [0u8; 64];
+        let mut opad = [0u8; 64];
+        for i in 0..64 {
+            ipad[i] = block[i] ^ 0x36;
+            opad[i] = block[i] ^ 0x5c;
+        }
+        let mut inner = Sha256::new();
+        inner.update(ipad);
+        Self { inner, opad }
+    }
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        self.inner.update(data);
+    }
+    pub(crate) fn finalize(self) -> [u8; 32] {
+        let inner_digest = self.inner.finalize();
+        let mut outer = Sha256::new();
+        outer.update(self.opad);
+        outer.update(inner_digest);
+        outer.finalize().into()
+    }
+}
+impl std::io::Write for HmacSha256 {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.update(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut mac = HmacSha256::new(key);
+    mac.update(data);
+    mac.finalize()
+}
+
+fn sign(key: &str, payload: V) -> String {
+    let mut mac = HmacSha256::new(key.as_bytes());
+    serde_json::to_writer(&mut mac, &payload).expect("Value serialization is infallible");
+    hex(&mac.finalize())
+}
+pub fn iso(ts: i64) -> Result<String> {
+    let days = ts.div_euclid(86_400);
+    let secs = ts.rem_euclid(86_400) as u32;
+    let z = days.checked_add(719_468).ok_or(DB)?;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = y + i64::from(m <= 2);
+    if !(0..=9999).contains(&year) {
+        return Err(DB);
+    }
+    let h = secs / 3600;
+    let min = (secs % 3600) / 60;
+    let s = secs % 60;
+    let mut buf = [0u8; 20];
+    let y = year as u32;
+    buf[0] = b'0' + (y / 1000) as u8;
+    buf[1] = b'0' + ((y / 100) % 10) as u8;
+    buf[2] = b'0' + ((y / 10) % 10) as u8;
+    buf[3] = b'0' + (y % 10) as u8;
+    buf[4] = b'-';
+    buf[5] = b'0' + (m / 10) as u8;
+    buf[6] = b'0' + (m % 10) as u8;
+    buf[7] = b'-';
+    buf[8] = b'0' + (d / 10) as u8;
+    buf[9] = b'0' + (d % 10) as u8;
+    buf[10] = b'T';
+    buf[11] = b'0' + (h / 10) as u8;
+    buf[12] = b'0' + (h % 10) as u8;
+    buf[13] = b':';
+    buf[14] = b'0' + (min / 10) as u8;
+    buf[15] = b'0' + (min % 10) as u8;
+    buf[16] = b':';
+    buf[17] = b'0' + (s / 10) as u8;
+    buf[18] = b'0' + (s % 10) as u8;
+    buf[19] = b'Z';
+    Ok(String::from_utf8(buf.to_vec()).expect("ASCII RFC3339"))
 }
 /// Context constructed by trusted adapters, never deserialized from HTTP directly.
 pub struct Call<'a> {
@@ -374,7 +494,7 @@ impl Call<'_> {
                 let mut page = self.read(&id,a,false,&state)?;
                 // Digest the *authorized* projection: reactions, pseudonyms,
                 // tombstones, references and page edges can all change in place.
-                let revision = hash(&page.to_string());
+                let revision = hash_json(&page);
                 if a["cache"]["revision"] == revision {
                     json!({"not_modified":true,"revision":revision})
                 } else {
@@ -656,12 +776,19 @@ impl Call<'_> {
     }
     fn meter(&self, cost: i64) -> Result<bool> {
         let day = self.now / 86400;
-        self.db.run("UPDATE control SET writes=CASE WHEN usage_day=? THEN writes+? ELSE ? END, usage_day=? WHERE singleton=1",json!([day,cost,cost,day]))?;
-        let state = self.state()?;
-        if number(&state["estimated_writes"])? >= self.guard && state["quota"] != true {
+        let row = self.db.one(
+            "UPDATE control SET writes=CASE WHEN usage_day=? THEN writes+? ELSE ? END, usage_day=? WHERE singleton=1 RETURNING writes,quota_day,epoch",
+            json!([day, cost, cost, day]),
+        )?;
+        let writes = number(&row["writes"])?;
+        let last_quota_day = row["quota_day"].as_i64().ok_or(DB)?;
+        let quota = last_quota_day >= day;
+        let resumed = last_quota_day >= 0 && last_quota_day < day;
+        let epoch = number(&row["epoch"])? + i64::from(resumed);
+        if writes >= self.guard && !quota {
             self.db.run(
                 "UPDATE control SET quota_day=?,epoch=? WHERE singleton=1",
-                json!([day, number(&state["epoch"])? + 1]),
+                json!([day, epoch + 1]),
             )?;
             self.event("quota")?;
             return Ok(true);
@@ -741,5 +868,59 @@ impl Call<'_> {
         }
         self.event(&format!("{op}:{id}"))?;
         Ok(json!({"id":id,"token":self.random}))
+    }
+}
+
+#[cfg(test)]
+mod opt_tests {
+    use super::*;
+
+    #[test]
+    fn hmac_sha256_rfc4231_vectors() {
+        // RFC 4231 Test Case 2: Key = "Jefe", Data = "what do ya want for nothing?"
+        let mut mac = HmacSha256::new(b"Jefe");
+        mac.update(b"what do ya want for nothing?");
+        assert_eq!(
+            hex(&mac.finalize()),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        // RFC 4231 Test Case 6: 131-byte key (triggers key hashing > 64 bytes)
+        let long_key = [0xaa_u8; 131];
+        let mut mac = HmacSha256::new(&long_key);
+        mac.update(b"Test Using Larger Than Block-Size Key - Hash Key First");
+        assert_eq!(
+            hex(&mac.finalize()),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+        // Key length boundary: 64 bytes (exact block size, no pre-hash) vs 65 bytes (pre-hashed)
+        let key64 = [0x42_u8; 64];
+        let key65 = [0x42_u8; 65];
+        assert_eq!(
+            hex(&hmac_sha256(&key64, b"boundary")),
+            "530d9d42d5a799c52ff13d9b7dd313db2604204d1f327e0385c0db94b7e29ff6"
+        );
+        assert_eq!(
+            hex(&hmac_sha256(&key65, b"boundary")),
+            "76c506d36076cba6b3ee21d9956fc6fbf3c9d71fe33e2868063af84c08dde198"
+        );
+    }
+
+    #[test]
+    fn iso_utc_boundaries() {
+        assert_eq!(iso(0).unwrap(), "1970-01-01T00:00:00Z");
+        assert_eq!(iso(951_782_400).unwrap(), "2000-02-29T00:00:00Z");
+        assert_eq!(iso(951_868_799).unwrap(), "2000-02-29T23:59:59Z");
+        assert_eq!(iso(1_709_251_199).unwrap(), "2024-02-29T23:59:59Z");
+        assert_eq!(iso(1_776_000_000).unwrap(), "2026-04-12T13:20:00Z");
+        assert_eq!(iso(253_402_300_799).unwrap(), "9999-12-31T23:59:59Z");
+        assert!(iso(253_402_300_800).is_err());
+    }
+
+    #[test]
+    fn streaming_json_helpers_match_to_string() {
+        let sample = json!({"seq":42,"body":"hello\n\"world\" 🎉","arr":[1,2,null,true]});
+        let raw = sample.to_string();
+        assert_eq!(json_byte_len(&sample), raw.len());
+        assert_eq!(hash_json(&sample), hash(&raw));
     }
 }

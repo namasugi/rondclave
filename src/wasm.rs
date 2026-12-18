@@ -6,6 +6,7 @@ use super::*;
 #[link(wasm_import_module = "rondclave")]
 extern "C" {
     fn query(ptr: *const u8, len: usize) -> u64;
+    fn exec(ptr: *const u8, len: usize) -> u32;
 }
 
 #[no_mangle]
@@ -31,6 +32,27 @@ struct Sql {
     bytes: i64,
     limit: i64,
     push: bool,
+    read_only: bool,
+}
+fn is_read_only_sql(stmt: &str) -> bool {
+    let mut words = stmt.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    if !first.eq_ignore_ascii_case("SELECT") && !first.eq_ignore_ascii_case("WITH") {
+        return false;
+    }
+    !stmt.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|tok| {
+        tok.eq_ignore_ascii_case("INSERT")
+            || tok.eq_ignore_ascii_case("UPDATE")
+            || tok.eq_ignore_ascii_case("DELETE")
+            || tok.eq_ignore_ascii_case("REPLACE")
+            || tok.eq_ignore_ascii_case("RETURNING")
+            || tok.eq_ignore_ascii_case("DROP")
+            || tok.eq_ignore_ascii_case("CREATE")
+            || tok.eq_ignore_ascii_case("ALTER")
+            || tok.eq_ignore_ascii_case("PRAGMA")
+    })
 }
 impl Store for Sql {
     fn inbox_host(&self) -> Option<InboxHost> {
@@ -51,7 +73,10 @@ impl Store for Sql {
         Some((self.bytes, self.limit))
     }
     fn query(&self, stmt: &str, args: V) -> Result<Vec<V>> {
-        let input = json!([stmt, args]).to_string();
+        if self.read_only && !is_read_only_sql(stmt) {
+            return Err(DB);
+        }
+        let input = serde_json::to_vec(&(stmt, &args)).map_err(|_| DB)?;
         // The host only borrows the input, synchronously, and allocates the result via alloc.
         let raw = unsafe { query(input.as_ptr(), input.len()) };
         // High-word zero is reserved for host error codes, never an allocation.
@@ -61,9 +86,20 @@ impl Store for Sql {
         let output = unsafe { take((raw >> 32) as *mut u8, raw as u32 as usize) };
         serde_json::from_slice(&output).map_err(|_| DB)
     }
+    fn run(&self, stmt: &str, args: V) -> Result<()> {
+        if self.read_only {
+            return Err(DB);
+        }
+        let input = serde_json::to_vec(&(stmt, &args)).map_err(|_| DB)?;
+        match unsafe { exec(input.as_ptr(), input.len()) } {
+            0 => Ok(()),
+            1 => Err(STORAGE_FULL),
+            _ => Err(DB),
+        }
+    }
 }
 fn run(bytes: &[u8]) -> Result<Reply> {
-    let req: V = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    let mut req: V = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
     let db = Sql {
         inbox: InboxHost {
             now_ms: number(&req["now_ms"])?,
@@ -71,10 +107,11 @@ fn run(bytes: &[u8]) -> Result<Reply> {
             webhook_available: req["webhook_available"] == true,
             wait_deadline_ms: req["wait_deadline_ms"].as_i64(),
         },
-        gadget_send_scope: req["gadget_send_scope"].clone(),
+        gadget_send_scope: req["gadget_send_scope"].take(),
         bytes: number(&req["storage_bytes"])?,
         limit: number(&req["storage_limit"])?,
-        push:req["push_available"]==true,
+        push: req["push_available"] == true,
+        read_only: req["read_only"] == true,
     };
     let ctx = Call {
         db: &db,
@@ -179,6 +216,27 @@ fn run(bytes: &[u8]) -> Result<Reply> {
     // Private ABI selected only by the Hub, never by a public operation or args.
     if let Some(op) = req.get("dispatch") {
         return match op.as_str().ok_or(INVALID)? {
+            "schedule_all" => {
+                let mut soonest: Option<i64> = None;
+                let mut take_min = |v: &V| {
+                    if let Some(ts) = v.as_i64() {
+                        soonest = Some(soonest.map_or(ts, |cur| cur.min(ts)));
+                    }
+                };
+                if db.inbox.dispatch_available {
+                    take_min(&ctx.inbox_dispatch("schedule", &req["args"])?.data);
+                }
+                if db.inbox.webhook_available {
+                    take_min(&ctx.inbox_dispatch("webhook_schedule", &req["args"])?.data);
+                }
+                if db.push {
+                    take_min(&ctx.push_dispatch("push_schedule", &req["args"])?.data);
+                }
+                if req["gadget_pilot"].is_object() {
+                    take_min(&ctx.gadget_schedule(&req["gadget_pilot"], false)?.data);
+                }
+                Ok(Reply::ok(json!(soonest)))
+            }
             "gadget_schedule" => ctx.gadget_schedule(&req["gadget_pilot"], false),
             "gadget_take" => ctx.gadget_schedule(&req["gadget_pilot"], true),
             op @ ("push_schedule" | "push_take" | "push_guard" | "push_gone") => {
@@ -212,16 +270,13 @@ fn run(bytes: &[u8]) -> Result<Reply> {
             }
             Some("publish") => {
                 let change: live::Change =
-                    serde_json::from_value(req["change"].clone()).map_err(|_| INVALID)?;
+                    serde::Deserialize::deserialize(&req["change"]).map_err(|_| INVALID)?;
                 let subs: Vec<live::Subscriber> =
-                    serde_json::from_value(req["subscribers"].clone()).map_err(|_| INVALID)?;
+                    serde::Deserialize::deserialize(&req["subscribers"]).map_err(|_| INVALID)?;
                 if subs.len() > 32 {
                     return Err(INVALID);
                 }
-                json!(subs
-                    .iter()
-                    .map(|sub| ctx.signal(sub, &change, owner_only))
-                    .collect::<Vec<_>>())
+                json!(ctx.signal_many(&subs, &change, owner_only))
             }
             _ => return Err(INVALID),
         };
@@ -401,6 +456,15 @@ fn run(bytes: &[u8]) -> Result<Reply> {
     }
     Ok(reply)
 }
+#[derive(serde::Serialize)]
+struct WireReply<'a> {
+    status: u16,
+    data: &'a V,
+    commit: bool,
+    wake: bool,
+    human_push: bool,
+    change: &'a Option<live::Change>,
+}
 #[no_mangle]
 pub unsafe extern "C" fn invoke(ptr: *mut u8, len: usize) -> u64 {
     let input = unsafe { take(ptr, len) };
@@ -408,9 +472,13 @@ pub unsafe extern "C" fn invoke(ptr: *mut u8, len: usize) -> u64 {
         Ok(r) => (r, true),
         Err(f) => (Reply::error(f), false),
     };
-    pack(
-        json!({"status":reply.status,"data":reply.data,"commit":commit,"wake":reply.wake,"human_push":reply.human_push,"change":reply.change})
-            .to_string()
-            .into_bytes(),
-    )
+    let wire = WireReply {
+        status: reply.status,
+        data: &reply.data,
+        commit,
+        wake: reply.wake,
+        human_push: reply.human_push,
+        change: &reply.change,
+    };
+    pack(serde_json::to_vec(&wire).unwrap_or_else(|_| b"{\"status\":500,\"data\":{\"error\":{\"code\":\"DB_ERROR\",\"message\":\"Storage failure\"}},\"commit\":false,\"wake\":false,\"human_push\":false,\"change\":null}".to_vec()))
 }

@@ -13,7 +13,7 @@ def exercise(page, session):
     page.set_default_timeout(7000)
     errors, loads = [], []
     page.on("pageerror", lambda err: errors.append(str(err)))
-    page.on("request", lambda req: loads.append(req.url) if req.url.endswith("/emoji-search-18.json") else None)
+    page.on("request", lambda req: loads.append(req.url) if req.url.endswith("/emoji-search-18.v2.json") else None)
     get = page.locator
     room = e2e.post("chat_create_room", {"visibility": "open", "name": "絵文字", "client_room_id": "emoji"})["id"]
     seq = e2e.post("chat_send", {"room_id": room, "body": "拍手！", "client_msg_id": "post"})["seq"]
@@ -47,7 +47,7 @@ def exercise(page, session):
     sidebar_tap(page, ".room-link")
     assert open_menu() == initial and not loads
     # A failed index request does not disable the existing shortcuts.
-    page.route("**/emoji-search-18.json", lambda route: route.abort(), times=1)
+    page.route("**/emoji-search-18.v2.json", lambda route: route.abort(), times=1)
     more.tap()
     dialog.get_by_text("再読み込み").tap()
     expect(dialog.get_by_role("status")).to_have_text("3,963件")

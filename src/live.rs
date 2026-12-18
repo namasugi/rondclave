@@ -49,32 +49,16 @@ impl Call<'_> {
         Ok(Subscriber { viewer, key, seal })
     }
 
-    pub fn signal(&self, sub: &Subscriber, change: &Change, owner_only: bool) -> Signal {
-        if let Change::Group(changes)=change {
-            return changes.iter().map(|part| self.signal(sub,part,owner_only))
-                .max_by_key(|s| match s { Signal::Skip=>0,Signal::Refresh=>1,Signal::Close=>2 })
-                .unwrap_or(Signal::Skip);
-        }
-        let id = sub.viewer.as_str();
-        if !eq(
-            &sub.seal,
-            &sign(self.owner_hash, json!(["subscribe", id, sub.key])),
-        ) || (owner_only && id != OWNER)
-            || self.session_by_key(&sub.key, false).as_deref().ok() != Some(id)
-        {
-            // A close triggered by a private post would itself disclose activity
-            // to a stale browser. Retire dead sockets on session changes only.
-            return match change {
-                Change::Sessions => Signal::Close,
-                Change::Access(who) if who == id => Signal::Close,
-                _ => Signal::Skip,
-            };
-        }
-        let visible = match change {
+    fn visible(&self, id: &str, change: &Change) -> bool {
+        match change {
             Change::Audience(viewers) => viewers.iter().any(|v| v == id),
             Change::OwnRoom(who, _) => who == id,
             Change::Room(room) => self.room_access(id, room, false).is_ok(),
-            Change::RoomLifecycle(room, viewers) => id==OWNER || viewers.iter().any(|v|v==id) || self.room_access(id,room,false).is_ok(),
+            Change::RoomLifecycle(room, viewers) => {
+                id == OWNER
+                    || viewers.iter().any(|v| v == id)
+                    || self.room_access(id, room, false).is_ok()
+            }
             // Reactions to posts before an invitation are not visible either.
             Change::Message(seq) => self.message_access(id, *seq, false).is_ok(),
             Change::Reads(seqs) => self.authored_visible(id, seqs),
@@ -83,11 +67,75 @@ impl Call<'_> {
             Change::Owner => id == OWNER,
             Change::Control => true,
             Change::Sessions | Change::Group(_) => false,
-        };
-        if visible {
-            Signal::Refresh
-        } else {
-            Signal::Skip
         }
+    }
+
+    pub fn signal(&self, sub: &Subscriber, change: &Change, owner_only: bool) -> Signal {
+        self.signal_many(std::iter::once(sub), change, owner_only)
+            .pop()
+            .unwrap_or(Signal::Skip)
+    }
+
+    pub fn signal_many<'a>(
+        &self,
+        subs: impl IntoIterator<Item = &'a Subscriber>,
+        change: &Change,
+        owner_only: bool,
+    ) -> Vec<Signal> {
+        use std::collections::HashMap;
+        let subs: Vec<&Subscriber> = subs.into_iter().collect();
+        if subs.is_empty() {
+            return Vec::new();
+        }
+        let mut sessions: HashMap<&str, Option<String>> = HashMap::new();
+        let rank = |s: &Signal| match s {
+            Signal::Skip => 0u8,
+            Signal::Refresh => 1,
+            Signal::Close => 2,
+        };
+        let mut evaluate = |part: &Change, out: &mut [Signal]| {
+            let mut vis: HashMap<&str, bool> = HashMap::new();
+            for (slot, sub) in out.iter_mut().zip(subs.iter()) {
+                let id = sub.viewer.as_str();
+                let valid = eq(
+                    &sub.seal,
+                    &sign(self.owner_hash, json!(["subscribe", id, sub.key])),
+                ) && (!owner_only || id == OWNER)
+                    && sessions
+                        .entry(sub.key.as_str())
+                        .or_insert_with(|| self.session_by_key(&sub.key, false).ok())
+                        .as_deref()
+                        == Some(id);
+                let sig = if !valid {
+                    // A close triggered by a private post would itself disclose activity
+                    // to a stale browser. Retire dead sockets on session changes only.
+                    match part {
+                        Change::Sessions => Signal::Close,
+                        Change::Access(who) if who == id => Signal::Close,
+                        _ => Signal::Skip,
+                    }
+                } else if *vis.entry(id).or_insert_with(|| self.visible(id, part)) {
+                    Signal::Refresh
+                } else {
+                    Signal::Skip
+                };
+                if rank(&sig) > rank(slot) {
+                    *slot = sig;
+                }
+            }
+        };
+        fn walk(change: &Change, f: &mut impl FnMut(&Change)) {
+            if let Change::Group(parts) = change {
+                for part in parts {
+                    walk(part, f);
+                }
+            } else {
+                f(change);
+            }
+        }
+        let mut out = Vec::with_capacity(subs.len());
+        out.resize_with(subs.len(), || Signal::Skip);
+        walk(change, &mut |part| evaluate(part, &mut out));
+        out
     }
 }

@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS inbox_batches (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS inbox_tail ON inbox_batches(channel_id,epoch) WHERE open=1;
 CREATE INDEX IF NOT EXISTS inbox_pending ON inbox_batches(channel_id,epoch,first_seq) WHERE completion IS NULL;
+CREATE INDEX IF NOT EXISTS inbox_batches_due ON inbox_batches(epoch,due_ms) WHERE completion IS NULL AND due_ms IS NOT NULL;
 CREATE INDEX IF NOT EXISTS inbox_history ON inbox_batches(channel_id);
 CREATE INDEX IF NOT EXISTS inbox_reply ON inbox_batches(reply_seq) WHERE reply_seq IS NOT NULL;
 -- Keep previously charged attempts across configuration and permission changes.
@@ -196,6 +197,8 @@ CREATE TABLE IF NOT EXISTS muse_wake_room_invites (
   CHECK((channel_id IS NULL AND approval IS NULL AND chat_hash IS NULL) OR
         (channel_id IS NOT NULL AND approval IS NOT NULL AND chat_hash IS NOT NULL))
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS muse_wake_invites_room ON muse_wake_room_invites(room_id);
+CREATE INDEX IF NOT EXISTS muse_wake_invites_channel ON muse_wake_room_invites(channel_id) WHERE channel_id IS NOT NULL;
 
 -- Whether assigned manually or proposed by this app, a previously used room
 -- never looks fresh again. This tombstone carries no provider chat ID.

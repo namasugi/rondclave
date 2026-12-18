@@ -111,9 +111,9 @@ impl Call<'_> {
                 let room = text(a, "room_id", 64)?;
                 self.room_access(OWNER, room, false)?;
                 let seats = self.db.query(
-                    "SELECT i.id,i.handle,i.display_name,h.role,COALESCE(r.permission,'none') AS permission
+                    "SELECT i.id,i.handle,i.display_name,h.role,
+                        COALESCE((SELECT permission FROM room_access WHERE viewer=i.id AND room_id=?),'none') AS permission
                      FROM public_profiles i JOIN membership h ON h.id=i.id
-                     LEFT JOIN room_access r ON r.viewer=i.id AND r.room_id=?
                      WHERE h.role IN ('member','agent') AND i.disabled=0 ORDER BY h.role DESC,i.id",
                     json!([room]),
                 )?;

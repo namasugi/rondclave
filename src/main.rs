@@ -285,7 +285,7 @@ fn web_release() -> &'static str {
             hash.update((asset.len() as u64).to_be_bytes());
             hash.update(asset);
         }
-        json!({"version":env!("CARGO_PKG_VERSION"),"build":format!("{:x}",hash.finalize())})
+        json!({"version":env!("CARGO_PKG_VERSION"),"build":rondclave::hex(&hash.finalize())})
             .to_string()
     })
 }
@@ -448,11 +448,15 @@ fn handle(mut req: Request, state: &Arc<Shared>) {
                 .as_bytes(),
             ),
             "/app.js" => {
-                let script = format!(
-                    "'use strict';\nconst runningAppRelease = {};\n{SOLID_UI}\n{WEB_APP}",
-                    web_release(),
-                );
-                return respond(req, 200, "text/javascript; charset=utf-8", script, None);
+                static APP_JS: OnceLock<Vec<u8>> = OnceLock::new();
+                let script = APP_JS.get_or_init(|| {
+                    format!(
+                        "'use strict';\nconst runningAppRelease = {};\n{SOLID_UI}\n{WEB_APP}",
+                        web_release(),
+                    )
+                    .into_bytes()
+                });
+                ("text/javascript; charset=utf-8", script.as_slice())
             }
             "/emoji.js" => (
                 "text/javascript; charset=utf-8",
@@ -466,7 +470,7 @@ fn handle(mut req: Request, state: &Arc<Shared>) {
                 )
                 .as_bytes(),
             ),
-            "/emoji-search-18.json" => (
+            "/emoji-search-18.v2.json" => (
                 "application/json; charset=utf-8",
                 include_bytes!("../web/vendor/emoji-search-18.json"),
             ),
@@ -753,8 +757,9 @@ fn bridge(base: &str, id: &str, token: &str) -> App<()> {
     let mut dispatch = mcp::agent_dispatcher(&who, request);
     let mut input = io::stdin().lock();
     let mut out = io::stdout().lock();
+    let mut line = Vec::with_capacity(4096);
     loop {
-        let mut line = vec![];
+        line.clear();
         if input
             .by_ref()
             .take((MAX_SEND + 1) as u64)

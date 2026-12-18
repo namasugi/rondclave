@@ -5,7 +5,21 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 
 // Exact, fully-qualified sequences shared with the web picker. Do not accept
 // arbitrary strings of emoji code points (e.g. two flags or a dangling ZWJ).
-const EMOJI: &[&str] = &include!("../web/vendor/emoji-18.json");
+const EMOJI_JSON: &str = include_str!("../web/vendor/emoji-18.json");
+fn is_supported_emoji(emoji: &str) -> bool {
+    if emoji.is_empty()
+        || emoji
+            .bytes()
+            .any(|b| matches!(b, b'"' | b'\\' | b'[' | b']' | b','))
+    {
+        return false;
+    }
+    let mut needle = String::with_capacity(emoji.len() + 2);
+    needle.push('"');
+    needle.push_str(emoji);
+    needle.push('"');
+    EMOJI_JSON.contains(&needle)
+}
 pub(crate) const MAX_EMOJI_LEN: usize = 10;
 const MAX_FILES: usize = 4;
 const MAX_BYTES: usize = 1024 * 1024;
@@ -229,11 +243,19 @@ impl<'a> Extra<'a> {
             }))
     }
     pub fn check_mentions(&self, db: &dyn Store, room: &str) -> Result<()> {
-        for id in &self.mentions {
-            db.one(
-                "SELECT viewer FROM room_access WHERE viewer=? AND room_id=?",
-                json!([id, room]),
-            )?;
+        if self.mentions.is_empty() {
+            return Ok(());
+        }
+        let encoded = serde_json::to_string(&self.mentions).map_err(|_| DB)?;
+        let n = number(
+            &db.one(
+                "SELECT COUNT(*) AS n FROM json_each(?) j
+                 JOIN room_access a ON a.viewer=j.value AND a.room_id=?",
+                json!([encoded, room]),
+            )?["n"],
+        )?;
+        if n != self.mentions.len() as i64 {
+            return Err(NOT_FOUND);
         }
         Ok(())
     }
@@ -383,20 +405,22 @@ impl Call<'_> {
         let mut rows = vec![];
         let mut size = 2;
         // One bounded snapshot per message. No GROUP BY over participant rows on poll.
-        for chunk in ids.chunks(16) {
-            let marks = vec!["?"; chunk.len()].join(",");
+        let step = if deleted_only { 100 } else { 16 };
+        let sql = if deleted_only {
+            "SELECT m.seq,m.kind FROM messages m
+             JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq
+             WHERE a.viewer=? AND m.seq IN (SELECT value FROM json_each(?))"
+        } else {
+            "SELECT m.seq,m.kind,r.reactions_json FROM messages m
+             LEFT JOIN message_reactions r ON r.seq=m.seq
+             JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq
+             WHERE a.viewer=? AND m.seq IN (SELECT value FROM json_each(?))"
+        };
+        for chunk in ids.chunks(step) {
             // Off-screen entries and quoted targets need only the marker.
             // Still authorize every requested seq, including live messages.
-            let source = if deleted_only {
-                "SELECT m.seq,m.kind FROM messages m"
-            } else {
-                "SELECT m.seq,m.kind,r.reactions_json FROM messages m LEFT JOIN message_reactions r ON r.seq=m.seq"
-            };
-            let sql=format!("{source}
-                JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq WHERE a.viewer=? AND m.seq IN ({marks})");
-            let mut args = vec![json!(viewer)];
-            args.extend(chunk.iter().map(|seq| json!(seq)));
-            let found = self.db.query(&sql, V::Array(args))?;
+            let encoded = serde_json::to_string(chunk).map_err(|_| DB)?;
+            let found = self.db.query(sql, json!([viewer, encoded]))?;
             for &seq in chunk {
                 let row = found.iter().find(|r| r["seq"] == seq).ok_or(NOT_FOUND)?;
                 let obj = if row["kind"] == "deleted" {
@@ -406,7 +430,7 @@ impl Call<'_> {
                 } else {
                     json!({"seq":seq,"reactions":list_json(&row["reactions_json"])?})
                 };
-                size += obj.to_string().len() + usize::from(!rows.is_empty());
+                size += json_byte_len(&obj) + usize::from(!rows.is_empty());
                 if size > super::chat::BYTE_LIMIT {
                     return Err(Fault("TOO_LONG", "Request fewer message ids"));
                 }
@@ -418,7 +442,7 @@ impl Call<'_> {
     pub(super) fn react(&self, id: &str, a: &V, state: &V, cost: &mut i64) -> Result<V> {
         let seq = number(&a["seq"])?;
         let emoji = text(a, "emoji", MAX_EMOJI_LEN)?;
-        if EMOJI.binary_search(&emoji).is_err() {
+        if !is_supported_emoji(emoji) {
             return Err(Fault("INVALID_INPUT", "Unsupported reaction"));
         }
         let active = a["active"].as_bool().ok_or(INVALID)?;
@@ -480,5 +504,22 @@ impl Call<'_> {
         self.db.run("INSERT INTO message_reactions(seq,reactions_json) VALUES(?,?) ON CONFLICT(seq) DO UPDATE SET reactions_json=excluded.reactions_json",json!([seq,encoded]))?;
         *cost = 1;
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod emoji_tests {
+    use super::*;
+
+    #[test]
+    fn emoji_allowlist_matches_json_exactly() {
+        let items: Vec<String> = serde_json::from_str(EMOJI_JSON).unwrap();
+        assert_eq!(items.len(), 3963);
+        for item in &items {
+            assert!(is_supported_emoji(item), "missing emoji {item:?}");
+        }
+        for bad in ["", "\"", "\\", "👍\",\"👎", "[", "]", ",", "not-an-emoji"] {
+            assert!(!is_supported_emoji(bad), "unexpected accept {bad:?}");
+        }
     }
 }

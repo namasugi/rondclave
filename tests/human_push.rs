@@ -1,10 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use hmac::{Hmac, Mac};
-use rondclave::{hash, native, Auth, Call, InboxHost, Result, Store, INBOX_SCHEMA};
+use rondclave::{hash, hex, hmac_sha256, native, Auth, Call, InboxHost, Result, Store, INBOX_SCHEMA};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value as V};
-use sha2::Sha256;
 use std::path::Path;
 
 const BASE: i64 = 10_000;
@@ -43,15 +41,10 @@ impl Hub {
         let owner = hash("synthetic owner browser session");
         let guest = hash("synthetic member browser session");
         for (id, cookie) in [("boss", &owner), ("guest", &guest)] {
-            let mut mac =
-                Hmac::<Sha256>::new_from_slice(hash("fixture hub owner").as_bytes()).unwrap();
-            mac.update(json!(["browser-session", cookie]).to_string().as_bytes());
-            let key = mac
-                .finalize()
-                .into_bytes()
-                .iter()
-                .map(|n| format!("{n:02x}"))
-                .collect::<String>();
+            let key = hex(&hmac_sha256(
+                hash("fixture hub owner").as_bytes(),
+                json!(["browser-session", cookie]).to_string().as_bytes(),
+            ));
             db.execute("INSERT INTO passkeys(id,identity_id,user_id,credential,stamp,created_at) VALUES(?1,?1,?1,'fixture','fixture',0)",[id]).unwrap();
             db.execute(
                 "INSERT INTO browser_sessions VALUES(?,?,?,?)",
@@ -104,14 +97,10 @@ impl Hub {
     }
     fn second_guest_session(&self) -> String {
         let token = hash("another synthetic guest browser");
-        let mut mac = Hmac::<Sha256>::new_from_slice(hash("fixture hub owner").as_bytes()).unwrap();
-        mac.update(json!(["browser-session", token]).to_string().as_bytes());
-        let key = mac
-            .finalize()
-            .into_bytes()
-            .iter()
-            .map(|n| format!("{n:02x}"))
-            .collect::<String>();
+        let key = hex(&hmac_sha256(
+            hash("fixture hub owner").as_bytes(),
+            json!(["browser-session", token]).to_string().as_bytes(),
+        ));
         self.db
             .execute(
                 "INSERT INTO browser_sessions VALUES(?,'guest',?,?)",

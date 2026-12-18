@@ -1,6 +1,5 @@
 use super::*;
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use rondclave::hmac_sha256;
 
 const BEFORE: &str = "synthetic before activation";
 const URL: &str = "https://hooks.example.org/rclv-fixture";
@@ -16,9 +15,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|r| format!("{r:02x}")).collect()
 }
 fn signed(secret: &str, payload: &str) -> String {
-    let mut key = <Hmac<Sha256> as Mac>::new_from_slice(&bytes(secret)).unwrap();
-    key.update(payload.as_bytes());
-    hex(&key.finalize().into_bytes())
+    hex(&hmac_sha256(&bytes(secret), payload.as_bytes()))
 }
 
 fn fixture() -> (Hub, String) {
@@ -34,9 +31,10 @@ fn fixture() -> (Hub, String) {
     )
     .unwrap();
     let cookie = hash("synthetic passkey browser session");
-    let mut signer = <Hmac<Sha256> as Mac>::new_from_slice(hash("test only").as_bytes()).unwrap();
-    signer.update(json!(["browser-session", cookie]).to_string().as_bytes());
-    let key = hex(&signer.finalize().into_bytes());
+    let key = hex(&hmac_sha256(
+        hash("test only").as_bytes(),
+        json!(["browser-session", cookie]).to_string().as_bytes(),
+    ));
     h.db.execute(
         "INSERT INTO browser_sessions VALUES(?,'fixture',1,2000)",
         [key],
