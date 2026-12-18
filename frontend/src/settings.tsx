@@ -1,5 +1,6 @@
 import { createSignal, flush, For, Show } from "solid-js";
 import { render } from "@solidjs/web";
+import { InkAction } from "./ink-action";
 import { languageNames, localePreference, setLocalePreference, t, type MessageKey } from "./i18n";
 
 export const settingsPages = {
@@ -145,6 +146,7 @@ function Settings(props: SettingsActions & {
                 <code id="command"></code>
               </details>
             </div>
+            <div id="people-profile" hidden></div>
             <div id="people-deck">
               <section id="people-list" class="people-pane">
                 <div class="people-primary">
@@ -205,7 +207,6 @@ function Settings(props: SettingsActions & {
             </form>
               </section>
               <section id="people-detail" class="people-pane" hidden>
-                <div id="people-profile"></div>
                 <nav id="people-detail-nav" class="people-rows" aria-label={t("settings.participants")}>
                   <button id="people-connect-open" class="people-nav" type="button" aria-controls="people-connect">
                     <svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg><span class="people-nav-text"><strong>{t("people.connect")}</strong><small>{t("people.connectSummary")}</small></span>
@@ -223,7 +224,6 @@ function Settings(props: SettingsActions & {
                 <button id="people-revoke-member" type="button" class="quiet danger revoke-member" hidden>{t("participants.revokeMember")}</button>
               </section>
               <section id="people-connect" class="people-pane" hidden>
-                <p class="people-context muted" data-person-context></p>
                 <nav id="people-methods" class="people-rows" aria-label={t("people.connect")}></nav>
                 <p id="people-methods-empty" class="muted" hidden>{t("agentType.noMethods")}</p>
                 <section id="people-legacy-methods" class="access-block" hidden>
@@ -233,7 +233,6 @@ function Settings(props: SettingsActions & {
                 </section>
               </section>
               <section id="people-remote" class="people-pane" hidden>
-                <p class="people-context muted" data-person-context></p>
                 <div id="remote-mcp-keys" class="access-block" hidden>
               <p>{t("people.remoteHint")}</p>
               <label>{t("remoteMcp.endpoint")}<input id="remote-mcp-url" readonly spellcheck="false" autocomplete="off" /></label>
@@ -269,7 +268,6 @@ function Settings(props: SettingsActions & {
             </div>
               </section>
               <section id="people-http" class="people-pane" hidden>
-                <p class="people-context muted" data-person-context></p>
                 <div id="room-api-keys" class="access-block">
               <p>{t("people.httpHint")}</p>
               <select id="room-key-agent" aria-label={t("common.agent")} autocomplete="off" hidden></select>
@@ -294,11 +292,9 @@ function Settings(props: SettingsActions & {
             </div>
               </section>
               <section id="people-local" class="people-pane" hidden>
-                <p class="people-context muted" data-person-context></p>
                 <div id="people-local-actions" class="row"></div>
               </section>
               <section id="people-permissions" class="people-pane" hidden>
-                <p class="people-context muted" data-person-context></p>
                 <div id="people-default-permission"></div>
             <section id="room-access" class="access-block">
               <h2>{t("participants.roomPermissions")}</h2>
@@ -324,7 +320,6 @@ function Settings(props: SettingsActions & {
                 </section>
               </section>
               <section id="people-inbox" class="people-pane" hidden>
-                <p class="people-context muted" data-person-context></p>
             <section id="agent-inbox" class="access-block" hidden>
               <select id="inbox-agent" aria-label={t("participants.inboxWhichAgent")} autocomplete="off" hidden></select>
               <form id="inbox-form" class="access-block" autocomplete="off" hidden>
@@ -350,7 +345,7 @@ function Settings(props: SettingsActions & {
                     </label>
                   </div>
                 </div>
-                <button id="save-inbox" disabled>{t("participants.inboxSave")}</button>
+                <InkAction id="save-inbox" type="submit" mark="confirm" label={t("participants.inboxSave")} disabled />
               </form>
               <p id="inbox-note" role="status"></p>
               <button id="reload-inbox" class="mini" type="button" hidden>{t("participants.inboxReload")}</button>
@@ -414,8 +409,8 @@ function Settings(props: SettingsActions & {
                 <small id="profile-format">{t("profile.handleFormat")}</small>
                 <p id="profile-error" class="danger" role="alert"></p>
                 <div class="row">
-                  <button id="profile-cancel" type="button">{t("common.cancel")}</button>
-                  <button id="profile-save" type="submit" class="primary" disabled>{t("common.save")}</button>
+                  <InkAction id="profile-cancel" mark="cancel" label={t("common.cancel")} />
+                  <InkAction id="profile-save" type="submit" mark="confirm" label={t("common.save")} disabled />
                 </div>
               </form>
             </section>
@@ -445,8 +440,8 @@ function Settings(props: SettingsActions & {
                   <input id="avatar-file" type="file" accept=".png,.jpeg,.jpg,.webp" hidden />
                   <button id="avatar-pick" type="button" aria-haspopup="dialog" aria-controls="avatar-menu" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#photo-icon"/></svg>{t("profile.chooseImage")}</button>
                   <button id="avatar-clear" type="button" aria-haspopup="dialog" aria-controls="avatar-menu" aria-expanded="false" hidden><svg class="icon" aria-hidden="true"><use href="#restore-icon"/></svg>{t("common.remove")}</button>
-                  <button id="avatar-cancel" type="button" hidden>{t("common.cancel")}</button>
-                  <button id="avatar-save" type="button" class="primary" hidden>{t("common.save")}</button>
+                  <InkAction id="avatar-cancel" mark="cancel" label={t("common.cancel")} hidden />
+                  <InkAction id="avatar-save" mark="confirm" label={t("common.save")} hidden />
                 </div>
               </div>
               <p>{t("profile.avatarHint")}</p>
@@ -483,7 +478,7 @@ function Settings(props: SettingsActions & {
               <label class="row"><input id="push-replies" type="checkbox"/>{t("push.replies")}</label>
               <label class="row"><input id="push-posts" type="checkbox"/>{t("push.posts")}</label>
               <label id="push-approvals-row" class="row" hidden><input id="push-approvals" type="checkbox"/>{t("push.approvals")}</label>
-              <button type="submit" id="push-save" disabled>{t("common.save")}</button>
+              <InkAction id="push-save" type="submit" mark="confirm" label={t("common.save")} disabled />
               <p id="push-preference-state" role="status"></p>
             </form>
           </div>

@@ -169,7 +169,7 @@ button, input, textarea, select, label, .row, .who { min-width: 0 }
 #create-grip { position:sticky; top:-20px; padding:10px 0; background:var(--tile); z-index:1;
   display:grid; grid-template-columns:34px minmax(0,1fr); align-items:center; column-gap:6px }
 #create-title { margin:0; font-size:20px; font-weight:600; overflow-wrap:anywhere }
-#create button { padding: 6px 9px; font-size: 13px }
+#create button:not(.ink-action) { padding: 6px 9px; font-size: 13px }
 #identity {
   display:flex; align-items:center; gap:10px; min-width:0; padding:5px 1px;
 }
@@ -183,7 +183,6 @@ button, input, textarea, select, label, .row, .who { min-width: 0 }
 #profile-format { margin-top:-4px; color:var(--muted) }
 #profile-error:empty { display:none }
 #profile-editor .row { justify-content:flex-end; flex-wrap:wrap }
-#profile-save { min-width:80px }
 .who { display: grid; line-height: 1.55; font-size: 14px }
 .who bdi { font-size: 13px; color: var(--muted); font-weight: 400 }
 main { position:relative; grid-area:main; background:var(--ink) }
@@ -995,13 +994,13 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 .profile-controls { display:flex; gap:10px; flex-wrap:wrap; align-items:center }
 #avatar-current .avatar { width:78px; height:78px }
 .avatar-controls { display:flex; flex:1 1 auto; flex-wrap:wrap; gap:4px 7px }
-.avatar-controls > button {
+.avatar-controls > button:not(.ink-action) {
   border:0; padding:7px 11px; background:var(--tile); color:var(--print);
   border-radius:10px 7px 9px 7px;
 }
-.avatar-controls > button.primary { background:var(--accent); color:var(--contrast) }
-.avatar-controls > button.primary:disabled { background:var(--paper); color:var(--muted) }
-.avatar-controls > button .icon { width:19px; height:19px; color:var(--good) }
+.avatar-controls > button.primary:not(.ink-action) { background:var(--accent); color:var(--contrast) }
+.avatar-controls > button.primary:not(.ink-action):disabled { background:var(--paper); color:var(--muted) }
+.avatar-controls > button:not(.ink-action) .icon { width:19px; height:19px; color:var(--good) }
 #avatar-clear { background:transparent; color:var(--warning) }
 #avatar-clear .icon, #avatar-reset-ok .icon { color:inherit }
 #avatar-menu {
@@ -1236,12 +1235,13 @@ svg[data-carry-hidden] { visibility:hidden }
 #pending-invites { max-width:410px }
 .access-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px }
 .access-row > label { flex:1 1 175px; min-width:0; font-size:13px }
-.access-row > label + button { align-self:flex-end; min-height:46px }
+.access-row > label + button { align-self:flex-end }
+.access-row > label + button:not(.ink-action) { min-height:46px }
 .access-row > :is(div, .who) { min-width:0; flex:1 1 158px }
-#agents .access-row > button { padding-inline:12px }
+#agents .access-row > button:not(.ink-action) { padding-inline:12px }
 .access-row button, #passkey-add, .remove-passkey { min-height:44px }
 :is(#agents,#notifications,#keys) .mini.danger { background:none; border-color:transparent; color:var(--warning) }
-#agents .access-row > .primary { min-height:46px }
+#agents .access-row > .primary:not(.ink-action) { min-height:46px }
 
 @media(max-width:760px) {
   :is(#agents,#settings,.settings-subpage) .content { padding-bottom:max(30px,var(--bottom)) }
@@ -1250,7 +1250,7 @@ svg[data-carry-hidden] { visibility:hidden }
   #agents .access-row > label { flex-basis:145px }
   #agents .access-row > .who { flex-basis:125px }
   #agents .access-row > .invite-note { flex-basis:180px }
-  #agents .access-row > button { padding-inline:9px; font-size:13px }
+  #agents .access-row > button:not(.ink-action) { padding-inline:9px; font-size:13px }
 }
 @media(max-width:350px) {
   #invite > label { flex-basis:100% }
@@ -1570,11 +1570,64 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
 #people-methods a.people-nav, #people-existing-methods a.people-nav { color:inherit; text-decoration:none }
 .people-profile-body .agent-summary strong { font-size:clamp(19px,4.5vw,24px); line-height:1.35 }
 .people-profile-body .agent-summary p { font-size:12px; margin:0; color:var(--muted) }
-.people-profile-body .agent-summary p:empty, .people-context:empty, #people-status:empty { display:none }
+.people-profile-body .agent-summary p:empty, #people-status:empty { display:none }
 .people-profile-body :is(.agent-name-form,.agent-actions) { grid-column:1 / -1 }
-#agents .people-profile-body .agent-actions .mini { border:0; background:transparent; padding-inline:8px }
+#agents .people-profile-body .agent-actions .mini:not(.ink-action) { border:0; background:transparent; padding-inline:8px }
 #agents .agent-management-toggle[aria-pressed="true"] { background:var(--paper); color:var(--accent) }
-.people-context { font-size:13px; overflow-wrap:anywhere }
+#people-profile { margin-block-end:12px }
+#people-profile[data-compact] {
+  position:sticky; inset-block-start:0; z-index:2; background:var(--ink);
+  padding-block:4px 8px; margin-block-end:8px;
+}
+.people-profile-meta { display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 8px; min-width:0 }
+.people-profile-meta > bdi { min-width:0; max-inline-size:100%; overflow-wrap:anywhere }
+.people-profile-meta .people-agent-type { align-self:center }
+.people-profile-meta > p { flex-basis:100% }
+#people-profile[data-compact] .people-profile-body {
+  grid-template-columns:32px minmax(0,1fr); align-items:start; gap:8px;
+  padding-block:0;
+}
+#people-profile[data-compact] .avatar { inline-size:30px; block-size:30px; margin-block-start:2px }
+#people-profile[data-compact] .agent-summary strong {
+  font-size:15px; line-height:1.35; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+#people-profile[data-compact] .people-profile-meta > bdi {
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+#people-profile[data-compact] .people-profile-meta > p { flex-basis:auto; line-height:1.35 }
+
+/* Same ink and tap area for reversible save/cancel/edit controls. Keep the
+   caption in the accessibility tree, and leave scoped or risky choices named. */
+button.ink-action {
+  position:relative; flex:0 0 44px;
+  inline-size:44px; min-inline-size:44px; block-size:44px; min-block-size:44px;
+  padding:0; border:0; gap:0; border-radius:50%; color:var(--muted); background:transparent;
+  touch-action:manipulation;
+}
+button.ink-action > .icon { inline-size:21px; block-size:21px; color:inherit }
+button.ink-action[data-form-ink="confirm"] { color:var(--contrast); background:var(--accent) }
+button.ink-action:disabled { color:var(--muted); opacity:.64 }
+button.ink-action[data-form-ink="confirm"]:disabled { background:var(--paper); color:var(--muted); opacity:1 }
+button.ink-action:not(:disabled):active { background:var(--spot) }
+button.ink-action[data-form-ink="confirm"]:not(:disabled):active { background:var(--accent) }
+@media (hover:hover) {
+  button.ink-action:not(:disabled):not([data-form-ink="confirm"]):hover { background:var(--spot); color:var(--print) }
+}
+button.ink-action:focus-visible { outline:var(--toolbar-outline, 2px solid var(--accent)); outline-offset:2px }
+.ink-action-label {
+  position:absolute; inline-size:1px; block-size:1px; clip-path:inset(50%); overflow:hidden; white-space:nowrap;
+}
+.ink-action-pair { display:flex; align-items:center; gap:4px; justify-self:end }
+#save-inbox.ink-action, #push-save.ink-action { justify-self:end }
+.agent-name-form[data-ink-editor] {
+  display:grid; grid-template-columns:minmax(0,1fr) max-content;
+  align-items:end; gap:8px; justify-content:stretch;
+}
+.agent-name-form[data-ink-editor] > p { grid-column:1/-1 }
+.agent-name-form[data-ink-editor] > :is(label,input) { min-inline-size:0 }
+@media (forced-colors:active) {
+  button.ink-action[data-form-ink="confirm"]:not(:disabled) { background:ButtonFace; color:ButtonText; border:1px solid ButtonText }
+}
 .people-pane h3 { font-size:14px; line-height:1.45; margin:0 }
 .people-pane p { overflow-wrap:anywhere }
 #agents #people-revoke-member { min-height:44px; justify-self:start; border:0; margin-top:4px }

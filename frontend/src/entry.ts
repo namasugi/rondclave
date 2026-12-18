@@ -7,3 +7,4 @@ export { mountRoomInfo } from "./room-info";
 export { mountFeed } from "./feed";
 export { mountLayers } from "./layers";
 export { agentTypes, agentTypeGlyph, agentTypeLabel } from "./agent-type";
+export { formActionGlyph } from "./ink-action";

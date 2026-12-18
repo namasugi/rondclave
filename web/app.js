@@ -4,7 +4,7 @@
 // cursors, pause epochs and identities. Never render participant content as HTML.
 const $ = id => document.getElementById(id);
 const all = selector => document.querySelectorAll(selector);
-const { t, dateTime, locale, number, quantity, agentTypes, agentTypeLabel, agentTypeGlyph } = RondclaveUi;
+const { t, dateTime, locale, number, quantity, agentTypes, agentTypeLabel, agentTypeGlyph, formActionGlyph } = RondclaveUi;
 function localDate(options) {
   let format, language;
   return { format(value) {
@@ -120,6 +120,26 @@ function setUiLabel(node, message, ...controls) {
   const text = document.createTextNode('');
   node.append(text, ...controls);
   bindUiLabel(node, () => { text.data = message(); });
+}
+// Keep a real localized button caption as text (including when an older
+// stylesheet is still cached) and avoid replacing the focusable control.
+function setFormInk(node, message, mark, accessible = message) {
+  node.classList.toggle('ink-action', !!mark);
+  if (!mark) {
+    delete node.dataset.formInk;
+    node.removeAttribute('title');
+    node.removeAttribute('aria-label');
+    setUiLabel(node, message);
+    return;
+  }
+  node.dataset.formInk = mark;
+  const caption = el('span', 'ink-action-label');
+  node.replaceChildren(formActionGlyph(mark), caption);
+  bindUiLabel(node, () => {
+    caption.textContent = message();
+    node.title = accessible();
+    node.setAttribute('aria-label', node.title);
+  });
 }
 function uiOption(message, value) {
   const option = new Option('', value);
@@ -1654,7 +1674,10 @@ function installRoomManagement() {
     const row = el('div', 'row room-footer'), save = el('button', 'primary', t("common.save"));
     save.id = 'rename-room-save';
     save.type = 'submit';
-    row.append(cancelButton(), save);
+    const cancel = cancelButton();
+    setFormInk(cancel, () => t("common.cancel"), 'cancel');
+    setFormInk(save, () => t("common.save"), 'confirm');
+    row.append(cancel, save);
     form.append(label, row);
     form.onsubmit = e => {
       e.preventDefault();
@@ -5324,8 +5347,8 @@ function installPeople() {
     if (from === 'invite') clearInvite();
     else if (from === 'add') $('add-agent').reset();
     else if (from === 'detail') {
-      pane('detail').querySelector('form')?.remove();
-      const actions = pane('detail').querySelector('.agent-actions');
+      $('people-profile').querySelector('.agent-name-form')?.remove();
+      const actions = $('people-profile').querySelector('.agent-actions');
       if (actions) actions.hidden = false;
     } else if (from === 'remote' || from === 'http') resetRoomKeys();
     else if (from === 'inbox') {
@@ -5337,13 +5360,17 @@ function installPeople() {
       updateGrant();
     }
   }
+  function updateIdentity(key) {
+    // List, registration and audit are not bound to a person. Clear there
+    // before any later route can reuse an old participant's portrait.
+    const p = ['detail','connect','remote','http','local','permissions','inbox'].includes(key) && person();
+    if (p && key === 'detail') detail(p);
+    else paintPeopleProfile(p, true);
+  }
   function prep(key) {
+    updateIdentity(key);
     const p = person();
     if (!p) return;
-    if (key === 'detail') detail(p);
-    for (const node of pane(key).querySelectorAll('[data-person-context]')) {
-      node.textContent = p.display_name + ' · @' + publicID(p);
-    }
     if (key === 'connect') connectionMethods(p);
     if (key === 'remote') remoteMcpKeys.openFor(p.id);
     else if (key === 'http') {
@@ -5503,8 +5530,8 @@ function installPeople() {
     records = new Map(); order = []; selected = undefined; ready = false;
     scrolls.clear();
     settingsView.peopleHeading("settings.participants");
-    for (const node of all('#people-profile,#people-local-actions,#people-default-permission,#people-management-toggle')) node.replaceChildren();
-    for (const node of all('[data-person-context]')) node.textContent = '';
+    paintPeopleProfile();
+    for (const node of all('#people-local-actions,#people-default-permission,#people-management-toggle')) node.replaceChildren();
     $('people-ai').hidden = $('people-audit-open').hidden = $('people-reload').hidden = true;
     setUiLabel($('people-status'));
   }
@@ -5564,7 +5591,7 @@ function installPeople() {
     ready = true;
     status();
     if (selected && !able(view)) { change('list', {back:true, animate:false}); return; }
-    if (view === 'detail') detail(person());
+    updateIdentity(view);
     if (view === 'connect') connectionMethods(person());
     if (view === 'permissions') { defaultPermission(person()); delegatedPermission(person()); }
   }
@@ -5598,7 +5625,7 @@ function clearAccess() {
   $('membership').hidden = $('grant-note').hidden = $('grant').hidden = true;
   for (const id of ['invites', 'members', 'grant-person', 'grant-room', 'roster']) $(id).replaceChildren();
   setUiLabel($('grant-info'));
-  setUiLabel($('save-grant'), () => t("permission.save"));
+  setFormInk($('save-grant'), () => t("permission.save"), 'confirm');
   $('save-grant').disabled = true;
 }
 $('dismiss-invite').onclick = clearInvite;
@@ -6135,28 +6162,55 @@ const peopleConfirm = (() => {
 })();
 document.addEventListener('visibilitychange', () => { if (document.hidden) peopleConfirm.reset(); });
 
-function detail(p) {
-  if (!p) return;
+function paintPeopleProfile(p, compact = false) {
   const profile = $('people-profile');
+  if (!p) {
+    profile.hidden = true;
+    profile.removeAttribute('data-compact');
+    profile.replaceChildren();
+    return;
+  }
+  profile.hidden = false;
+  profile.toggleAttribute('data-compact', compact);
   let block = profile.firstElementChild;
   if (!block || block.dataset.agentId !== p.id) {
     block = el('div', 'people-profile-body');
     block.dataset.agentId = p.id;
     const summary = el('div','agent-summary');
-    summary.append(el('strong'), el('bdi'), el('p','muted'));
+    const meta = el('div','people-profile-meta');
+    meta.append(el('bdi'), el('p','muted'));
+    summary.append(el('strong'), meta);
     block.append(portrait(p.id), summary, el('div','agent-actions'));
     profile.replaceChildren(block);
   }
   const summary = block.querySelector('.agent-summary');
-  const strong = summary.querySelector('strong');
-  strong.dir = 'auto';
-  if (strong.textContent !== p.display_name) strong.textContent = p.display_name;
-  const id = '@' + publicID(p);
-  summary.querySelector('bdi').textContent = id;
+  const name = summary.querySelector('strong');
+  name.dir = 'auto';
+  if (name.textContent !== p.display_name) name.title = name.textContent = p.display_name;
+  const id = '@' + publicID(p), address = summary.querySelector('bdi');
+  if (address.textContent !== id) address.title = address.textContent = id;
   const activity = summary.querySelector('p');
-  setUiLabel(activity, () => p.role === 'member' ? t("participants.members") :
-    p.disabled ? t("participants.disabled") :
-    p.last_seen_at ? t("participants.lastSeen", {date:timeLabel(p.last_seen_at)}) : '');
+  const activityKey = JSON.stringify([p.role, !!p.disabled, p.last_seen_at]);
+  if (activity.dataset.label !== activityKey) {
+    activity.dataset.label = activityKey;
+    setUiLabel(activity, () => p.role === 'member' ? t("participants.members") :
+      p.disabled ? t("participants.disabled") :
+      p.last_seen_at ? t("participants.lastSeen", {date:timeLabel(p.last_seen_at)}) : '');
+  }
+  const badge = summary.querySelector('.people-agent-type');
+  if (p.role !== 'agent') badge?.remove();
+  else if (!badge || badge.dataset.kind !== (p.agent_type || '')) {
+    badge?.remove();
+    const next = agentTypeBadge(p.agent_type);
+    next.dataset.kind = p.agent_type || '';
+    activity.before(next);
+  }
+  block.querySelector('.agent-actions').hidden = compact || !!block.querySelector('.agent-name-form');
+  return block;
+}
+function detail(p) {
+  if (!p) return;
+  const block = paintPeopleProfile(p);
   const revoke = $('people-revoke-member');
   const isAgent = p.role === 'agent', available = isAgent && !p.disabled;
   $('people-connect-open').hidden = !available;
@@ -6164,8 +6218,6 @@ function detail(p) {
   $('people-inbox-open').hidden = !available || !(connect.setup.has('inbox') || connect.legacy.has('inbox') || connect.legacy.has('webhook'));
   $('people-inbox-open').onclick = () => people.openInboxFromDetail();
   $('people-permissions-open').hidden = p.disabled === true || p.disabled === 1;
-  block.querySelector('.people-agent-type')?.remove();
-  if (isAgent) summary.append(agentTypeBadge(p.agent_type));
   revoke.hidden = p.role !== 'member';
   revoke.onclick = () => run(() => changeMember(p,'none',revoke), revoke);
   const actions = block.querySelector('.agent-actions');
@@ -6175,12 +6227,10 @@ function detail(p) {
   actions.replaceChildren();
   if (!isAgent) return;
   const edit = button(t("participants.editAgentName"), 'mini edit-agent-name', () => editAgentName(block, p.id));
-  bindUiLabel(edit, () => {
-    edit.textContent = t("participants.editAgentName");
-    edit.setAttribute('aria-label', t("participants.editNamedAgent", {id:p.id}));
-  });
+  setFormInk(edit, () => t("participants.editAgentName"), 'edit',
+    () => t("participants.editNamedAgent", {id:p.id}));
   const editType = button('', 'mini edit-agent-type', () => editAgentType(block, p.id));
-  setUiLabel(editType, () => t("agentType.edit"));
+  setFormInk(editType, () => t("agentType.edit"), 'type');
   actions.append(edit,editType);
   if (available) {
     const disable = button(t("participants.disable"), 'mini danger disable-agent', () => changeAgent(p, 'revoke', disable));
@@ -6247,7 +6297,7 @@ function defaultPermission(p) {
   const label = el('label');
   setUiLabel(label, () => t("permission.defaultOpen"), selector);
   const save = button('', 'save-member', () => changeMember(p,selector.value,save));
-  setUiLabel(save, () => t("permission.save"));
+  setFormInk(save, () => t("permission.save"), 'confirm');
   save.disabled = true;
   selector.onchange = () => { save.disabled = selector.value === p.permission; };
   const row = el('div', 'access-row');
@@ -6583,7 +6633,7 @@ function updateGrant(event) {
   const info = $('grant-info');
   if (selector.disabled) {
     selector.value = 'none';
-    setUiLabel(save, () => t("permission.save"));
+    setFormInk(save, () => t("permission.save"), 'confirm');
     setUiLabel(info, !rooms.length ? () => t("permission.roomFirst") :
       !grantRoster.length ? () => t("permission.participantFirst") : undefined);
     return;
@@ -6594,7 +6644,7 @@ function updateGrant(event) {
   const permission = selector.value;
   save.disabled = !permission || permission === current;
   const newSeat = current === 'none' && permission !== 'none';
-  setUiLabel(save, () => t(newSeat ? "room.inviteHere" : "permission.save"));
+  setFormInk(save, () => t(newSeat ? "room.inviteHere" : "permission.save"), newSeat ? undefined : 'confirm');
   setUiLabel(info, () => newSeat ? t("room.historyFromInvite") :
     t(explicit ? "permission.override" : "permission.default", { permission: permissionLabels[current] }));
   return { room, person, permission };
@@ -6861,7 +6911,7 @@ function roomSeatForm(edit, person) {
   }
   const footer = el('div', 'row seat-footer');
   const submit = el('button', 'primary');
-  setUiLabel(submit, () => edit.invite ? t("room.inviteSubmit") : t("common.save"));
+  setFormInk(submit, () => t(edit.invite ? "room.inviteSubmit" : "common.save"), edit.invite ? undefined : 'confirm');
   submit.disabled = !edit.invite;
   form.onchange = () => { submit.disabled = form.elements.permission.value === person.permission; };
   form.onsubmit = event => {
@@ -6988,6 +7038,7 @@ function editAgentName(line, id) {
   if (!isOwner() || line.querySelector('form')) return;
   const expected_display_name = line.querySelector('.agent-summary strong').textContent;
   const form = el('form', 'agent-name-form');
+  form.dataset.inkEditor = '';
   const field = el('input');
   field.value = expected_display_name;
   field.autocomplete = 'off';
@@ -6995,7 +7046,8 @@ function editAgentName(line, id) {
   field.spellcheck = false;
   field.required = true;
   field.setAttribute('aria-label', t("participants.agentName", { id }));
-  const save = el('button', 'primary', t("common.save"));
+  const save = el('button', 'primary');
+  setFormInk(save, () => t("common.save"), 'confirm');
   const status = el('p', 'danger');
   status.setAttribute('role', 'alert');
   function close() {
@@ -7003,7 +7055,8 @@ function editAgentName(line, id) {
     line.querySelector('.agent-actions').hidden = false;
     line.querySelector('.edit-agent-name').focus({ preventScroll: true });
   }
-  const cancel = button(t("common.cancel"), 'mini', close);
+  const cancel = button('', '', close);
+  setFormInk(cancel, () => t("common.cancel"), 'cancel');
   let stale = false;
   function validate() {
     const name = field.value.trim();
@@ -7033,7 +7086,7 @@ function editAgentName(line, id) {
         return;
       }
       const current = line.querySelector('.agent-summary strong');
-      if (current.textContent === expected_display_name) current.textContent = display_name;
+      if (current.textContent === expected_display_name) current.title = current.textContent = display_name;
       close();
       notice(t("participants.agentNameSaved"));
     } catch (error) {
@@ -7047,7 +7100,9 @@ function editAgentName(line, id) {
     await run(loadAgents);
   };
   validate();
-  form.append(field, cancel, save, status);
+  const buttons = el('div', 'ink-action-pair');
+  buttons.append(cancel, save);
+  form.append(field, buttons, status);
   line.querySelector('.agent-actions').hidden = true;
   line.append(form);
   field.focus();
@@ -7059,15 +7114,15 @@ function editAgentType(line,id) {
   if (!isOwner() || chosen?.id !== id || line.querySelector('form')) return;
   const expected_agent_type = chosen.agent_type || '';
   const form = el('form','agent-name-form agent-type-form');
+  form.dataset.inkEditor = '';
   const select = el('select'), label = el('label');
   setUiLabel(label, () => t("agentType.label"));
   select.required = true;
   select.append(uiOption(() => t("common.choose"),''),
     ...Object.keys(agentTypes).map(kind => uiOption(() => agentTypeLabel(kind),kind)));
-  select.value = expected_agent_type;
   label.append(select);
   const save = el('button','primary');
-  setUiLabel(save, () => t("common.save"));
+  setFormInk(save, () => t("common.save"), 'confirm');
   const hint = el('p','muted'), feedback = el('p','danger');
   feedback.setAttribute('role','alert');
   setUiLabel(hint, () => t("agentType.keepConnections"));
@@ -7077,11 +7132,15 @@ function editAgentType(line,id) {
     actions.hidden = false;
     actions.querySelector('.edit-agent-type')?.focus({preventScroll:true});
   };
-  const cancel = button('', 'mini', close);
-  setUiLabel(cancel, () => t("common.cancel"));
+  const cancel = button('', '', close);
+  setFormInk(cancel, () => t("common.cancel"), 'cancel');
   const validate = () => { save.disabled = !select.value || select.value === expected_agent_type; };
   select.onchange = validate;
-  form.onkeydown = e => { if (e.key === 'Escape' && !e.defaultPrevented && !form.inert) close(); };
+  form.onkeydown = e => {
+    if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || form.inert) return;
+    e.preventDefault();
+    close();
+  };
   form.onsubmit = async e => {
     e.preventDefault();
     if (!isOwner() || form.inert || save.disabled) return;
@@ -7106,10 +7165,15 @@ function editAgentType(line,id) {
       }
     }
   };
-  validate();
-  form.append(label,cancel,save,hint,feedback);
+  const buttons = el('div', 'ink-action-pair');
+  buttons.append(cancel, save);
+  form.append(label, buttons, hint, feedback);
   actions.hidden = true;
   line.append(form);
+  // Assign the actual current type on the attached native control before
+  // the custom dropdown enhances it at the next mutation checkpoint.
+  select.value = expected_agent_type;
+  validate();
   // The common renderer enhances newly mounted selects in a microtask.
   requestAnimationFrame(() => {
     if (form.isConnected) (form.querySelector('.rclv-select-trigger') || select).focus({preventScroll:true});

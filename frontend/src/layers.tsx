@@ -1,5 +1,6 @@
 import { createRenderEffect, createSignal, flush, For, onCleanup, Show } from "solid-js";
 import { render } from "@solidjs/web";
+import { InkAction } from "./ink-action";
 import { dateTime, t, type MessageKey } from "./i18n";
 
 interface Hosts {
@@ -60,7 +61,7 @@ function CreateRoom(props: { hint(): MessageKey; submitLabel(): MessageKey }) {
       <p id="room-hint">{t(props.hint())}</p>
       <p id="create-error" class="danger" role="alert" hidden>{t("room.createUnknown")}</p>
       <div class="row">
-        <button type="button" id="cancel-room">{t("common.cancel")}</button>
+        <InkAction id="cancel-room" mark="cancel" label={t("common.cancel")} />
         <button id="submit-room" class="primary">{t(props.submitLabel())}</button>
       </div>
     </form>
