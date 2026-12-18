@@ -1611,6 +1611,7 @@ button.ink-action {
   touch-action:manipulation;
 }
 button.ink-action > .icon { inline-size:21px; block-size:21px; color:inherit }
+#passkey-add.ink-action > .icon { inline-size:24px; block-size:24px }
 button.ink-action[data-form-ink="confirm"] { color:var(--contrast); background:var(--accent) }
 button.ink-action:disabled { color:var(--muted); opacity:.64 }
 button.ink-action[data-form-ink="confirm"]:disabled { background:var(--paper); color:var(--muted); opacity:1 }

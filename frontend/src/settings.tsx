@@ -1,6 +1,6 @@
 import { createSignal, flush, For, Show } from "solid-js";
 import { render } from "@solidjs/web";
-import { InkAction } from "./ink-action";
+import { formActionGlyph, InkAction } from "./ink-action";
 import { languageNames, localePreference, setLocalePreference, t, type MessageKey } from "./i18n";
 
 export const settingsPages = {
@@ -122,6 +122,9 @@ function Settings(props: SettingsActions & {
   archiveState(): ArchiveState;
   peopleHeading(): MessageKey;
 }) {
+  const initialPasskeyAction = () => props.passkeyAddLabel() === "security.addPasskey";
+  const passkeyActionLabel = () => t(props.passkeyAddLabel());
+  const passkeyActionGlyph = formActionGlyph("passkey-add");
   return (
     <>
       <div class="layer-shade" aria-hidden="true"></div>
@@ -494,7 +497,11 @@ function Settings(props: SettingsActions & {
                 </select>
               </label>
               <div id="key-list"></div>
-              <button id="passkey-add" type="button" aria-describedby="key-status"><svg class="icon" aria-hidden="true"><use href="#plus"/></svg><span>{t(props.passkeyAddLabel())}</span></button>
+              <button id="passkey-add" type="button" aria-describedby="key-status"
+                class={initialPasskeyAction() ? "ink-action" : undefined}
+                aria-label={passkeyActionLabel()} title={passkeyActionLabel()}>
+                {passkeyActionGlyph}<span class={initialPasskeyAction() ? "ink-action-label" : undefined}>{passkeyActionLabel()}</span>
+              </button>
               <p id="key-status" role="status">{props.keyStatus()?.()}</p>
             </section>
           </div>
