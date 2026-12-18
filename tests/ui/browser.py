@@ -185,6 +185,7 @@ def exercise(page, setup_token):
     click("#people-add-open")
     page.fill("#agent-id", "ui-demo")
     page.fill("#agent-name", "<em>テスト</em>")
+    page.locator("#agent-type").select_option("other")
     click("#add-agent .primary")
     expect(get("#issued")).to_be_visible()
     token = get("#token").input_value()

@@ -246,6 +246,7 @@ impl Call<'_> {
         )?;
         *cost += 3;
         self.log_management(actor, action, target, cost)?;
+        self.push_approval(&json!(id),false,cost)?;
         Ok(json!({"status":"pending_owner","request_id":id,"expires":expires}))
     }
 

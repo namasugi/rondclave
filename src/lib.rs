@@ -17,6 +17,8 @@ mod management;
 pub mod mcp;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod muse_web;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod gadget_pilot;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
 mod profile;
@@ -24,6 +26,7 @@ mod receipts;
 mod room_key;
 mod room_scope;
 pub use room_key::is_room_key;
+mod push;
 mod rooms;
 mod sso;
 mod uploads;
@@ -73,7 +76,13 @@ pub trait Store {
         None
     }
 
+    /// Human Web Push is available only when configured by the trusted host.
+    fn push_available(&self) -> bool { false }
+
     /// Optional host-provided SQLite watermark in bytes; never read from request args.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn gadget_send_scope(&self) -> Option<&V> { None }
+
     fn capacity(&self) -> Option<(i64, i64)> {
         None
     }
@@ -184,6 +193,8 @@ pub struct Reply {
     pub data: V,
     /// Transport hint, not an API field. Notify only after a successful commit.
     pub wake: bool,
+    /// Separate post-commit human Web Push hint; not a public API field.
+    human_push: bool,
     /// Private browser invalidation scope. Never part of the response body.
     pub change: Option<live::Change>,
 }
@@ -193,6 +204,7 @@ impl Reply {
             status: 200,
             data,
             wake: false,
+            human_push: false,
             change: None,
         }
     }
@@ -201,6 +213,7 @@ impl Reply {
             status: f.status(),
             data: f.val(),
             wake: false,
+            human_push: false,
             change: None,
         }
     }
@@ -261,7 +274,10 @@ impl Call<'_> {
                     "chat_read" | "chat_attachment" => a.get("cache"),
                     "chat_seen" => Some(a.get("cache").ok_or(INVALID)?),
                     "chat_send" => a.get("viewer"),
-                    "chat_upload" | "session_lock" | "my_profile" => {
+                    "logout" if a.get("push_device").is_some() => Some(a.get("viewer").ok_or(INVALID)?),
+                    "chat_upload" | "session_lock" | "my_profile" |
+                    "push_settings" | "push_preferences" | "push_table" |
+                    "push_subscribe" | "push_disconnect" | "push_open" => {
                         Some(a.get("viewer").ok_or(INVALID)?)
                     }
                     _ => None,
@@ -347,6 +363,14 @@ impl Call<'_> {
                     info.insert("pending_count".into(), total["n"].clone());
                     info.insert("management_pending_count".into(), self.management_count()?);
                 }
+                if let Some(key) = session.as_deref() {
+                    let hosted = self.db.inbox_host().is_some();
+                    info.insert("push_supported".into(), json!(hosted));
+                    if hosted {
+                        info.insert("push_session".into(), json!(self.push_session(key)));
+                        info.insert("push_account".into(), json!(self.push_account(&id)));
+                    }
+                }
                 if management_allowed && self.management_enabled(&id)? {
                     info.insert("management_enabled".into(), json!(true));
                 }
@@ -406,6 +430,8 @@ impl Call<'_> {
                 }
                 page
             }
+            "push_settings" | "push_preferences" | "push_table" | "push_subscribe" | "push_disconnect" | "push_open" =>
+                self.push_action(&id,session.as_deref().ok_or(FORBIDDEN)?,op,a,&mut cost)?,
             "my_profile" if session.is_some() => self.set_my_profile(&id,a,&state,&mut cost)?,
             "my_profile" => return Err(FORBIDDEN),
             "owner_mark" if !agent => self.owner_mark(&id,a)?,
@@ -433,14 +459,10 @@ impl Call<'_> {
                 room_change=Some(target.map_or(live::Change::Owner,live::Change::Access));
                 data
             }
-            "admin_agents" => V::Array(self.db.query(
-                "SELECT i.id,i.display_name,i.kind,i.disabled,i.created_at,i.last_seen_at,
-                    EXISTS(SELECT 1 FROM agent_management m WHERE m.agent_id=i.id) AS management_enabled
-                    FROM identities i JOIN membership h ON h.id=i.id WHERE h.role='agent' ORDER BY i.id",
-                json!([]),
-            )?),
+            "admin_agents" => self.agent_records()?,
             "admin_add" | "admin_revoke" | "admin_rotate" => self.agent(op,a)?,
             "admin_rename" => self.set_agent_name(&id,a,&state,&mut cost)?,
+            "admin_set_agent_type" => self.set_agent_type(a,&state,&mut cost)?,
             "admin_archived_rooms" => self.archived_rooms(a)?,
             "admin_read_archived_room" => self.read_archived_room(a)?,
             "admin_rename_room" | "admin_archive_room" | "admin_delete_room" => {
@@ -495,6 +517,7 @@ impl Call<'_> {
                 Some(Change::Profile(id))
             }
             "admin_rename" if cost > 0 => Some(Change::Profile(text(a, "id", 48)?.into())),
+            "admin_set_agent_type" if cost > 0 => Some(Change::Owner),
             "admin_grant" | "admin_member" => Some(Change::Access(text(a, "id", 48)?.into())),
             "admin_invite"
             | "admin_cancel_invite"
@@ -504,6 +527,9 @@ impl Call<'_> {
             "logout" | "remove_passkey" => Some(Change::Sessions),
             _ => None,
         };
+        reply.human_push = self.db.push_available()
+            && op == "manage_invite_agent"
+            && reply.data["status"] == "pending_owner";
         reply.wake = quota_changed
             || match op {
                 "chat_send" | "chat_delete" | "inbox_finish" | "inbox_close" | "admin_inbox"
@@ -627,6 +653,9 @@ impl Call<'_> {
                 return Err(CONFLICT);
             }
             let display = text(a, "display_name", 80)?;
+            let agent_type = a.get("agent_type")
+                .map(|_| text(a, "agent_type", 32).and_then(profile::agent_type))
+                .transpose()?;
             let kind = if a["kind"].is_null() {
                 "other"
             } else {
@@ -648,6 +677,9 @@ impl Call<'_> {
                 "INSERT INTO membership(id,role,permission,since_seq) VALUES(?,'agent','write',?)",
                 json!([id, self.head()?]),
             )?;
+            if let Some(agent_type) = agent_type {
+                self.save_agent_type(id, agent_type)?;
+            }
         } else {
             let agent = self.db.one(
                 "SELECT i.id,i.disabled FROM identities i JOIN membership h ON h.id=i.id WHERE i.id=? AND h.role='agent'",

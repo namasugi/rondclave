@@ -5,7 +5,10 @@ import { chatId, codeOf, ExpiryOptions, lifecycle, lockEnabled, loginErrors,
   ownerRequest, passkey, readErrors, revision } from "./shared";
 import { locale, msg } from "./copy";
 
-const base = "/connectors/muse/v2/owner/";
+const regular = document.documentElement.dataset.museConnector === "regular";
+const wakeMode = regular ? document.documentElement.dataset.museWake : undefined;
+const autoWake = wakeMode === "normal" || wakeMode === "lazy";
+const base = regular ? "/connectors/muse/regular/v2/owner/" : "/connectors/muse/v2/owner/";
 const keyFormat = /^rms1_[a-f0-9]{64}$/;
 const delay = [450, 900, 1_600];
 const readiness = {
@@ -263,17 +266,27 @@ function Service() {
 
   async function issue(event: SubmitEvent) {
     event.preventDefault();
+    const combined = autoWake && (event.submitter?.id !== "rotate-key");
     const existing = view();
     if (locked() || !existing || !issueAllowed(existing)) return;
     const ttl_s = Number(ttl());
-    if (existing.registered && !await confirmChange(
+    if (!combined && existing.registered && !await confirmChange(
       msg("replaceConfirm"),
       msg("replaceImpact"),
       msg("replace"))) return;
     if (view() !== existing) return;
-    void mutate<{key: string; expires: number; version: string}>("issue", {ttl_s}, (result, next) => {
-      if (typeof result.key !== "string" || !keyFormat.test(result.key) ||
-          !next.active || result.expires !== next.expires || result.version !== next.version)
+    void mutate<{key?: string; expires: number; version?: string; wake_registered?: boolean; reused?: boolean}>(
+      combined ? "register-connection" : "issue", {ttl_s}, (result, next) => {
+      if (!next.active || result.expires !== next.expires ||
+          (combined && (result.wake_registered !== true || typeof result.reused !== "boolean")))
+        throw new Error("INVALID_RESPONSE");
+      if (combined && result.reused) {
+        if (Object.hasOwn(result, "key") || Object.hasOwn(result, "version"))
+          throw new Error("INVALID_RESPONSE");
+        offer("key", msg("museRegisteredReused"));
+        return;
+      }
+      if (typeof result.key !== "string" || !keyFormat.test(result.key) || result.version !== next.version)
         throw new Error("INVALID_RESPONSE");
       freshKey = result.key;
       setShowKey(true);
@@ -421,7 +434,7 @@ function Service() {
           <span id="key-state" class="chip" data-active={String(!!view()?.active)}>{keyState()}</span>
         </div>
         <p id="agent-name" class="hint">{typeof view()?.agent_name === "string" ? view()?.agent_name : ""}</p>
-        <p class="hint">{msg("sharedKey")}</p>
+        <p class="hint">{msg(autoWake ? "museRegistrationHint" : "sharedKey")}</p>
         <a id="legacy-setup" href="/connectors/muse/setup" class="text-link" hidden={view()?.readiness !== "legacy_active"}>
           {msg("openLegacy")}
         </a>
@@ -432,7 +445,7 @@ function Service() {
         <div class="actions">
           <button type="button" id="setup-steps" class="text-button" aria-describedby="setup-hint"
             disabled={!issueAllowed(view()) || locked()} onClick={() => {
-            if (issueAllowed(view())) void copy(connectionSteps(), "key", msg("setupInstructionsCopied"));
+            if (issueAllowed(view())) void copy(connectionSteps(wakeMode, regular), "key", msg("setupInstructionsCopied"));
           }}>{msg("setupInstructions")}</button>
         </div>
         <p id="setup-hint" class="sr-only">{msg("instructionsNoKey")}</p>
@@ -443,8 +456,11 @@ function Service() {
               <ExpiryOptions hour={msg("hour")} day={msg("day")} week={msg("week")} selected={ttl()}/>
             </select>
             <button id="issue-key" class="primary" disabled={!issueAllowed(view()) || locked()}>
-              {view()?.registered ? msg("replaceKey") : msg("issueKey")}
+              {autoWake ? (view()?.active ? msg("registerMuse") : view()?.registered ? msg("renewMuse") : msg("registerMuse"))
+                : view()?.registered ? msg("replaceKey") : msg("issueKey")}
             </button>
+            {autoWake && <button id="rotate-key" class="text-button" hidden={!view()?.active || !issueAllowed(view())}
+              disabled={!view()?.active || !issueAllowed(view()) || locked()}>{msg("replaceKey")}</button>}
             <button type="button" id="revoke-key" class="danger text-button" hidden={!view()?.registered}
               disabled={!view()?.registered || locked()} onClick={revoke}>{msg("revokeKey")}</button>
           </div>
@@ -516,7 +532,7 @@ function Service() {
         </form>
         <div id="room-handoff" class="callout" hidden={!canCopyRoom()}>
           <button type="button" id="room-steps" class="text-button" disabled={locked() || !canCopyRoom()} onClick={() => {
-            if (roomHandoff) void copy(roomSteps(roomHandoff), "room",
+            if (roomHandoff) void copy(roomSteps(roomHandoff, regular), "room",
               msg("roomInstructionsCopied"));
           }}>{msg("copyRoomInstructions")}</button>
           <p>{msg("pasteLinkedChat")}</p>

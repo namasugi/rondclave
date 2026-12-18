@@ -36,7 +36,18 @@ def exercise(page, session):
       window.surfaceCheck = {};
       const pending = new WeakMap();
       const box = n => n ? [...['x','y','width','height'].map(k => n.getBoundingClientRect()[k])] : null;
-      const ratio = (r, n) => r && [r[2] / n.offsetWidth, r[3] / n.offsetHeight];
+      const paper = n => {
+        if (!n) return null;
+        const [x,y,w,h] = box(n);
+        const rule = getComputedStyle(n).clipPath;
+        if (rule === 'none') return [x,y,w,h,null];
+        const [insets, rounded] = rule.slice(6,-1).split(/ +round +/);
+        const lengths = insets.split(/ +/);
+        const [t,r,b,l] = [lengths[0], lengths[1] ?? lengths[0], lengths[2] ?? lengths[0],
+          lengths[3] ?? lengths[1] ?? lengths[0]].map((v,i) =>
+            parseFloat(v) * (v.endsWith('%') ? (i % 2 ? w : h) / 100 : 1));
+        return [x+l,y+t,w-l-r,h-t-b,parseFloat(rounded)];
+      };
       const color = n => n ? getComputedStyle(n).color : null;
       const opacity = n => n ? +getComputedStyle(n).opacity : null;
       const visible = n => n && getComputedStyle(n).visibility === 'visible';
@@ -46,15 +57,21 @@ def exercise(page, session):
           'room-visibility-select' : control?.id;
         if (!specs.has(found) || control.getAttribute('aria-expanded') === 'true') return;
         const [surface, endMark] = specs.get(found);
+        const search = found === 'sidebar-search-toggle';
+        const tools = document.getElementById('sidebar-tools');
+        const searchTray = document.getElementById('sidebar-search');
+        const actions = ['sidebar-manage', 'add-room'];
         const source = control.querySelector('.icon');
         const sample = surfaceCheck[found] = {
           origin:box(control), initialInk:box(source), ink:color(source),
-          beforeSearch:box(document.getElementById('sidebar-tools')), frames:[]
+          beforeSearch:box(tools), beforeActions:actions.map(id => box(document.getElementById(id))), frames:[]
         };
         pending.set(e, () => {
           const card = surface && document.querySelector(surface);
           const target = endMark && document.querySelector(endMark);
-          const copy = card?.closest('dialog')?.querySelector('.surface-carry');
+          const copy = search ? tools.parentElement.querySelector('.search-round .surface-carry')
+            : card?.closest('dialog')?.querySelector('.surface-carry');
+          const plate = copy?.closest('.surface-launch');
           const [label, body, close] = (handoffs[found] || []).map(s => s && document.querySelector(s));
           const appearance = () => !label ? null : {
             shell:opacity(card), title:opacity(label), body:opacity(body),
@@ -62,24 +79,28 @@ def exercise(page, session):
           };
           sample.opening = appearance();
           sample.first = box(card);
-          sample.firstScale = ratio(sample.first, card);
           sample.firstInk = box(copy);
+          sample.firstPlate = box(plate);
+          sample.firstPaper = paper(card);
           sample.firstMark = box(target);
           sample.simultaneous = !!copy && (visible(source) || visible(target));
+          sample.focusableSearch = search && !searchTray.inert && visible(searchTray);
+          sample.fieldOpening = search && opacity(searchTray);
           sample.animated = card?.getAnimations().length || 0;
-          const expansion = card?.getAnimations().find(a =>
-            a.effect.getKeyframes().some(frame => 'scale' in frame));
-          sample.expansion = expansion?.effect.getTiming().duration;
           sample.focus = document.activeElement?.id;
           const at = performance.now();
           function read(now) {
             const elapsed = now - at;
-            const subject = found === 'sidebar-search-toggle' ? source : copy;
+            const subject = search && !copy?.isConnected ? source : copy;
             const rect = box(card);
             sample.frames.push({elapsed, ink:color(subject), box:box(subject), mark:box(target),
-              toolbar:box(document.getElementById('sidebar-tools')), visible:visible(subject),
-              card:rect, scale:ratio(rect, card), sheetTime:expansion?.currentTime, appearance:appearance()});
-            if (elapsed < 610) return requestAnimationFrame(read);
+              toolbar:box(tools), visible:visible(subject), searchField:search && opacity(searchTray),
+              buttons:search && actions.map(id => box(document.getElementById(id))),
+              strip:search && [...tools.parentElement.querySelectorAll('.search-paper')].map(node => [box(node),opacity(node)]),
+              plate:box(plate), round:plate && getComputedStyle(plate).borderRadius,
+              phase:search ? tools.dataset.searchMotion : card?.dataset.surfaceLaunch,
+              paper:paper(card), card:rect, appearance:appearance()});
+            if (elapsed < 760) return requestAnimationFrame(read);
             sample.end = box(card);
             sample.endInk = box(target);
             sample.finishedInk = color(target || source);
@@ -102,70 +123,49 @@ def exercise(page, session):
     def approximate(first, target, tolerance=2.5):
         assert first and target and all(abs(a - b) <= tolerance for a, b in zip(first, target)), (first, target)
 
-    def assert_carry(sample):
-        approximate(sample["first"], sample["origin"])
-        approximate(sample["firstInk"], sample["initialInk"])
-        assert not sample["simultaneous"] and sample["out"], sample
-        frames = [f for f in sample["frames"] if f["visible"]]
-        assert len(frames) > 4, sample
-        assert any(f["ink"] == sample["ink"] and f["elapsed"] > 45 for f in frames), frames
-        assert any(f["ink"] != sample["ink"] and f["elapsed"] > 220 for f in frames), frames
-        approximate(frames[-1]["box"], sample["endInk"], 2)
-    def staged(sample):
-        opening = sample["opening"]
-        assert .5 <= opening["shell"] < .9 and opening["title"] == opening["body"] == 0, opening
-        assert not opening["visible"] and opening["close"] in (None, 1), opening
-        frames = [f for f in sample["frames"] if f["ink"]]
-        early = [f for f in frames if 60 < f["elapsed"] < 180]
-        assert any(f["box"] != sample["initialInk"] and f["appearance"]["body"] == 0
-                   and not f["appearance"]["visible"] and f["ink"] == sample["ink"] for f in early), early
-        title = min(f["elapsed"] for f in frames if f["appearance"]["title"] > .05)
-        body = min(f["elapsed"] for f in frames if f["appearance"]["body"] > .05)
-        landing = min(f["elapsed"] for f in frames if f["ink"] != sample["ink"])
-        duration = sample["expansion"]
-        assert duration - 150 < title <= body - 10 and duration - 110 < body <= landing <= body + 115, (
-            duration, title, body, landing)
-        assert any(f["appearance"]["body"] == 1 and f["appearance"]["title"] == 1
-                   and f["appearance"]["visible"] and f["elapsed"] < duration + 100
-                   for f in sample["frames"]), sample["opening"]
-        if captures:
-            print(f"Handoff: title {title:.0f} ms, body {body:.0f} ms, glyph lands {landing:.0f} ms")
-
-    def synchronized(sample, button):
+    def phased(sample, button):
         def center(box):
-            return tuple(box[i] + box[i + 2] / 2 for i in range(2))
+            return tuple(box[i] + box[i+2]/2 for i in range(2))
 
-        duration = sample["expansion"]
-        assert duration == (384 if button == "bell" else 432), (button, duration)
-        source, target = center(sample["firstInk"]), center(sample["endInk"])
-        folded_mark = center(sample["firstMark"])
-        delta = [b - a for a, b in zip(source, target)]
-        start_scale = sample["firstScale"]
-        frames = [f for f in sample["frames"] if f.get("sheetTime") is not None and f["visible"]]
-
-        def projection(point):
-            return sum((c - a) * d for c, a, d in zip(point, source, delta)) / sum(d*d for d in delta)
-
-        paper_progress = []
-        for fraction in (.25, .5, .75):
-            f = min(frames, key=lambda f: abs(f["sheetTime"] - duration * fraction))
-            grown = [(s - s0) / (1 - s0) for s, s0 in zip(f["scale"], start_scale)]
-            screen_mark = center(f["mark"])
-            ideal = [v + (a - b) * (1 - p) for v, a, b, p in zip(screen_mark, source, folded_mark, grown)]
-            ink = center(f["box"])
-            assert abs(f["sheetTime"] / duration - fraction) < .08, (button, fraction, f)
-            assert dist(ideal, ink) < 4, (button, fraction, ideal, ink, f["scale"])
-            paper_progress.append(projection(ideal))
-            if captures:
-                print(f"{button} @{f['sheetTime'] / duration:.0%}: "
-                      f"paper={paper_progress[-1]:.1%}, glyph={projection(ink):.1%}, "
-                      f"error={dist(ideal, ink):.1f}px")
-        a, b, c = paper_progress
-        assert .12 < a < b < c < .998, (button, paper_progress)
-        assert all(f["ink"] == sample["ink"] for f in frames if f["sheetTime"] < duration - .5), button
-        recolor = next(f for f in frames if f["ink"] != sample["ink"])
-        assert recolor["sheetTime"] >= duration - .5 and min(recolor["scale"]) > .99, (button, recolor)
-        approximate(recolor["box"], recolor["mark"], 1.5)
+        approximate(sample["firstInk"],sample["initialInk"])
+        approximate(center(sample["firstPlate"]),center(sample["initialInk"]))
+        assert sample["firstPaper"][2:4] == [0,0]
+        assert not sample["simultaneous"] and sample["out"],sample
+        opening = sample["opening"]
+        assert opening["title"] == opening["body"] == 0 and not opening["visible"]
+        travel = [f for f in sample["frames"] if f.get("phase") == "travel"]
+        expand = [f for f in sample["frames"] if f.get("phase") == "expand"]
+        assert len(travel) > 4 and len(expand) > 6
+        assert all(f["round"] == "50%" and abs(f["plate"][2]-f["plate"][3]) < .2
+                   and f["paper"][2:4] == [0,0] and f["ink"] == sample["ink"]
+                   and f["appearance"]["title"] == f["appearance"]["body"] == 0
+                   for f in travel), (sample["ink"],travel[:2])
+        source = center(sample["firstInk"])
+        end = center(sample["endInk"])
+        distance = dist(source,end)
+        assert distance > 12 and any(distance * .20 < dist(center(f["box"]),source) < distance * .80
+                   for f in travel), (button,distance,travel)
+        # A frame sampler may not see the final few milliseconds of eased
+        # travel; the first expansion frame must itself be pixel-aligned.
+        assert dist(center(travel[-1]["box"]),end) < max(12,distance * .07)
+        first = expand[0]
+        assert 180 < first["elapsed"] < 330
+        approximate(center(first["box"]),center(first["paper"]),18)
+        approximate(center(first["box"]),end,2.5)
+        assert abs(first["paper"][2] - first["paper"][3]) <= 38
+        assert 30 <= first["paper"][2] < first["card"][2] * .40
+        assert all(dist(center(f["mark"]),end)<=3 for f in expand), (button,expand)
+        assert any(.35 < f["paper"][2]/f["card"][2] < .82 for f in expand)
+        assert any(f["paper"][2]/f["card"][2] > .95 for f in expand)
+        recolor = min(f["elapsed"] for f in expand if f["ink"] and f["ink"] != sample["ink"])
+        title = min(f["elapsed"] for f in expand if f["appearance"]["title"] > .05)
+        body = min(f["elapsed"] for f in expand if f["appearance"]["body"] > .05)
+        assert first["elapsed"] <= recolor < title - 90 <= body - 100
+        assert 60 < body - first["elapsed"] < 360
+        assert sample["frames"][-1]["appearance"]["body"] == 1 and sample["frames"][-1]["appearance"]["title"] == 1
+        assert not sample["frames"][-1].get("phase") and sample["frames"][-1]["paper"][4] is None
+        if captures:
+            print(f"{button}: circle landed {first['elapsed']:.0f} ms; title {title:.0f} ms; body {body:.0f} ms; paper settled {expand[-1]['elapsed']:.0f} ms")
 
     def layered(sample, direction):
         _, source_y, _, source_height = sample["origin"]
@@ -182,9 +182,7 @@ def exercise(page, session):
     def check_carry(button):
         sidebar_tap(page, "#" + button)
         sample = motion(button)
-        assert_carry(sample)
-        staged(sample)
-        synchronized(sample, button)
+        phased(sample, button)
         assert not get(".surface-carry").count()
         return sample
 
@@ -238,18 +236,81 @@ def exercise(page, session):
 
     sidebar_tap(page, "#sidebar-search-toggle")
     search = motion("sidebar-search-toggle")
-    assert search["focus"] == "filter", search
-    painted = [frame for frame in search["frames"] if frame["visible"]]
-    assert painted[-1]["toolbar"][2] - search["beforeSearch"][2] > 100, painted
-    assert painted[-1]["box"][0] < search["initialInk"][0] - 38, painted
-    assert any(frame["ink"] == search["ink"] and frame["elapsed"] > 100 for frame in painted), painted
-    assert painted[-1]["ink"] != search["ink"], painted
+    assert search["focus"] == "filter" and search["focusableSearch"] and search["fieldOpening"] == 0
+    assert search["out"] and not search["simultaneous"]
+    approximate(search["firstInk"], search["initialInk"])
+    moved = [frame for frame in search["frames"] if frame.get("phase") == "flight"]
+    growing = [frame for frame in search["frames"] if frame.get("phase") == "spread"]
+    assert len(moved) > 4 and len(growing) > 7
+    assert all(f["searchField"] == 0 and f["strip"][1][1] == 0 and f["round"] == "50%"
+               and f["ink"] == search["ink"] and f["strip"][0][0][2] < 166 for f in moved)
+    for actual, old in zip(moved[-1]["buttons"], search["beforeActions"]):
+        approximate(actual,old,2)
+    assert min(f["box"][0] for f in moved) < search["initialInk"][0] - 36
+    assert min(f["box"][1] for f in moved) < search["initialInk"][1] - 4
+    end_glyph = search["frames"][-1]["box"]
+    assert all(abs(f["box"][0] - end_glyph[0]) < 3 for f in growing)
+    landing = growing[0]
+    assert 185 < landing["elapsed"] < 310 and landing["searchField"] == 0
+    sx,sy,sw,sh = landing["strip"][1][0]
+    cx,cy,cw,ch = landing["plate"]
+    assert abs(sx-cx) < 4 and abs(sy-cy) < 3 and 36 <= sw < 58 and 36 <= sh < 48, landing
+    assert any(f["searchField"] > .25 and 64 < f["strip"][1][0][2] < f["toolbar"][2]-12
+               for f in growing)
+    assert growing[-1]["strip"][1][0][2] - search["beforeSearch"][2] > 100
+    assert growing[-1]["buttons"][-1][0] - search["beforeActions"][-1][0] > 35
+    assert search["frames"][-1]["searchField"] == 1 and search["frames"][-1]["ink"] != search["ink"]
+    if captures:
+        print(f"search: circle traveled {search['initialInk'][0] - end_glyph[0]:.0f}px; "
+              f"landed {landing['elapsed']:.0f} ms; toolbar settled {growing[-1]['elapsed']:.0f} ms")
     get("#filter").fill("紙")
     get("#home").focus()
     expect(get("#filter")).to_be_visible()
+    expect(get("#sidebar-tools[data-search-motion]")).to_have_count(0)
     get("#filter").fill("")
     get("#home").focus()
+    expect(get('#sidebar-tools[data-search-motion="spread"]')).to_be_attached()
+    expect(get('#sidebar-tools[data-search-motion="flight"]')).to_be_attached()
     expect(get("#filter")).to_be_hidden()
+    expect(get(".search-round, .search-paper")).to_have_count(0)
+
+    # Retarget promptly from actual in-flight coordinates; never create a
+    # second plate when a blurred/toggled search is opened again.
+    reversal = page.evaluate("""() => {
+      const toggle = document.querySelector('#sidebar-search-toggle');
+      document.documentElement.dataset.focusInput = 'mouse';
+      toggle.click(); toggle.click(); toggle.click();
+      return [document.querySelectorAll('.search-round').length, document.activeElement.id];
+    }""")
+    assert reversal == [1, "filter"],reversal
+    expect(get("#sidebar-tools[data-search-motion]")).to_have_count(0)
+    expect(get("#filter")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(get("#filter")).to_be_hidden()
+
+    # Width changes can interrupt the decoration without closing or refocusing
+    # the real field. Keyboard and reduced-motion entry must skip the wait.
+    sidebar_tap(page,"#sidebar-search-toggle")
+    expect(get('#sidebar-tools[data-search-motion="flight"]')).to_be_attached()
+    page.set_viewport_size({"width": 390, "height": 780})
+    expect(get("#sidebar-tools[data-search-motion]")).to_have_count(0)
+    expect(get("#filter")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(get("#filter")).to_be_hidden()
+    page.set_viewport_size({"width": 420, "height": 780})
+    page.keyboard.press("Control+k")
+    expect(get("#filter")).to_be_focused()
+    assert not get(".search-round, .search-paper").count()
+    page.keyboard.press("Escape")
+    expect(get("#filter")).to_be_hidden()
+    page.emulate_media(reduced_motion="reduce")
+    sidebar_tap(page,"#sidebar-search-toggle")
+    expect(get("#filter")).to_be_focused()
+    expect(get("#filter")).to_be_visible()
+    assert not get(".search-round, .search-paper").count()
+    page.keyboard.press("Escape")
+    expect(get("#filter")).to_be_hidden()
+    page.emulate_media(reduced_motion="no-preference")
 
     sidebar_tap(page, ".room-link")
     field = get("#body")
@@ -264,6 +325,17 @@ def exercise(page, session):
     expect(field).to_have_value("キーボードを閉じない")
     page.keyboard.press("Escape")
     expect(get("#attach-menu")).to_be_hidden()
+
+    # The narrow phone surface stays reachable if dismissed mid-unfold
+    # rather than waiting for the headline/body or revealing them on exit.
+    page.set_viewport_size({"width": 320, "height": 568})
+    sidebar_tap(page, "#bell")
+    expect(get('#inbox-card[data-surface-launch="expand"]')).to_be_attached()
+    page.keyboard.press("Escape")
+    expect(get("#notifications")).to_be_hidden()
+    expect(get("#bell")).to_be_focused()
+    assert not get(".surface-launch, [data-carry-hidden], [data-surface-launch]").count()
+    page.set_viewport_size({"width": 420, "height": 780})
 
     page.emulate_media(reduced_motion="reduce")
     sidebar_tap(page, "#bell")
@@ -293,9 +365,7 @@ def exercise(page, session):
                                       ("add-room", "create-dialog", "cancel-room")]:
             tab.locator("#" + button).click()
             sample = motion(button, tab)
-            assert_carry(sample)
-            staged(sample)
-            synchronized(sample, button)
+            phased(sample, button)
             if button == "bell":
                 layered(sample, "below")
             elif button == "sidebar-manage":
@@ -343,14 +413,16 @@ def exercise(page, session):
           document.querySelector('#sidebar-manage').click();
           const before = getComputedStyle(body).opacity;
           document.querySelector('#close-manage').click();
-          return [before, getComputedStyle(body).opacity, getComputedStyle(label).opacity];
+          const plate = document.querySelector('#management .surface-launch');
+          const back = plate?.getAnimations().find(a => a.effect.getKeyframes().some(f => 'transform' in f));
+          return [before, getComputedStyle(body).opacity, getComputedStyle(label).opacity, back?.effect.getTiming().duration];
         }""")
-        assert reverse == ["0", "0", "0"], reverse
+        assert reverse == ["0", "0", "0", 185], reverse
         expect(tab.locator("#management")).to_be_hidden()
         expect(tab.locator("#sidebar-manage")).to_be_focused()
         assert not tab.locator("[data-carry-hidden], .surface-carry").count()
         tab.locator("#sidebar-manage").click()
-        staged(motion("sidebar-manage", tab))
+        phased(motion("sidebar-manage", tab), "sidebar-manage")
         tab.locator("#close-manage").click()
         expect(tab.locator("#management")).to_be_hidden()
 
@@ -376,15 +448,15 @@ def exercise(page, session):
         }""")
         low.click(timeout=5000)
         sample = motion("bell", tab)
-        assert_carry(sample)
-        staged(sample)
-        synchronized(sample, "bell")
+        phased(sample, "bell")
         layered(sample, "above")
         rect = tab.locator("#inbox-card").bounding_box()
         assert rect["y"] >= 8 and rect["y"] + rect["height"] <= 772, rect
         tab.keyboard.press("Escape")
         expect(tab.locator("#notifications")).to_be_hidden()
 
+    # The previous classic app calls this unconditionally during rollout.
+    assert page.evaluate("typeof RondclaveSurface.carry") == "function"
     assert not errors, errors
 
 

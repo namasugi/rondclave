@@ -95,6 +95,10 @@ def exercise(page, session):
     page.tap("#add-room")
     expect(get("#create-dialog")).to_be_visible()
     expect(get("#room-name")).not_to_be_focused()
+    # The user cannot enter a field during the floating-button flight. Let
+    # the real modal reveal settle before freezing the fake viewport clock.
+    expect(get("#create[data-surface-launch]")).to_have_count(0)
+    expect(get("#room-name")).to_be_visible()
     pause()
     for name in ("#room-name", "#topic"):
         editor = get(name)

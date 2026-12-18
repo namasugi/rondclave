@@ -187,14 +187,17 @@ impl Call<'_> {
             "UPDATE browser_sessions SET hash=? WHERE hash=?",
             json!([new, old]),
         )?;
+        self.push_rekey(&old,&new)?;
+        let mut answer = json!({"locked":enabled});
+        if self.db.inbox_host().is_some() { answer["push_session"] = json!(self.push_session(&new)); }
         if enabled {
             self.db.run(
                 "INSERT INTO browser_stream_keys(cookie_key,session_key) VALUES(?,?)",
                 json!([cookie_key, new]),
             )?;
-            return Ok(json!({"locked":true,"screen_key":screen_key}));
+            answer["screen_key"] = json!(screen_key);
         }
-        Ok(json!({"locked":false}))
+        Ok(answer)
     }
 
     pub(super) fn session_by_key(&self, key: &str, recent: bool) -> Result<String> {
@@ -225,6 +228,10 @@ impl Call<'_> {
 
     pub(super) fn key_action(&self, id: &str, session: &str, op: &str, a: &V) -> Result<V> {
         if op == "logout" {
+            if a.get("push_device").is_some() && a["viewer"]["push_session"] != self.push_session(session) {
+                return Err(UNAUTH);
+            }
+            self.push_sign_out(id,session,a)?;
             self.db.run(
                 "DELETE FROM browser_sessions WHERE hash=?",
                 json!([session]),
@@ -255,6 +262,7 @@ impl Call<'_> {
         if number(&created["created_at"])? + RECENT <= self.now {
             return Err(REAUTH);
         }
+        self.push_revoke_other_sessions(id, session)?;
         self.db.run(
             "DELETE FROM browser_sessions WHERE hash<>? AND passkey_id IN
             (SELECT id FROM passkeys WHERE identity_id=?)",
@@ -693,6 +701,9 @@ impl Call<'_> {
                 )?;
                 let mut pending = Reply::ok(result);
                 pending.change = Some(live::Change::Owner);
+                let mut push_cost=0;
+                self.push_approval(&invitation["id"],true,&mut push_cost)?;
+                pending.human_push = push_cost > 0;
                 return Ok(pending);
             }
             let actor = match mode {
@@ -735,11 +746,16 @@ impl Call<'_> {
         }
         let token = sign(self.random, json!(["session"]));
         if mode == "add" {
-            self.db.run(
-                "DELETE FROM browser_sessions WHERE hash=?",
-                json!([subject.strip_prefix(VERIFIED_ADD).unwrap_or(subject)]),
-            )?;
+            let prior = subject.strip_prefix(VERIFIED_ADD).unwrap_or(subject);
+            self.push_revoke_session(prior)?;
+            self.db.run("DELETE FROM browser_sessions WHERE hash=?", json!([prior]))?;
         }
+        if mode == "login" {
+            if let Some(cookie) = c.session.and_then(|s| s.get(..64)) {
+                self.push_revoke_cookie_slot(&self.session_key(cookie))?;
+            }
+        }
+        // Quiet cookie expiry does not revoke a previously opted-in device.
         self.db.run(
             "DELETE FROM browser_sessions WHERE expires<=?",
             json!([self.now]),

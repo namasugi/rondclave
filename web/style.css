@@ -654,7 +654,8 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 /* The search field takes the space between the loupe and the two actions.
    Keep the toolbar one row high, including while the keyboard is moving. */
 #sidebar-tools {
-  justify-self:center; display:flex; align-items:center; width:164px; max-width:100%; padding:4px 7px;
+  --search-lift:1;
+  position:relative; z-index:1; justify-self:center; display:flex; align-items:center; width:164px; max-width:100%; padding:4px 7px;
   border:1px solid var(--line); border-radius:14px 12px 14px 13px;
   background:var(--tile); box-shadow:0 3px 0 -1px var(--board-shadow), 0 8px 14px -9px var(--board-shadow);
 }
@@ -684,6 +685,24 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
   #sidebar-search { transition:opacity .12s, translate .2s, visibility 0s linear .2s }
   #sidebar[data-searching] #sidebar-search { transition:opacity .2s ease .05s, translate .32s ease-out, visibility 0s }
 }
+/* The real input is focusable from the tap; these are paint-only layers.
+   The footer carries them with the keyboard and never animates its own Y. */
+#sidebar #sidebar-tools[data-search-motion] {
+  transition:none; background:transparent; border-color:transparent; box-shadow:none;
+}
+#sidebar #sidebar-tools[data-search-motion] #sidebar-search-toggle .icon { transition:none }
+#sidebar #sidebar-tools[data-search-motion] #sidebar-search {
+  visibility:visible; translate:none; transition:none;
+  opacity:var(--search-reveal,0); clip-path:inset(0 var(--search-clip-right,100%) 0 0);
+}
+#sidebar-tools[data-search-motion]:not([data-search-ready]) #sidebar-search { pointer-events:none }
+.search-paper {
+  position:absolute; inset:0 auto auto 0; pointer-events:none; border-radius:14px 12px 14px 13px;
+  box-sizing:border-box; border:1px solid var(--line); background:var(--tile);
+  box-shadow:0 3px 0 -1px var(--board-shadow), 0 8px 14px -9px var(--board-shadow);
+}
+.surface-launch.search-round::before { opacity:var(--search-round-fill,1) }
+
 @media (max-width:760px) {
   #room-drawer #drawer-fold { display:inline-flex }
   .room-link { min-height:53px; font-size:16px }
@@ -1102,10 +1121,19 @@ code { display: block; overflow-wrap: anywhere; margin-top: 7px; font-size: 14px
 .surface-header-mark { justify-self:center }
 #create-mark { color:var(--good) }
 svg[data-carry-hidden] { visibility:hidden }
-.surface-carry {
-  position:absolute; inset:0 auto auto 0; z-index:2; overflow:visible;
-  pointer-events:none; transition:color .07s ease-out;
+.surface-launch {
+  position:absolute; inset:0 auto auto 0; z-index:2; isolation:isolate;
+  display:grid; place-items:center; border-radius:50%; pointer-events:none;
 }
+.surface-launch::before {
+  content:""; position:absolute; inset:0; z-index:-1; border-radius:inherit;
+  background:var(--tile); box-shadow:0 4px 12px var(--board-shadow);
+  transition:opacity .08s ease-out;
+}
+.surface-launch-landed::before { opacity:0 }
+.surface-launch .surface-carry { display:block; overflow:visible }
+.surface-launch-landed .surface-carry { transition:color .07s ease-out }
+[data-surface-launch] { will-change:clip-path }
 #inbox-card #alert, .layer-card #alert { flex:none; max-height:min(6em,24%); overflow:auto; overscroll-behavior:contain }
 /* Anchored sheets clip inside the visible viewport, not its bottom edge. */
 #notifications { padding:0 }
@@ -1522,6 +1550,11 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
 }
 .people-profile-body .avatar { width:40px; height:40px }
 .people-profile-body .agent-summary { min-width:0; display:grid; gap:2px }
+.people-agent-type { display:inline-flex; align-items:center; gap:5px; color:var(--muted); font-size:12px; line-height:1.35 }
+.people-agent-type .icon { width:14px; height:14px; flex:none }
+.agent-type-form label { flex:1 1 200px }
+.agent-type-form label select { width:100% }
+#people-methods a.people-nav, #people-existing-methods a.people-nav { color:inherit; text-decoration:none }
 .people-profile-body .agent-summary strong { font-size:clamp(19px,4.5vw,24px); line-height:1.35 }
 .people-profile-body .agent-summary p { font-size:12px; margin:0; color:var(--muted) }
 .people-profile-body .agent-summary p:empty, .people-context:empty, #people-status:empty { display:none }
@@ -1546,4 +1579,21 @@ html, body, #app, #gate, dialog, .content, #feed, #sidebar, .sidebar-body, #room
 @media (max-width:360px) {
   #agents .people-action { padding:7px 5px; font-size:13px }
   #agents .people-action .icon { width:16px; height:16px }
+}
+
+/* Human notification settings and the compact per-table opt-out. */
+#push-preferences label.row, #table-push-control label.row {
+  min-block-size: 44px;
+  gap: .7rem;
+  cursor: pointer;
+}
+#push-preferences input[type=checkbox], #table-push-enabled {
+  accent-color: var(--accent);
+  flex: none;
+}
+#table-push-control {
+  margin-block: .6rem;
+}
+#table-push-enabled {
+  margin-inline-start: auto;
 }

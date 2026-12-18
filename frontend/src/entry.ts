@@ -6,3 +6,4 @@ export { mountAuth } from "./auth";
 export { mountRoomInfo } from "./room-info";
 export { mountFeed } from "./feed";
 export { mountLayers } from "./layers";
+export { agentTypes, agentTypeGlyph, agentTypeLabel } from "./agent-type";

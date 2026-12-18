@@ -4,6 +4,16 @@
 use super::*;
 
 mod service;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod wake_invitation;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod wake_provision;
+#[cfg(target_arch = "wasm32")]
+pub(super) use wake_invitation::InstallScope;
+#[cfg(target_arch = "wasm32")]
+mod wake;
+#[cfg(target_arch = "wasm32")]
+pub(super) use wake::WakeScope;
 
 #[derive(Clone, Copy)]
 pub(super) struct Target<'a> {

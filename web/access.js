@@ -1,5 +1,12 @@
 'use strict';
 
+// Retain an opaque device-notification ticket in memory during sign-in.
+// The normal boot scrub below still erases every URL fragment immediately.
+const takePushLaunch = (() => {
+  let ticket = location.pathname === '/ui' ? /^#push=([a-f0-9]{64})$/.exec(location.hash)?.[1] : undefined;
+  return () => { const value = ticket; ticket = undefined; return value; };
+})();
+
 // Run before other resources. The capability lives in this closure, never
 // in a query, a history entry belonging to the app, or persistent storage.
 const bindPasskeys = (() => {

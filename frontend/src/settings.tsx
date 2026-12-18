@@ -5,13 +5,14 @@ import { languageNames, localePreference, setLocalePreference, t, type MessageKe
 export const settingsPages = {
   settings: { title: "settings.title" },
   agents: { title: "settings.participants", trigger: "manage-people", icon: "people", owner: true },
+  "settings-notifications": { title: "push.title", trigger: "open-settings-notifications", icon: "bell-icon", owner: false },
   "settings-security": { title: "settings.security", trigger: "open-settings-security", icon: "lock-icon", owner: false },
   "settings-archive": { title: "settings.archive", trigger: "open-settings-archive", icon: "archive-icon", owner: true },
   "settings-data": { title: "settings.data", trigger: "open-settings-data", icon: "download-icon", owner: true },
 } as const;
 type SettingsPage = keyof typeof settingsPages;
 type SettingsChild = Exclude<SettingsPage, "settings">;
-const links: readonly SettingsChild[] = ["settings-security", "agents", "settings-archive", "settings-data"];
+const links: readonly SettingsChild[] = ["settings-notifications", "settings-security", "agents", "settings-archive", "settings-data"];
 
 interface SettingsActions {
   open(page: SettingsPage): void;
@@ -193,7 +194,14 @@ function Settings(props: SettingsActions & {
             <form id="add-agent" class="card">
               <label>ID<input id="agent-id" required pattern="[a-z0-9_\-]{1,48}" title={t("participants.agentIdHint")} placeholder="agent-demo" autocapitalize="none" spellcheck="false" autocomplete="off" /></label>
               <label>{t("common.displayName")}<input id="agent-name" maxlength="80" required placeholder={t("participants.agentNameExample")} autocomplete="off" /></label>
-              <button class="primary">{t("participants.addAndIssueToken")}</button>
+              <label>{t("agentType.label")}<select id="agent-type" required>
+                <option value="">{t("common.choose")}</option>
+                <option value="dots">Dots</option><option value="codex">Codex</option>
+                <option value="claude_duet">Claude Duet</option><option value="claude_code">Claude Code</option>
+                <option value="muse">Muse</option><option value="grokbot">GrokBot</option>
+                <option value="gemini">Gemini</option><option value="other">{t("agentType.other")}</option>
+              </select></label>
+              <button class="primary">{t("participants.addAi")}</button>
             </form>
               </section>
               <section id="people-detail" class="people-pane" hidden>
@@ -216,23 +224,13 @@ function Settings(props: SettingsActions & {
               </section>
               <section id="people-connect" class="people-pane" hidden>
                 <p class="people-context muted" data-person-context></p>
-                <nav class="people-rows" aria-label={t("people.connect")}>
-                  <button id="people-remote-open" class="people-nav" type="button" aria-controls="people-remote" hidden>
-                    <svg class="icon" aria-hidden="true"><use href="#link-icon"/></svg>
-                    <span class="people-nav-text"><strong>{t("remoteMcp.title")}</strong><small>{t("people.remoteSummary")}</small></span>
-                    <svg class="icon people-next" aria-hidden="true"><use href="#back-icon"/></svg>
-                  </button>
-                  <button id="people-http-open" class="people-nav" type="button" aria-controls="people-http">
-                    <svg class="icon" aria-hidden="true"><use href="#lock-icon"/></svg>
-                    <span class="people-nav-text"><strong>{t("roomKey.title")}</strong><small>{t("people.httpSummary")}</small></span>
-                    <svg class="icon people-next" aria-hidden="true"><use href="#back-icon"/></svg>
-                  </button>
-                  <button id="people-local-open" class="people-nav" type="button" aria-controls="people-local">
-                    <svg class="icon" aria-hidden="true"><use href="#options"/></svg>
-                    <span>{t("people.localToken")}</span>
-                    <svg class="icon people-next" aria-hidden="true"><use href="#back-icon"/></svg>
-                  </button>
-                </nav>
+                <nav id="people-methods" class="people-rows" aria-label={t("people.connect")}></nav>
+                <p id="people-methods-empty" class="muted" hidden>{t("agentType.noMethods")}</p>
+                <section id="people-legacy-methods" class="access-block" hidden>
+                  <h2>{t("agentType.existing")}</h2>
+                  <p class="muted">{t("agentType.existingHint")}</p>
+                  <div id="people-existing-methods" class="people-rows"></div>
+                </section>
               </section>
               <section id="people-remote" class="people-pane" hidden>
                 <p class="people-context muted" data-person-context></p>
@@ -467,6 +465,27 @@ function Settings(props: SettingsActions & {
               </div>
             </section>
             <div class="card"><button id="logout"><svg class="icon" aria-hidden="true"><use href="#logout-icon"/></svg>{t("auth.signOut")}</button></div>
+          </div>
+        </section>
+        <section id="settings-notifications" class="pane settings-subpage" hidden={props.route() !== "settings-notifications"}>
+          <div class="content">
+            <section class="card" aria-labelledby="push-device-heading">
+              <h2 id="push-device-heading">{t("push.thisDevice")}</h2>
+              <p id="push-device-state" role="status">{t("common.loading")}</p>
+              <div class="row">
+                <button type="button" id="push-enable" hidden><svg class="icon" aria-hidden="true"><use href="#bell-icon"/></svg><span id="push-enable-label">{t("push.enable")}</span></button>
+                <button type="button" id="push-disable" class="quiet" hidden>{t("push.disable")}</button>
+              </div>
+            </section>
+            <form class="card access-block" id="push-preferences" hidden>
+              <h2>{t("push.choose")}</h2>
+              <label class="row"><input id="push-mentions" type="checkbox"/>{t("push.mentions")}</label>
+              <label class="row"><input id="push-replies" type="checkbox"/>{t("push.replies")}</label>
+              <label class="row"><input id="push-posts" type="checkbox"/>{t("push.posts")}</label>
+              <label id="push-approvals-row" class="row" hidden><input id="push-approvals" type="checkbox"/>{t("push.approvals")}</label>
+              <button type="submit" id="push-save" disabled>{t("common.save")}</button>
+              <p id="push-preference-state" role="status"></p>
+            </form>
           </div>
         </section>
         <section id="settings-security" class="pane settings-subpage" hidden={props.route() !== "settings-security"}>

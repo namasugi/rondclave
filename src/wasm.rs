@@ -27,12 +27,24 @@ pub unsafe extern "C" fn release(ptr: *mut u8, len: usize) {
 }
 struct Sql {
     inbox: InboxHost,
+    gadget_send_scope: V,
     bytes: i64,
     limit: i64,
+    push: bool,
 }
 impl Store for Sql {
     fn inbox_host(&self) -> Option<InboxHost> {
         Some(self.inbox)
+    }
+
+    fn gadget_send_scope(&self) -> Option<&V> {
+        self.gadget_send_scope
+            .is_object()
+            .then_some(&self.gadget_send_scope)
+    }
+
+    fn push_available(&self) -> bool {
+        self.push
     }
 
     fn capacity(&self) -> Option<(i64, i64)> {
@@ -59,8 +71,10 @@ fn run(bytes: &[u8]) -> Result<Reply> {
             webhook_available: req["webhook_available"] == true,
             wait_deadline_ms: req["wait_deadline_ms"].as_i64(),
         },
+        gadget_send_scope: req["gadget_send_scope"].clone(),
         bytes: number(&req["storage_bytes"])?,
         limit: number(&req["storage_limit"])?,
+        push:req["push_available"]==true,
     };
     let ctx = Call {
         db: &db,
@@ -69,9 +83,109 @@ fn run(bytes: &[u8]) -> Result<Reply> {
         random: text(&req, "random", 64)?,
         guard: number(&req["guard"])?,
     };
+    if req["dispatch"] == "muse_product_plan"
+        || matches!(
+            req["auth"].as_str(),
+            Some("muse_wake_v2" | "muse_wake_owner_v2" | "muse_wake_ticket_v2")
+        )
+    {
+        if req["owner_only"] != false {
+            return Err(FORBIDDEN);
+        }
+        let cfg = &req["muse_product_target"];
+        let scope = muse_web::InstallScope {
+            agent: text(cfg, "agent", 48)?,
+            origin: text(&req, "origin", 300)?,
+            digest: text(cfg, "digest", 64)?,
+            provision_enabled: cfg["lazy"] == true,
+        };
+        if req["dispatch"] == "muse_product_plan" {
+            return ctx.product_muse_plan(&scope, &req["pins"]);
+        }
+        let token = text(&req, "token", 256)?;
+        let op = text(&req, "op", 16)?;
+        let args = &req["args"];
+        if req["auth"] == "muse_wake_owner_v2" {
+            return match op {
+                "settings" => ctx.product_muse_settings(&scope, token),
+                "invite" => ctx.product_muse_invite(&scope, token, args),
+                "cancel" => ctx.product_muse_cancel(&scope, token, args),
+                "stop" => ctx.product_muse_stop(&scope, token),
+                _ => Err(NOT_FOUND),
+            };
+        }
+        if req["auth"] == "muse_wake_ticket_v2" {
+            if !matches!(op, "authorize" | "receipt") {
+                return Err(UNAUTH);
+            }
+            return ctx.product_provision_ticket(&scope, token, op, args);
+        }
+        let valid_token = token.strip_prefix("rmw2_").is_some_and(|raw| {
+            raw.len() == 64
+                && raw
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        });
+        if !valid_token || !eq(&hash(token), scope.digest) {
+            return Err(UNAUTH);
+        }
+        return match op {
+            "routes" => ctx.product_muse_routes(&scope),
+            "match" => ctx.product_muse_match(&scope, args),
+            "authorize" => ctx.product_muse_authorize(&scope, args),
+            "jobs" => ctx.product_provision_jobs(&scope),
+            "claim" => ctx.product_provision_claim(&scope, args),
+            _ => Err(NOT_FOUND),
+        };
+    }
+    // Wake data is provided only by the trusted host. The raw launcher key
+    // cannot authenticate in a different operation family.
+    if req["dispatch"] == "muse_wake_plan"
+        || matches!(
+            req["auth"].as_str(),
+            Some("muse_wake_v1" | "muse_wake_owner_v1")
+        )
+    {
+        if req["owner_only"] != false {
+            return Err(FORBIDDEN);
+        }
+        let config = &req["muse_wake_target"];
+        let scope = muse_web::WakeScope {
+            agent: text(config, "agent", 48)?,
+            room: text(config, "room", 64)?,
+            digest: text(config, "digest", 64)?,
+            sidechat: text(config, "sidechat", 64)?,
+            origin: text(&req, "origin", 300)?,
+        };
+        if req["dispatch"] == "muse_wake_plan" {
+            return ctx.muse_wake_use(&scope, "plan", &json!({}));
+        }
+        let token = text(&req, "token", 256)?;
+        let op = text(&req, "op", 16)?;
+        if req["auth"] == "muse_wake_owner_v1" {
+            return ctx.muse_wake_owner(&scope, token, op, &req["args"]);
+        }
+        let valid_token = token.strip_prefix("rmw1_").is_some_and(|raw| {
+            raw.len() == 64
+                && raw
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        });
+        if !matches!(op, "authorize" | "match") || !valid_token || !eq(&hash(token), scope.digest) {
+            return Err(UNAUTH);
+        }
+        return ctx.muse_wake_use(&scope, op, &req["args"]);
+    }
     // Private ABI selected only by the Hub, never by a public operation or args.
     if let Some(op) = req.get("dispatch") {
-        return ctx.inbox_dispatch(op.as_str().ok_or(INVALID)?, &req["args"]);
+        return match op.as_str().ok_or(INVALID)? {
+            "gadget_schedule" => ctx.gadget_schedule(&req["gadget_pilot"], false),
+            "gadget_take" => ctx.gadget_schedule(&req["gadget_pilot"], true),
+            op @ ("push_schedule" | "push_take" | "push_guard" | "push_gone") => {
+                ctx.push_dispatch(op, &req["args"])
+            }
+            op => ctx.inbox_dispatch(op, &req["args"]),
+        };
     }
     if let Some(kind) = req.get("live") {
         let owner_only = req["owner_only"].as_bool().ok_or(INVALID)?;
@@ -95,6 +209,23 @@ fn run(bytes: &[u8]) -> Result<Reply> {
         return Ok(Reply::ok(data));
     }
     let token = text(&req, "token", 256)?;
+    if req["owner_only"] == false {
+        if req["auth"] == "muse_gadget_owner_v1" {
+            return match req["op"].as_str() {
+                Some("prepare") => ctx.gadget_prepare(&req["gadget_pilot"], token, &req["args"]),
+                Some("shell") => ctx.gadget_shell(&req["gadget_pilot"], token, &req["args"]),
+                _ => Err(NOT_FOUND),
+            };
+        }
+        if req["auth"] == "muse_gadget_pilot_v1" {
+            return ctx.gadget_call(
+                &req["gadget_pilot"],
+                token,
+                text(&req, "op", 16)?,
+                &req["args"],
+            );
+        }
+    }
     if matches!(
         req["auth"].as_str(),
         Some(
@@ -119,6 +250,26 @@ fn run(bytes: &[u8]) -> Result<Reply> {
         } else {
             None
         };
+        if req["muse_regular"] == true {
+            // A mistaken regular deployment selector must never use a generic
+            // polling identity as Muse. Legacy scoped V2 kept its original
+            // rules; this is checked on every regular operation inside Hub.
+            let checked = target.ok_or(UNAUTH)?;
+            if checked.room.is_some() || !ctx.muse_regular_kind(checked.agent)? {
+                return Err(UNAUTH);
+            }
+        }
+        if req["auth"] == "muse_owner_v2" && req["op"] == "register_connection" {
+            let target = target.ok_or(UNAUTH)?;
+            let cfg = &req["muse_product_target"];
+            let product = muse_web::InstallScope {
+                agent: text(cfg, "agent", 48)?,
+                origin: text(&req, "origin", 300)?,
+                digest: text(cfg, "digest", 64)?,
+                provision_enabled: cfg["lazy"] == true,
+            };
+            return ctx.muse_regular_register_connection(target, &product, token, &req["args"]);
+        }
         if req["auth"] == "muse_owner_v2" {
             return ctx.muse_service_admin(
                 target,
@@ -138,6 +289,22 @@ fn run(bytes: &[u8]) -> Result<Reply> {
             );
         }
         let target = target.ok_or(muse_web::UNAVAILABLE)?;
+        if req["auth"] == "muse_web_v2" && req["op"] == "confirm_invitation" {
+            let cfg = &req["muse_product_target"];
+            let product = muse_web::InstallScope {
+                agent: text(cfg, "agent", 48)?,
+                origin: text(&req, "origin", 300)?,
+                digest: text(cfg, "digest", 64)?,
+                provision_enabled: cfg["lazy"] == true,
+            };
+            return ctx.muse_service_provision_confirm(
+                target,
+                &product,
+                token,
+                text(&req, "chat_id", 36)?,
+                &req["args"],
+            );
+        }
         if req["auth"] == "muse_web_probe_v2" || req["auth"] == "muse_web_v2" {
             let chat = if req["auth"] == "muse_web_v2" {
                 Some(text(&req, "chat_id", 36)?)
@@ -196,7 +363,24 @@ fn run(bytes: &[u8]) -> Result<Reply> {
         },
         _ => return Err(UNAUTH),
     };
-    ctx.execute(auth, text(&req, "op", 64)?, &req["args"])
+    let op = text(&req, "op", 64)?;
+    let args = &req["args"];
+    let mut reply = ctx.execute(auth, op, args)?;
+    let cfg = &req["muse_table_target"];
+    let include =
+        reply.status == 200 && req["auth"] == "session" && op == "admin_access" && cfg.is_object();
+    if let (true, Some(room)) = (include, args["room_id"].as_str()) {
+        let scope = muse_web::InstallScope {
+            agent: text(cfg, "agent", 48)?,
+            origin: text(&req, "origin", 300)?,
+            digest: text(cfg, "digest", 64)?,
+            provision_enabled: cfg["lazy"] == true,
+        };
+        if let Some(card) = ctx.product_muse_table(&scope, token, room)? {
+            reply.data["muse_invite"] = card;
+        }
+    }
+    Ok(reply)
 }
 #[no_mangle]
 pub unsafe extern "C" fn invoke(ptr: *mut u8, len: usize) -> u64 {
@@ -206,7 +390,7 @@ pub unsafe extern "C" fn invoke(ptr: *mut u8, len: usize) -> u64 {
         Err(f) => (Reply::error(f), false),
     };
     pack(
-        json!({"status":reply.status,"data":reply.data,"commit":commit,"wake":reply.wake,"change":reply.change})
+        json!({"status":reply.status,"data":reply.data,"commit":commit,"wake":reply.wake,"human_push":reply.human_push,"change":reply.change})
             .to_string()
             .into_bytes(),
     )

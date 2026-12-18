@@ -6,17 +6,27 @@ import { ceremony, validOrigin } from "./passkeys.js";
 import { callbackPath, callbackResult, handleSSO, labelRequests } from "./oidc.js";
 import { inboxMcp, remoteMcp } from "./inbox-mcp.js";
 import { verifyRemoteMcp } from "./remote-mcp-auth.js";
-import { MUSE_ABI, MUSE_CLIENT, MUSE_OWNER, MUSE_PROBE, SERVICE_OWNER, SERVICE_CLIENT, isService, museTarget, museWeb } from "./muse-web.js";
+import { MUSE_ABI, MUSE_CLIENT, MUSE_OWNER, MUSE_PROBE, SERVICE_OWNER, SERVICE_CLIENT, isService, museTarget, museRegularTarget, REGULAR_ROOT, museWeb } from "./muse-web.js";
 import museService from "../web/muse-service.html";
+import gadgetPage from "../web/gadget-pilot.html";
 import museServiceStyle from "../web/muse-service.css";
 import museServiceScript from "./build/muse-service.js.txt";
 import museSetup from "../web/muse-setup.html";
 import museStyle from "../web/muse-setup.css";
 import museScript from "./build/muse-setup.js.txt";
+import { GADGET_ABI, GADGET_AUTH, GADGET_OWNER, GADGET_PATH, gadgetEdge, gadgetScope } from "./gadget-pilot.js";
 import { wakeAgents } from "./wake-routes.js";
+import { PRODUCT_ABI, PRODUCT_AUTH, PRODUCT_OWNER, PRODUCT_PATH, PRODUCT_SOCKET, PRODUCT_TAG, PRODUCT_TICKET,
+  museProductConfig,museProductEdge } from "./muse-wake-product.js";
+import { WAKE_ABI, WAKE_AUTH, WAKE_OWNER, WAKE_PATH, WAKE_SOCKET, WAKE_TAG,
+  museWakeConfig, museWakeEdge } from "./muse-wake.js";
 import access from "./build/access.js.txt";
 import schema from "../src/schema.sql";
 import inboxSchema from "../src/inbox.sql";
+import museInviteTriggers from "../src/muse_wake_invite_triggers.sql";
+import pushSchema from "../src/push.sql";
+import pushSw from "./build/push-sw.js.txt";
+import { checkPushSubscription, deliverHumanPush, pushConfig } from "./web-push.js";
 import html from "../web/index.html";
 import js from "./build/app.js.txt";
 import webRelease from "./build/web-release.json";
@@ -65,6 +75,7 @@ const museAssets = new Map([
 const assets = new Map([
   ["/", [html, "text/html; charset=utf-8"]],
   ["/ui", [html, "text/html; charset=utf-8"]],
+  ["/push-sw.js", [pushSw,"text/javascript; charset=utf-8"]],
   ["/setup", [html, "text/html; charset=utf-8"]],
   ["/invite", [html, "text/html; charset=utf-8"]],
   ["/access.js", [access, "text/javascript; charset=utf-8"]],
@@ -99,7 +110,7 @@ function hub(env) {
 }
 
 async function boundedJSON(req, op) {
-  const max = (op === "chat_send" ? 1792 : op === "chat_upload" ? 1040 : op === "chat_set_avatar" ? 192 : 96) * 1024;
+  const max = (op === "gadget_pilot" ? 4 : op === "chat_send" ? 1792 : op === "chat_upload" ? 1040 : op === "chat_set_avatar" ? 192 : 96) * 1024;
   if (!req.body) throw new Error();
   if (Number(req.headers.get("Content-Length")) > max) throw new RangeError();
   const reader = req.body.getReader();
@@ -148,39 +159,79 @@ export default {
         });
       } catch { return fail(503, "UNAVAILABLE"); }
     }
+    if (url.pathname.startsWith(PRODUCT_PATH)) {
+      return museProductEdge(req,url,env,{
+        parse:boundedJSON,digest,fail,cookie:browserCookie,headers,
+        send:input=>hub(env).fetch("https://hub.internal/",{
+          method:"POST",redirect:"manual",body:JSON.stringify(input),
+        }),
+        socket:(cfg,pins)=>hub(env).fetch(PRODUCT_SOCKET,{redirect:"manual",headers:{
+          Upgrade:"websocket","X-Rondclave-Product-Target":JSON.stringify(cfg),
+          "X-Rondclave-Product-Pins":JSON.stringify(pins),
+        }}),
+      });
+    }
+    if (url.pathname.startsWith(WAKE_PATH)) {
+      return museWakeEdge(req,url,env,{
+        parse:boundedJSON,digest,fail,cookie:browserCookie,headers,
+        send:input=>hub(env).fetch("https://hub.internal/",{
+          method:"POST",redirect:"manual",body:JSON.stringify(input),
+        }),
+        socket:cfg=>hub(env).fetch(WAKE_SOCKET,{redirect:"manual",headers:{
+          Upgrade:"websocket","X-Rondclave-Wake-Target":JSON.stringify(cfg),
+        }}),
+      });
+    }
+    if (url.pathname.startsWith(GADGET_PATH)) {
+      return gadgetEdge(req, url, env, boundedJSON, input => hub(env).fetch("https://hub.internal/", {
+        method: "POST", redirect: "manual", body: JSON.stringify(input),
+      }), digest, fail, browserCookie, gadgetPage, headers);
+    }
     if (url.pathname.startsWith("/connectors/muse/")) {
-      const target = museTarget(env);
-      const service = url.pathname.startsWith("/connectors/muse/v2/") ||
+      const regular=url.pathname.startsWith(REGULAR_ROOT);
+      const target=regular?museRegularTarget(env):museTarget(env);
+      const assetPath=regular?"/connectors/muse/"+url.pathname.slice(REGULAR_ROOT.length):url.pathname;
+      const service=regular || url.pathname.startsWith("/connectors/muse/v2/") ||
         url.pathname.startsWith("/connectors/muse/service");
-      if (!target || (service && env.RCLV_MUSE_SERVICE !== "1")) return fail(404,"NOT_FOUND");
-      if (maintenance !== "0") return fail(503,"UNAVAILABLE");
-      const execute = async input => {
-        if (isService(input.auth) !== service) return fail(404, "NOT_FOUND");
-        const reply = await hub(env).fetch("https://hub.internal/", {
-          method:"POST", redirect:"manual",
-          body:JSON.stringify({...input, muse_expected:{...target, origin:url.origin}}),
-          ...(input.auth === SERVICE_CLIENT && input.op === "wait" ? {signal:req.signal} : {}),
+      if (!target || (!regular && service && env.RCLV_MUSE_SERVICE!=="1")) return fail(404,"NOT_FOUND");
+      if (maintenance!=="0") return fail(503,"UNAVAILABLE");
+      const execute=async input=>{
+        const productOp=input.op==="confirm_invitation"||input.op==="register_connection";
+        const product=regular&&productOp?museProductConfig(env):null;
+        if (isService(input.auth)!==service || (productOp&&!product) ||
+            (input.op==="confirm_invitation"&&!product?.lazy)) return fail(404,"NOT_FOUND");
+        const reply=await hub(env).fetch("https://hub.internal/",{
+          method:"POST",redirect:"manual",
+          body:JSON.stringify({...input,muse_expected:{...target,origin:url.origin,
+            ...(regular?{regular:true}:{})},...(product?{product_expected:product}:{})}),
+          ...(input.auth===SERVICE_CLIENT&&input.op==="wait"?{signal:req.signal}:{}),
         });
-        // An older Hub can see a new Worker for a short period after deploy.
-        // No legacy auth fallback, and no internal capability headers leak.
-        if (reply.headers.get(MUSE_ABI) !== (service ? "2" : "1")) return fail(503,"UNAVAILABLE");
-        const h = new Headers(reply.headers);
+        if (reply.headers.get(MUSE_ABI)!==(service?"2":"1")) return fail(503,"UNAVAILABLE");
+        const h=new Headers(reply.headers);
         h.delete(MUSE_ABI);
         return new Response(reply.body,{status:reply.status,headers:h});
       };
-      const setup = museAssets.get(url.pathname);
+      const setup=(!regular||assetPath.startsWith("/connectors/muse/service"))?museAssets.get(assetPath):null;
       if (setup) {
-        if (req.method !== "GET" || url.search || req.body || req.headers.has("Authorization"))
+        if (req.method!=="GET" || url.search || req.body || req.headers.has("Authorization"))
           return fail(400,"INVALID_INPUT");
-        const token = browserCookie(req);
+        const token=browserCookie(req);
         if (!token) return fail(401,"UNAUTHORIZED");
         try {
-          const probe = await execute({auth:service?SERVICE_OWNER:MUSE_OWNER, token, op:"shell", args:{}});
-          if (probe.status !== 200) return probe;
-        } catch { return fail(503,"UNAVAILABLE"); }
-        return new Response(setup[0],{headers:{...headers,"Content-Type":setup[1]}});
+          const probe=await execute({auth:service?SERVICE_OWNER:MUSE_OWNER,token,op:"shell",args:{}});
+          if (probe.status!==200) return probe;
+        } catch {return fail(503,"UNAVAILABLE");}
+        let page=setup[0];
+        if (regular&&assetPath==="/connectors/muse/service") {
+          const auto=museProductConfig(env);
+          const wake=auto?' data-muse-wake="'+(auto.lazy?"lazy":"normal")+'"':"";
+          page=page.replaceAll("/connectors/muse/service",REGULAR_ROOT+"service")
+            .replace('<html lang="en">','<html lang="en" data-muse-connector="regular"'+wake+'>');
+          if (auto) page=page.replace("</body>",'<nav><a href="'+PRODUCT_PATH+'settings">Museの自動起動</a></nav></body>');
+        }
+        return new Response(page,{headers:{...headers,"Content-Type":setup[1]}});
       }
-      return museWeb(req, url, headers, browserCookie, boundedJSON, execute);
+      return museWeb(req,url,headers,browserCookie,boundedJSON,execute);
     }
     if (url.pathname === "/mcp") {
       const bearer = req.headers.get("Authorization");
@@ -196,6 +247,11 @@ export default {
         ...(input.auth === "remote_mcp" ? {signal:req.signal} : {}),
       }), token => verifyRemoteMcp(token, env.OWNER_SECRET));
     }
+    if (url.pathname === "/push/config") {
+      if (req.method !== "GET" || url.search || req.headers.has("Authorization")) return fail(404,"NOT_FOUND");
+      const pub = pushConfig(env)?.publicKey;
+      return Response.json({available:!!pub,...(pub ? {public_key:pub} : {})},{headers});
+    }
     const isCeremony = url.pathname === "/auth/begin" || url.pathname === "/auth/finish";
     const isSSO = callback || url.pathname === "/auth/sso/providers" || url.pathname === "/auth/sso/start";
     if (!callback && (req.method !== "POST" || (!isCeremony && !isSSO && !/^\/api\/[a-z_]{1,64}$/.test(url.pathname)))) return fail(404, "NOT_FOUND");
@@ -207,7 +263,7 @@ export default {
     let auth, token, session, browser;
     if (bearer !== null) {
       if (isCeremony || isSSO) return fail(401, "UNAUTHORIZED");
-      if (op === "chat_upload" || op === "chat_cancel_upload") return fail(403, "FORBIDDEN");
+      if (op === "chat_upload" || op === "chat_cancel_upload" || op.startsWith("push_")) return fail(403, "FORBIDDEN");
       if (maintenance === "owner-only") return fail(503, "UNAVAILABLE");
       if (/^Bearer [a-f0-9]{64}$/.test(bearer)) auth = "agent";
       else if (/^Bearer rclv_room_[a-f0-9]{64}$/.test(bearer)) auth = "room_agent";
@@ -237,11 +293,34 @@ export default {
     let args;
     try { args = callback ? { query: url.search } : await boundedJSON(req, op); }
     catch (e) { return e instanceof RangeError ? fail(413, "TOO_LONG") : fail(400, "INVALID_INPUT"); }
+    if (op==="push_subscribe") {
+      if (!checkPushSubscription(args?.subscription)) return fail(400,"INVALID_INPUT");
+      const current = pushConfig(env)?.publicKey;
+      // Do not store an authorization from a UI prepared before key rotation.
+      if (current && args?.vapid_key !== current) return fail(409,"CONFLICT");
+    }
     try {
       const reply = await hub(env).fetch("https://hub.internal/", {
         signal: op === "inbox_wait" || (auth === "room_agent" && op === "chat_wait") ? req.signal : undefined,
         method: "POST", redirect: "manual", body: JSON.stringify({ op, args, auth, token, browser, session: isCeremony || isSSO ? session : undefined }),
       });
+      if (op === "admin_agents" && reply.ok && ["session", "owner_session"].includes(auth)) {
+        // The browser may offer only features known to THIS deployment and
+        // agent. Never expose binding contents, hashes or connector keys.
+        const data = await reply.json();
+        const target = maintenance === "0" && env.RCLV_MUSE_SERVICE === "1" ? museTarget(env) : null;
+        const regular = maintenance === "0" ? museRegularTarget(env) : null;
+        const targets = wakeAgents(env.INBOX_WAKE_AGENTS);
+        const poll = /^v1:([a-z0-9_-]{1,48}):([1-9][0-9]{0,11}):[a-f0-9]{64}$/.exec(env.RCLV_INBOX_MCP ?? "");
+        const activePoll = maintenance === "0" && poll && +poll[2] > Date.now()/1000;
+        return Response.json(data.map(agent => ({...agent, connection_host: {
+          muse:target?.agent === agent.id,
+          ...(regular?.agent === agent.id && agent.kind === "muse" && agent.disabled === 0 ? {muse_regular:true} : {}),
+          dots_wake:maintenance === "0" && typeof env.INBOX_WAKE?.fetch === "function" && targets?.includes(agent.id) === true,
+          scheduled:!!activePoll && poll[1] === agent.id,
+          webhook:maintenance === "0" && typeof env.WEBHOOK_EGRESS?.fetch === "function",
+        }})), {headers});
+      }
       if (op !== "chat_whoami" || ["agent","room_agent"].includes(auth) || !reply.ok) return reply;
       // Identify the web build actually served at this edge, not the Hub ABI.
       const h = new Headers(reply.headers);
@@ -300,8 +379,11 @@ export class Hub extends DurableObject {
       if (!ctx.storage.sql.exec("PRAGMA table_info(room_lifecycle)").toArray().length)
         ctx.storage.sql.exec("DROP VIEW IF EXISTS room_access");
       // Schema statements are static, contain no embedded semicolons.
-      for (const ddl of [schema, inboxSchema])
+      for (const ddl of [schema, inboxSchema, pushSchema])
         for (const stmt of ddl.split(";")) if (stmt.trim()) ctx.storage.sql.exec(stmt);
+      // Each separately delimited trigger has one complete SQLite statement.
+      for (const trigger of museInviteTriggers.split("-- next-trigger"))
+        if (trigger.trim()) ctx.storage.sql.exec(trigger);
     });
     // Only a deployment-owned service binding can receive hints. During
     // maintenance there must be no background operation on the agent plane.
@@ -314,6 +396,9 @@ export class Hub extends DurableObject {
     this.webhookAvailable = typeof env.WEBHOOK_EGRESS?.fetch === "function" &&
       (env.MAINTENANCE || "0") === "0" && typeof env.OWNER_SECRET === "string" &&
       env.OWNER_SECRET.trim().length >= 32 && validOrigin(env.RCLV_ORIGIN);
+    if (gadgetScope(env)) this.pilotDigest = digest(env.RCLV_GADGET_PILOT);
+    this.humanPush = typeof env.OWNER_SECRET === "string" && env.OWNER_SECRET.trim().length >= 32 &&
+      validOrigin(env.RCLV_ORIGIN) ? pushConfig(env) : null;
     this.armedFor = Infinity;
     this.recheckAlarm = false;
     // The same durable alarm services local disposal even with no wake adapter.
@@ -324,7 +409,10 @@ export class Hub extends DurableObject {
       const [pending] = ctx.storage.sql.exec("SELECT MIN(expires)*1000 AS due FROM attachment_uploads WHERE file_id IS NULL").toArray();
       this.purgeAt = Math.min(this.purgeAt, pending.due ?? Infinity);
     }
-    if (this.dispatchAvailable || this.webhookAvailable || Number.isFinite(this.purgeAt)) ctx.blockConcurrencyWhile(async () => {
+    if (this.dispatchAvailable || this.webhookAvailable || this.pilotDigest || this.humanPush ||
+        (museWakeConfig(env) && ctx.getWebSockets(WAKE_TAG).length) ||
+        (museProductConfig(env) && ctx.getWebSockets(PRODUCT_TAG).length) ||
+        Number.isFinite(this.purgeAt)) ctx.blockConcurrencyWhile(async () => {
       try {
         this.armedFor = await this.storage.getAlarm() ?? Infinity;
         // Reconcile a lost earlier reservation without replacing a firing alarm.
@@ -341,10 +429,14 @@ export class Hub extends DurableObject {
       return this.storage.transactionSync(() => {
         const reply = this.run({
           ...input, random: entropy, guard: this.guard, now: Math.floor(now / 1000),
+          // Hosted transport policy comes only from the live Hub environment.
+          // Never let arbitrary chat args or internal input select a fanout.
+          gadget_send_scope: input.op === "chat_send" && this.pilotDigest ? gadgetScope(this.env) : null,
           now_ms: now,
           dispatch_available: this.dispatchAvailable && (input.op !== "admin_inbox" ||
             !this.wakeAgents || this.wakeAgents.includes(input.args?.id)),
           webhook_available: this.webhookAvailable,
+          push_available: !!this.humanPush,
           storage_bytes: this.storage.sql.databaseSize, storage_limit: this.storageLimit,
         });
         if (!reply.commit) throw new Abort(reply);
@@ -359,15 +451,47 @@ export class Hub extends DurableObject {
   async fetch(req) {
     const owner_hash = await this.owner;
     if (req.method === "GET" && req.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+      if (req.url === PRODUCT_SOCKET) {
+        const cfg=museProductConfig(this.env);
+        if (!cfg || req.headers.get("X-Rondclave-Product-Target")!==JSON.stringify(cfg))
+          return fail(401,"UNAUTHORIZED");
+        const raw=req.headers.get("X-Rondclave-Product-Pins");
+        if (!raw || raw.length>4096) return fail(400,"INVALID_INPUT");
+        let pins;
+        try { pins=JSON.parse(raw); } catch { return fail(400,"INVALID_INPUT"); }
+        const plan=this.#productPlan(owner_hash,cfg,pins);
+        if (plan.status!==200) return fail(plan.status,"WAKE_UNAVAILABLE");
+        const [client,server]=Object.values(new WebSocketPair());
+        for (const prior of this.ctx.getWebSockets(PRODUCT_TAG)) prior.close(1000,"reconnected");
+        this.ctx.acceptWebSocket(server,[PRODUCT_TAG]);
+        server.serializeAttachment({wake:true,generation:plan.data.generation,pins,last:{}});
+        this.ctx.waitUntil(this.#arm(owner_hash));
+        return new Response(null,{status:101,webSocket:client});
+      }
+      if (req.url === WAKE_SOCKET) {
+        const cfg = museWakeConfig(this.env);
+        if (!cfg || req.headers.get("X-Rondclave-Wake-Target") !== JSON.stringify(cfg))
+          return fail(401,"UNAUTHORIZED");
+        const plan = this.#wakePlan(owner_hash,cfg);
+        if (plan.status !== 200) return fail(plan.status,"WAKE_UNAVAILABLE");
+        const [client,server] = Object.values(new WebSocketPair());
+        for (const prior of this.ctx.getWebSockets(WAKE_TAG)) prior.close(1000,"reconnected");
+        this.ctx.acceptWebSocket(server,[WAKE_TAG]);
+        server.serializeAttachment({wake:true,generation:plan.data.generation,last:null});
+        this.ctx.waitUntil(this.#arm(owner_hash));
+        return new Response(null,{status:101,webSocket:client});
+      }
       const auth = { owner_hash, owner_only: this.env.MAINTENANCE === "owner-only" };
       const result = this.transact({ ...auth, live: "subscribe", token: req.headers.get("X-Browser-Session") });
       if (result.status !== 200) return fail(401, "UNAUTHORIZED");
       const tag = "viewer:" + result.data.viewer;
-      if (this.ctx.getWebSockets().length >= 32 || this.ctx.getWebSockets(tag).length >= 6) {
+      if (this.ctx.getWebSockets().length - this.ctx.getWebSockets(WAKE_TAG).length -
+            this.ctx.getWebSockets(PRODUCT_TAG).length >= 32 || this.ctx.getWebSockets(tag).length >= 6) {
         // Reclaim expired sessions when a new tab needs the slot. Do not
         // disconnect an expired tab just because a private post arrived.
         this.#publish("Sessions", auth);
-        if (this.ctx.getWebSockets().length >= 32 || this.ctx.getWebSockets(tag).length >= 6)
+        if (this.ctx.getWebSockets().length - this.ctx.getWebSockets(WAKE_TAG).length -
+            this.ctx.getWebSockets(PRODUCT_TAG).length >= 32 || this.ctx.getWebSockets(tag).length >= 6)
           return fail(429, "RATE_LIMITED");
       }
       const [client, server] = Object.values(new WebSocketPair());
@@ -378,19 +502,59 @@ export class Hub extends DurableObject {
     const input = await req.json();
     input.owner_hash = owner_hash;
     if (input.auth === "inbox_mcp") input.connector_binding = this.env.RCLV_INBOX_MCP;
+    const gadget = input.auth === GADGET_AUTH || input.auth === GADGET_OWNER;
+    const museWake = input.auth === WAKE_AUTH || input.auth === WAKE_OWNER;
+    delete input.muse_wake_target;
+    if (museWake) {
+      const cfg = museWakeConfig(this.env);
+      const expected = input.wake_expected;
+      if (!cfg || expected?.agent !== cfg.agent || expected?.room !== cfg.room || expected?.digest !== cfg.digest || expected?.sidechat !== cfg.sidechat)
+        return new Response(null,{status:503});
+      input.muse_wake_target = cfg;
+    }
+    delete input.wake_expected;
+    const museProduct = [PRODUCT_AUTH,PRODUCT_OWNER,PRODUCT_TICKET].includes(input.auth);
+    const productConfirmation=input.auth===SERVICE_CLIENT&&input.op==="confirm_invitation";
+    const productRegistration=input.auth===SERVICE_OWNER&&input.op==="register_connection";
+    delete input.muse_product_target;
+    if (museProduct || productConfirmation || productRegistration) {
+      const cfg=museProductConfig(this.env);
+      const expected=input.product_expected;
+      if (!cfg || (productConfirmation&&!cfg.lazy) || expected?.agent!==cfg.agent ||
+          expected?.digest!==cfg.digest || expected?.lazy!==cfg.lazy)
+        return new Response(null,{status:503});
+      input.muse_product_target=cfg;
+    }
+    delete input.product_expected;
+
+    delete input.gadget_pilot;
+    if (gadget && this.pilotDigest && input.gadget_expected === await this.pilotDigest)
+      input.gadget_pilot = gadgetScope(this.env);
+    delete input.gadget_expected;
     const service = isService(input.auth);
     const muse = service || input.auth === MUSE_OWNER || input.auth === MUSE_CLIENT || input.auth === MUSE_PROBE;
     if (muse) {
-      const target = museTarget(this.env), expected = input.muse_expected;
-      // Never use the outer scope alone or the Hub's potentially older/wider
-      // scope alone. Only the harmless owner shell can load while they differ.
-      input.muse_target = target && (!service || this.env.RCLV_MUSE_SERVICE === "1") &&
+      const expected=input.muse_expected;
+      const regular=expected?.regular===true;
+      const target=regular?museRegularTarget(this.env):museTarget(this.env);
+      // Existing and regular registrations never choose by client-supplied
+      // IDs; both layers independently resolve their configured target.
+      delete input.muse_regular;
+      input.muse_target = target && (regular?service:(!service || this.env.RCLV_MUSE_SERVICE==="1")) &&
+        (!(productConfirmation||productRegistration)||regular) &&
         expected?.agent === target.agent &&
         expected.room === target.room && expected.origin === this.env.RCLV_ORIGIN &&
-        (this.env.MAINTENANCE || "0") === "0" ? target : null;
+        (this.env.MAINTENANCE || "0") === "0" &&
+        (input.op!=="confirm_invitation" || museProductConfig(this.env)?.lazy) ? target : null;
+      if (regular) input.muse_regular=true; // Derive only from the independently checked route.
       delete input.muse_expected;
     }
     const { op, args } = input;
+    // Enrich only the explicit browser owner invite disclosure. The normal
+    // roster/API are unchanged and opening the disclosure needs no extra poll.
+    delete input.muse_table_target;
+    if (input.auth==="session" && op==="admin_access" && args?.include_muse_invite===true)
+      input.muse_table_target=museProductConfig(this.env);
     const started = Date.now();
     const museWait = input.auth === SERVICE_CLIENT && op === "wait";
     const remoteWait = input.auth === "remote_mcp" && args?.method === "tools/call" &&
@@ -442,7 +606,10 @@ export class Hub extends DurableObject {
         (this.dispatchAvailable && (reply.wake || op === "inbox_claim" || op === "inbox_wait" ||
          (input.auth === "inbox_mcp" && args.params?.name === "inbox_claim") ||
          ((input.auth === MUSE_CLIENT || input.auth === SERVICE_CLIENT) && op === "pull"))) ||
-        (this.webhookAvailable && reply.wake))) {
+        (this.humanPush && (reply.wake || reply.human_push)) ||
+        ((this.webhookAvailable || (this.pilotDigest && gadgetScope(this.env))) && reply.wake) ||
+        ((reply.wake || reply.change || (input.auth === SERVICE_CLIENT && ["pull","finish"].includes(op))) &&
+          (this.ctx.getWebSockets(WAKE_TAG).length || this.ctx.getWebSockets(PRODUCT_TAG).length)))) {
       // Do not await between the SQL snapshot and waiter registration.
       this.ctx.waitUntil(this.#arm(owner_hash));
     }
@@ -496,6 +663,9 @@ export class Hub extends DurableObject {
     }
     const h = { ...headers };
     if (muse) h[MUSE_ABI] = service ? "2" : "1";
+    if (gadget) h[GADGET_ABI] = "1";
+    if (museWake) h[WAKE_ABI] = "1";
+    if (museProduct) h[PRODUCT_ABI] = "2";
     if ((op === "chat_attachment" || (input.auth === SERVICE_CLIENT && op === "attachment")) && reply.status === 200) {
       h["Content-Disposition"] = 'attachment; filename="attachment.json"';
     }
@@ -514,11 +684,85 @@ export class Hub extends DurableObject {
   #dispatch(owner_hash, dispatch, args = {}) {
     // A removed route may still have queued work. Exclude it before
     // reserving a slot, not after selecting the earliest batch.
-    const reply = this.transact({ owner_hash, dispatch, args: { ...args, wake_agents: this.wakeAgents } });
+    const gadget = dispatch === "gadget_schedule" || dispatch === "gadget_take";
+    const reply = this.transact({ owner_hash, dispatch, args: { ...args, wake_agents: this.wakeAgents },
+      ...(gadget ? {gadget_pilot: gadgetScope(this.env)} : {}),
+    });
     if (!reply.commit) throw new Error("Inbox alarm transaction failed");
     if (reply.wake) for (const wake of this.waiters) wake();
     if (reply.change) this.#publish(reply.change, { owner_hash, owner_only: false });
     return reply.data;
+  }
+
+  #productPlan(owner_hash,muse_product_target,pins) {
+    return this.transact({owner_hash,owner_only:false,dispatch:"muse_product_plan",
+      origin:this.env.RCLV_ORIGIN,muse_product_target,pins});
+  }
+
+  #productTick(owner_hash) {
+    const sockets=this.ctx.getWebSockets(PRODUCT_TAG);
+    if (!sockets.length) return Infinity;
+    const cfg=museProductConfig(this.env);
+    let next=Infinity;
+    for (const peer of sockets) {
+      if (peer.readyState!==WebSocket.OPEN) continue;
+      try {
+        const att=peer.deserializeAttachment();
+        const plan=cfg && att?.wake===true ? this.#productPlan(owner_hash,cfg,att.pins) : null;
+        if (plan?.status!==200 || att.generation!==plan.data.generation) {
+          peer.close(4001,"wake unavailable");
+          continue;
+        }
+        next=Math.min(next,plan.data.expires*1000);
+        const last={};
+        for (const r of plan.data.routes) {
+          if (r.event) {
+            last[r.channel_id]=r.event.batch_id;
+            if (att.last[r.channel_id]!==r.event.batch_id) peer.send(JSON.stringify(r.event));
+          } else if (Number.isSafeInteger(r.ready_ms) && r.ready_ms>Date.now()) {
+            next=Math.min(next,r.ready_ms);
+          }
+        }
+        peer.serializeAttachment({...att,last});
+      } catch { /* no fallback authorization or destination */ }
+    }
+    return next;
+  }
+
+  #wakePlan(owner_hash, muse_wake_target) {
+    return this.transact({owner_hash,owner_only:false,dispatch:"muse_wake_plan",
+      origin:this.env.RCLV_ORIGIN,muse_wake_target});
+  }
+
+  #wakeTick(owner_hash) {
+    const sockets = this.ctx.getWebSockets(WAKE_TAG);
+    if (!sockets.length) return Infinity;
+    const cfg = museWakeConfig(this.env);
+    const plan = cfg ? this.#wakePlan(owner_hash,cfg) : null;
+    let next = Infinity;
+    for (const sock of sockets) {
+      try {
+        if (sock.readyState !== WebSocket.OPEN) continue;
+        const peer = sock.deserializeAttachment();
+        if (plan?.status !== 200 || peer?.wake !== true || peer.generation !== plan.data.generation) {
+          sock.close(4001,"wake unavailable");
+          continue;
+        }
+        next = Math.min(next,plan.data.expires*1000);
+        const event = plan.data.event;
+        if (event && peer.last !== event.batch_id) {
+          sock.send(JSON.stringify(event));
+          sock.serializeAttachment({...peer,last:event.batch_id});
+        } else if (!event) {
+          // A manual V2 pull may temporarily lease an unreserved batch.
+          // Reoffer it after that lease, not after a launcher reservation.
+          if (peer.last !== null) sock.serializeAttachment({...peer,last:null});
+          if (Number.isSafeInteger(plan.data.ready_ms) && plan.data.ready_ms > Date.now())
+            next = Math.min(next,plan.data.ready_ms);
+        }
+      } catch { /* reconnect can reoffer a still-unreserved batch */ }
+    }
+    return next;
   }
 
   async #arm(owner_hash) {
@@ -529,7 +773,11 @@ export class Hub extends DurableObject {
       try {
         const inboxAt = this.dispatchAvailable ? this.#dispatch(owner_hash, "schedule") : null;
         const webhookAt = this.webhookAvailable ? this.#dispatch(owner_hash, "webhook_schedule") : null;
-        due = Math.min(this.purgeAt, inboxAt ?? Infinity, webhookAt ?? Infinity);
+        const pushAt = this.humanPush ? this.#dispatch(owner_hash, "push_schedule") : null;
+        const pilotAt = this.pilotDigest && gadgetScope(this.env) ? this.#dispatch(owner_hash, "gadget_schedule") : null;
+        const museWakeAt = this.#wakeTick(owner_hash);
+        due = Math.min(this.purgeAt, inboxAt ?? Infinity, webhookAt ?? Infinity, pilotAt ?? Infinity, museWakeAt,
+          this.#productTick(owner_hash), pushAt ?? Infinity);
         this.recheckAlarm = false;
         if (due === null || due >= this.armedFor) return;
         this.armedFor = due;
@@ -546,7 +794,9 @@ export class Hub extends DurableObject {
 
   async alarm() {
     this.armedFor = Infinity;
-    if (!this.dispatchAvailable && !this.webhookAvailable && !Number.isFinite(this.purgeAt)) return;
+    if (!this.dispatchAvailable && !this.webhookAvailable && !this.pilotDigest && !this.humanPush &&
+        !this.ctx.getWebSockets(WAKE_TAG).length && !this.ctx.getWebSockets(PRODUCT_TAG).length &&
+        !Number.isFinite(this.purgeAt)) return;
     const owner_hash = await this.owner;
     if (this.purgeAt <= Date.now()) {
       try { this.purgeAt = this.#dispatch(owner_hash, "purge") ?? Infinity; }
@@ -570,6 +820,18 @@ export class Hub extends DurableObject {
         attempt_id: ready.attempt_id, batch_id: ready.event.batch_id, retry,
       });
     }
+    if (this.pilotDigest && gadgetScope(this.env)) {
+      const event = this.#dispatch(owner_hash, "gadget_take");
+      if (event) {
+        try {
+          const response = await this.env.MUSE_PILOT_WAKE.fetch("https://pilot.internal/wake", {
+            method:"POST", redirect:"manual", signal:AbortSignal.timeout(5000),
+            headers:{"Content-Type":"application/json"}, body:JSON.stringify(event),
+          });
+          await response.body?.cancel();
+        } catch { /* One synthetic attempt: never retry an uncertain wake. */ }
+      }
+    }
     for (let i = 0; this.webhookAvailable && i < 8; ++i) {
       const ready = this.#dispatch(owner_hash, "webhook_take");
       if (!ready) break;
@@ -578,6 +840,15 @@ export class Hub extends DurableObject {
       this.#dispatch(owner_hash, "webhook_settle", {
         attempt_id: ready.attempt_id, event_id: ready.event_id, retry: delivered.code === 429,
       });
+    }
+    for (let n=0; this.humanPush && n<4; ++n) {
+      const job=this.#dispatch(owner_hash,"push_take");
+      if (!job) break;
+      if (job.skip) continue;
+      const state=await deliverHumanPush(job,this.humanPush,{
+        consent:()=>this.#dispatch(owner_hash,"push_guard",{ticket:job.ticket})===true,
+      });
+      if (state==="gone") this.#dispatch(owner_hash,"push_gone",{device:job.device,revision:job.revision});
     }
     await this.#arm(owner_hash);
   }
@@ -606,7 +877,7 @@ export class Hub extends DurableObject {
     for (const socket of this.ctx.getWebSockets()) {
       try {
         const subscriber = socket.deserializeAttachment();
-        if (subscriber && socket.readyState === WebSocket.OPEN) peers.push({ socket, subscriber });
+        if (subscriber && subscriber.wake !== true && socket.readyState === WebSocket.OPEN) peers.push({ socket, subscriber });
       } catch { /* skip a disconnected peer */ }
     }
     if (!peers.length) return;

@@ -286,6 +286,21 @@ impl Call<'_> {
                         self.db.run("INSERT INTO muse_service_routes(channel_id,agent_id,chat_hash,approval,permission,after_seq)
                             VALUES(?,?,?,?,?,?)",json!([channel,agent,cid,revision,permission,self.head()?]))?;
                     }
+                    // A later explicit V2 bind can resolve a real product
+                    // Muse invitation already pending for exactly this room.
+                    // V2 bind alone never creates wake consent or any new
+                    // invite. The sender still has to prove exact pairing.
+                    if target.room.is_none() {
+                        let activated = self.db.query(
+                            "UPDATE muse_wake_room_invites SET channel_id=?1,approval=?2,chat_hash=?3
+                             WHERE agent_id=?4 AND room_id=?5 AND channel_id IS NULL
+                               AND EXISTS (SELECT 1 FROM muse_wake_installs i
+                                 WHERE i.agent_id=?4 AND i.origin=?6)
+                             RETURNING 1 AS changed",
+                            json!([channel,revision,cid,agent,room,origin]),
+                        )?;
+                        cost += 2 * activated.len() as i64;
+                    }
                     if actions {
                         self.db.run(
                             "INSERT INTO muse_service_actions(channel_id,approval) VALUES(?,?)
@@ -319,17 +334,12 @@ impl Call<'_> {
         Ok(reply)
     }
 
-    pub(crate) fn muse_service_client(
+    fn authenticate_muse_service(
         &self,
         target: Target<'_>,
         origin: &str,
         token: &str,
-        chat: Option<&str>,
-        op: &str,
-        a: &V,
-    ) -> Result<Reply> {
-        self.validate_input(a)?;
-        self.db.inbox_host().ok_or(NOT_FOUND)?;
+    ) -> Result<String> {
         if !token
             .strip_prefix(SERVICE_PREFIX)
             .is_some_and(|s| s.len() == 64 && s.bytes().all(lower_hex))
@@ -354,6 +364,92 @@ impl Call<'_> {
         if service.is_empty() {
             return Err(UNAUTH);
         }
+
+        Ok(digest)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn muse_regular_kind(&self, agent: &str) -> Result<bool> {
+        Ok(!self
+            .db
+            .query(
+                "SELECT 1 FROM identities i JOIN membership m ON m.id=i.id
+             WHERE i.id=? AND i.kind='muse' AND i.disabled=0
+               AND i.token_hash IS NOT NULL AND m.role='agent'",
+                json!([agent]),
+            )?
+            .is_empty())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn muse_regular_register_connection(
+        &self,
+        target: Target<'_>,
+        scope: &super::InstallScope<'_>,
+        session: &str,
+        a: &V,
+    ) -> Result<Reply> {
+        self.validate_input(a)?;
+        strict(a, &["expected_version", "ttl_s"])?;
+        self.muse_owner_session(session, true)?;
+        if target.room.is_some() || target.agent != scope.agent {
+            return Err(UNAUTH);
+        }
+        let state = self.state()?;
+        let previous = self.service_status(target, scope.origin, &state["epoch"])?;
+        if previous["version"] != a["expected_version"] {
+            return Err(CONFLICT);
+        }
+        let ttl = a.get("ttl_s").map_or(Ok(TTL_DEFAULT), number)?;
+        if !(TTL_MIN..=TTL_MAX).contains(&ttl) {
+            return Err(INVALID);
+        }
+        if previous["active"] == true {
+            self.product_muse_install(scope, session)?;
+            return Ok(Reply::ok(
+                json!({"wake_registered":true,"reused":true,"expires":previous["expires"]}),
+            ));
+        }
+        // The existing protected key issue and wake registration share the
+        // same freshly verified owner transaction. The launcher key is not
+        // returned; an already active connector key is never shown again.
+        let mut reply = self.muse_service_admin(Some(target), scope.origin, session, "issue", a)?;
+        self.product_muse_install(scope, session)?;
+        reply.data["wake_registered"] = json!(true);
+        reply.data["reused"] = json!(false);
+        Ok(reply)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn muse_service_provision_confirm(
+        &self,
+        target: Target<'_>,
+        scope: &super::InstallScope<'_>,
+        token: &str,
+        chat: &str,
+        a: &V,
+    ) -> Result<Reply> {
+        self.validate_input(a)?;
+        self.db.inbox_host().ok_or(NOT_FOUND)?;
+        if target.room.is_some() || target.agent != scope.agent || !scope.provision_enabled {
+            return Err(UNAUTH);
+        }
+        self.authenticate_muse_service(target, scope.origin, token)?;
+        self.product_provision_confirm(scope, chat, a)
+    }
+
+    pub(crate) fn muse_service_client(
+        &self,
+        target: Target<'_>,
+        origin: &str,
+        token: &str,
+        chat: Option<&str>,
+        op: &str,
+        a: &V,
+    ) -> Result<Reply> {
+        self.validate_input(a)?;
+        self.db.inbox_host().ok_or(NOT_FOUND)?;
+        let digest = self.authenticate_muse_service(target, origin, token)?;
         let Some(chat) = chat else {
             if op != "me" {
                 return Err(UNAUTH);

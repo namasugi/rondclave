@@ -59,6 +59,20 @@ fn public_handle(a: &V, id: &str) -> Result<String> {
     Ok(handle)
 }
 
+/// Presentation labels do not determine an authenticated provider or transport.
+pub(super) fn agent_type(value: &str) -> Result<&str> {
+    match value {
+        "dots" | "codex" | "claude_duet" | "claude_code" | "muse" | "grokbot" | "gemini"
+        | "other" => Ok(value),
+        _ => Err(INVALID),
+    }
+}
+pub(super) fn canonical_agent_type(row: &V) -> &str {
+    row["agent_type"].as_str()
+        .or_else(|| row["kind"].as_str().filter(|kind| *kind != "other").and_then(|kind| agent_type(kind).ok()))
+        .unwrap_or("")
+}
+
 impl Call<'_> {
     /// The session determines the identity. No credential, author, grant,
     /// inbox recipient or WebAuthn user handle is ever rekeyed.
@@ -137,6 +151,73 @@ impl Call<'_> {
             *cost += 1;
         }
         Ok(result)
+    }
+
+    pub(super) fn agent_records(&self) -> Result<V> {
+        let mut rows = self.db.query(
+            "SELECT i.id,i.display_name,i.kind,i.disabled,i.created_at,i.last_seen_at,t.agent_type,
+                EXISTS(SELECT 1 FROM agent_management m WHERE m.agent_id=i.id) AS management_enabled,
+                EXISTS(SELECT 1 FROM room_agent_keys k WHERE k.agent_id=i.id) AS room_key,
+                EXISTS(SELECT 1 FROM remote_mcp_keys k WHERE k.agent_id=i.id) AS remote_key
+             FROM identities i JOIN membership h ON h.id=i.id
+             LEFT JOIN agent_types t ON t.agent_id=i.id WHERE h.role='agent' ORDER BY i.id",
+            json!([]),
+        )?;
+        for row in &mut rows {
+            let selected = canonical_agent_type(row).to_string();
+            let hosted = if self.db.inbox_host().is_some() {
+                self.db.one(
+                    "SELECT EXISTS(SELECT 1 FROM inbox_channels WHERE agent_id=?1) AS subscribed,
+                            EXISTS(SELECT 1 FROM inbox_webhooks WHERE agent_id=?1) AS webhook,
+                            EXISTS(SELECT 1 FROM muse_services WHERE agent_id=?1) AS muse
+                        ", json!([row["id"]]),
+                )?
+            } else {
+                V::Null
+            };
+            let connections = json!({
+                "http":row["room_key"]==1, "remote":row["remote_key"]==1,
+                "inbox":hosted["subscribed"]==1, "webhook":hosted["webhook"]==1,
+                "muse":hosted["muse"]==1
+            });
+            let out = row.as_object_mut().ok_or(DB)?;
+            out.remove("room_key");
+            out.remove("remote_key");
+            out.insert("agent_type".into(), json!(selected));
+            out.insert("configured_connections".into(), connections);
+        }
+        Ok(json!(rows))
+    }
+
+    pub(super) fn save_agent_type(&self, id: &str, selected: &str) -> Result<()> {
+        self.db.run(
+            "INSERT INTO agent_types(agent_id,agent_type) VALUES(?,?)
+             ON CONFLICT(agent_id) DO UPDATE SET agent_type=excluded.agent_type",
+            json!([id,selected]),
+        )
+    }
+
+    pub(super) fn set_agent_type(&self, a: &V, state: &V, cost: &mut i64) -> Result<V> {
+        if a.as_object().map_or(0, |o| o.len()) != 3 {
+            return Err(INVALID);
+        }
+        let id = text(a, "id", 48)?;
+        let selected = agent_type(text(a, "agent_type", 32)?)?;
+        let expected = a["expected_agent_type"].as_str().ok_or(INVALID)?;
+        if !expected.is_empty() { agent_type(expected)?; }
+        self.check_write(OWNER, a, state)?;
+        let row = self.db.one(
+            "SELECT i.kind,t.agent_type FROM identities i JOIN membership h ON h.id=i.id
+             LEFT JOIN agent_types t ON t.agent_id=i.id WHERE i.id=? AND h.role='agent'",
+            json!([id]),
+        )?;
+        let current = canonical_agent_type(&row);
+        if current != selected {
+            if current != expected { return Err(CONFLICT); }
+            self.save_agent_type(id, selected)?;
+            *cost = 1;
+        }
+        Ok(json!({"id":id,"agent_type":selected}))
     }
 
     pub(super) fn set_agent_name(

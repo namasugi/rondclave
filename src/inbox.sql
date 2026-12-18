@@ -140,3 +140,87 @@ CREATE TABLE IF NOT EXISTS inbox_webhook_windows (
 CREATE UNIQUE INDEX IF NOT EXISTS inbox_webhook_tail ON inbox_webhook_windows(channel_id,generation,epoch) WHERE open=1;
 CREATE INDEX IF NOT EXISTS inbox_webhook_history ON inbox_webhook_windows(channel_id,generation,epoch,first_seq);
 CREATE INDEX IF NOT EXISTS inbox_webhook_due ON inbox_webhook_windows(epoch,due_ms);
+
+-- An explicit, temporary Gadget pilot seat. Preserve the pinned generation
+-- even when the normal Inbox channel is deleted: a regrant never rearms it.
+CREATE TABLE IF NOT EXISTS gadget_pilot_seats (
+  agent_id TEXT PRIMARY KEY REFERENCES membership(id),
+  room_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL UNIQUE,
+  grant_generation INTEGER NOT NULL,
+  inbox_revision TEXT NOT NULL,
+  after_seq INTEGER NOT NULL CHECK(after_seq>=0),
+  marker_hash TEXT NOT NULL,
+  side_chat_hash TEXT NOT NULL,
+  key_hash TEXT NOT NULL,
+  expires INTEGER NOT NULL,
+  attempted_batch TEXT
+) WITHOUT ROWID;
+
+-- Independent launcher consent inherits only the one explicit V2 route.
+-- Deleting the V2 route invalidates it without inspecting the wake binding.
+CREATE TABLE IF NOT EXISTS muse_wake_routes (
+  channel_id TEXT PRIMARY KEY REFERENCES muse_service_routes(channel_id) ON DELETE CASCADE,
+  approval TEXT NOT NULL,
+  grant_generation INTEGER NOT NULL,
+  inbox_revision TEXT NOT NULL,
+  key_hash TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  after_seq INTEGER NOT NULL,
+  last_seq INTEGER NOT NULL,
+  last_batch TEXT
+) WITHOUT ROWID;
+
+-- General Muse wake consent remains separate from the historical pilot.
+-- App registration never creates a room grant or mirrors all V2 routes.
+CREATE TABLE IF NOT EXISTS muse_wake_installs (
+  agent_id TEXT PRIMARY KEY REFERENCES muse_services(agent_id) ON DELETE CASCADE,
+  generation TEXT NOT NULL,
+  key_hash TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS muse_wake_room_invites (
+  agent_id TEXT NOT NULL REFERENCES muse_wake_installs(agent_id) ON DELETE CASCADE,
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  generation TEXT NOT NULL,
+  after_seq INTEGER NOT NULL CHECK(after_seq>=0),
+  permission TEXT NOT NULL CHECK(permission IN ('read','write')),
+  grant_owned INTEGER NOT NULL CHECK(grant_owned IN (0,1)),
+  channel_id TEXT REFERENCES muse_service_routes(channel_id) ON DELETE CASCADE,
+  approval TEXT,
+  chat_hash TEXT,
+  last_seq INTEGER NOT NULL DEFAULT 0 CHECK(last_seq>=0),
+  last_batch TEXT,
+  PRIMARY KEY(agent_id,room_id),
+  CHECK((channel_id IS NULL AND approval IS NULL AND chat_hash IS NULL) OR
+        (channel_id IS NOT NULL AND approval IS NOT NULL AND chat_hash IS NOT NULL))
+) WITHOUT ROWID;
+
+-- Whether assigned manually or proposed by this app, a previously used room
+-- never looks fresh again. This tombstone carries no provider chat ID.
+CREATE TABLE IF NOT EXISTS muse_wake_room_history (
+  agent_id TEXT NOT NULL REFERENCES identities(id),
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  PRIMARY KEY(agent_id,room_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS muse_wake_provision_jobs (
+  invite_id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  room_id TEXT NOT NULL,
+  install_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL REFERENCES inbox_channels(channel_id) ON DELETE CASCADE,
+  candidate_hash TEXT NOT NULL UNIQUE,
+  attempt_id TEXT,
+  challenge_hash TEXT,
+  claim_epoch INTEGER,
+  first_batch TEXT,
+  trigger_seq INTEGER,
+  expires_at INTEGER,
+  permitted_at INTEGER,
+  provider_ack INTEGER NOT NULL DEFAULT 0 CHECK(provider_ack IN (0,1)),
+  connector_confirm INTEGER NOT NULL DEFAULT 0 CHECK(connector_confirm IN (0,1)),
+  done INTEGER NOT NULL DEFAULT 0 CHECK(done IN (0,1)),
+  UNIQUE(agent_id,room_id),
+  FOREIGN KEY(agent_id,room_id) REFERENCES muse_wake_room_invites(agent_id,room_id) ON DELETE CASCADE
+) WITHOUT ROWID;

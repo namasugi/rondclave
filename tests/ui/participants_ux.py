@@ -43,7 +43,7 @@ def exercise(page, session):
     post, get = e2e.post, page.locator
     cloud = "--cloud" in sys.argv
     page.set_default_timeout(8000)
-    post("admin_add", {"id": "muse-fixture", "display_name": "実験用の長い名前" * 7})
+    post("admin_add", {"id": "muse-fixture", "display_name": "実験用の長い名前" * 7,"agent_type":"other"})
     post("admin_add", {"id": "dots-fixture", "display_name": "Sample Dots"})
     retired = post("admin_add", {"id": "gone-fixture", "display_name": "Disabled demo"})["token"]
     post("admin_revoke", {"id": "gone-fixture"})

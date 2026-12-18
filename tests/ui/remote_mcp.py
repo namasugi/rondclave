@@ -74,7 +74,7 @@ def exercise(page, session, cloud):
     page.on("pageerror", lambda error: errors.append(str(error)))
     e2e.use_session(session)
     post = e2e.post
-    agent = lambda id: post("admin_add", {"id":id, "display_name":id.capitalize()})["token"]
+    agent = lambda id: post("admin_add", {"id":id, "display_name":id.capitalize(),"agent_type":"codex"})["token"]
     room = lambda name: post("chat_create_room", {"name":name, "client_room_id":name})["id"]
     alpha, beta, gamma = [agent(i) for i in ("alpha","beta","gamma")]
     left, right = [room(name) for name in ("Left board","Right board")]
@@ -122,6 +122,10 @@ def exercise(page, session, cloud):
 
     post("admin_set_agent_management",{"id":"beta","enabled":True})
     beta_key = issue("beta","chat")["token"]
+    # The selected provider is presentation only. Keep exercising the same
+    # remote bearer below after a switch to a type that offers no new MCP keys.
+    assert post("admin_set_agent_type",{"id":"beta","agent_type":"gemini",
+        "expected_agent_type":"codex"})["agent_type"]=="gemini"
     if "--sdk" in sys.argv:
         with ThreadPoolExecutor(max_workers=1) as pool:
             pool.submit(lambda: asyncio.run(sdk_check(beta_key))).result(timeout=30)

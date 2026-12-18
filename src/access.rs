@@ -36,12 +36,12 @@ impl Call<'_> {
 
     // Outside a room only expose oneself, the owner and people with shared access.
     pub(super) fn participants(&self, id: &str, a: &V) -> Result<V> {
-        let cols = "SELECT i.id,i.handle,i.display_name,h.role,i.kind,av.avatar_version
-                    FROM public_profiles i JOIN membership h ON h.id=i.id
-                    LEFT JOIN avatars av ON av.identity_id=i.id";
+        let cols = "i.id,i.handle,i.display_name,h.role,i.kind,av.avatar_version";
+        let profiles = "FROM public_profiles i JOIN membership h ON h.id=i.id
+                        LEFT JOIN avatars av ON av.identity_id=i.id";
         let rows = if a["room_id"].is_null() {
             let sql = format!(
-                "{cols} WHERE i.disabled=0 AND
+                "SELECT {cols} {profiles} WHERE i.disabled=0 AND
                 (?='boss' OR i.id IN ('boss',?) OR EXISTS (
                     SELECT 1 FROM room_access mine JOIN room_access theirs
                     ON theirs.room_id=mine.room_id WHERE mine.viewer=? AND theirs.viewer=i.id
@@ -52,9 +52,23 @@ impl Call<'_> {
             let room = text(a, "room_id", 64)?;
             self.room_access(id, room, false)?;
             let sql = format!(
-                "{cols} JOIN room_access r ON r.viewer=i.id WHERE r.room_id=? ORDER BY i.id"
+                "SELECT {cols},t.agent_type {profiles}
+                 JOIN room_access r ON r.viewer=i.id
+                 LEFT JOIN agent_types t ON t.agent_id=i.id
+                 WHERE r.room_id=? ORDER BY i.id"
             );
-            self.db.query(&sql, json!([room]))?
+            let mut rows = self.db.query(&sql, json!([room]))?;
+            for row in &mut rows {
+                let selected = (row["role"] == "agent")
+                    .then(|| profile::canonical_agent_type(row).to_string());
+                let out = row.as_object_mut().ok_or(DB)?;
+                if let Some(selected) = selected {
+                    out.insert("agent_type".into(), json!(selected));
+                } else {
+                    out.remove("agent_type");
+                }
+            }
+            rows
         };
         Ok(V::Array(rows))
     }

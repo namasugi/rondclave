@@ -294,6 +294,9 @@ impl Call<'_> {
                         json!([room]),
                     )?;
                     *cost += 4 * removed.len() as i64;
+                    // Owner access does not bump generation on archive. Never
+                    // revive queued/reserved old table tickets after restoring.
+                    *cost += self.push_retire_table(room)?;
                 }
                 if deleted {
                     self.clear_managed_archive(room, cost)?;

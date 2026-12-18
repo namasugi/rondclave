@@ -309,6 +309,7 @@ impl Call<'_> {
         }
         // Never enqueue on a chat_send retry. Message and Inbox commit together.
         self.enqueue(&sent, state, cost)?;
+        self.push_message(&sent,cost)?;
         Ok(sent)
     }
     pub(super) fn delete(&self, id: &str, a: &V, state: &V, cost: &mut i64) -> Result<V> {

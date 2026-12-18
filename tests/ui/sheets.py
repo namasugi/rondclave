@@ -26,13 +26,23 @@ def exercise(page, session):
         document.addEventListener('focusin', e => {
             if (e.target.matches('#create :is(input, textarea, select)')) createInputs.push(e.target.id);
         });
-        // Inspect the first rendered bounds, not the name of an animation.
+        // The first visible object is the round button, not the full paper.
+        const presses = new WeakMap();
+        function center(node) {
+          const {x, y, width, height} = node.getBoundingClientRect();
+          return [x + width/2, y + height/2];
+        }
         document.addEventListener('click', e => {
-            const button = e.target.closest('#sidebar-manage, #add-room');
-            if (!button) return;
-            const panel = document.querySelector(button.id === 'add-room' ? '#create' : '#manage-card');
-            const {x, y, width, height} = panel.getBoundingClientRect();
-            starts[button.id] = {x, y, width, height};
+          const button = e.target.closest('#sidebar-manage, #add-room');
+          if (button) presses.set(e, [button.id, center(button.querySelector('.icon'))]);
+        }, true);
+        document.addEventListener('click', e => {
+          const press = presses.get(e);
+          if (!press) return;
+          const [id, source] = press;
+          const panel = document.querySelector(id === 'add-room' ? '#create' : '#manage-card');
+          const plate = panel.closest('dialog').querySelector('.surface-launch');
+          starts[id] = plate && {source, plate:center(plate), paper:getComputedStyle(panel).clipPath};
         });
     })()""")
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
@@ -42,6 +52,7 @@ def exercise(page, session):
     cdp = None if "--webkit" in sys.argv else page.context.new_cdp_session(page)
 
     def settled(node):
+        expect(node.locator("xpath=self::*[@data-surface-launch]")).to_have_count(0)
         node.evaluate("""async n => {
           await new Promise(requestAnimationFrame);
           await Promise.all(n.getAnimations().map(a => a.finished.catch(() => {})));
@@ -88,9 +99,12 @@ def exercise(page, session):
             }""", [x, y, points, cancel, step])
 
     def from_button(button, source=None):
-        box = page.evaluate("id => starts[id]", button)
-        expected = source or get("#" + button).bounding_box()
-        assert box and all(abs(value - expected[k]) <= 2 for k, value in box.items()), (box, expected)
+        first = page.evaluate("id => starts[id]", button)
+        assert first and first["paper"] == "inset(50% round 50%)", first
+        assert all(abs(a-b) < 2 for a,b in zip(first["source"],first["plate"])), first
+        if source: # Before the inline search has time to move the anchored button.
+            assert source["x"] < first["source"][0] < source["x"] + source["width"]
+            assert source["y"] < first["source"][1] < source["y"] + source["height"]
 
     def anchored(panel, trigger):
         box, source = panel.bounding_box(), trigger.bounding_box()

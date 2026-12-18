@@ -10,6 +10,13 @@ CREATE TABLE IF NOT EXISTS identities (
   cursor INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_seen_at INTEGER
 );
 INSERT OR IGNORE INTO identities(id,display_name,role,kind,created_at) VALUES('boss','オーナー','owner','human',0);
+-- Owner-selected presentation only. Existing provider/transport identity,
+-- credentials, permission generations, room grants and subscriptions stay separate.
+CREATE TABLE IF NOT EXISTS agent_types (
+  agent_id TEXT PRIMARY KEY REFERENCES identities(id) ON DELETE CASCADE,
+  agent_type TEXT NOT NULL CHECK(agent_type IN
+    ('dots','codex','claude_duet','claude_code','muse','grokbot','gemini','other'))
+) WITHOUT ROWID;
 -- An identity's original ID stays reserved in identities. Changed handles
 -- belong permanently to the same identity, even when no longer displayed.
 CREATE TABLE IF NOT EXISTS user_handles (

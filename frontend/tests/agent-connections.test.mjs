@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { readFileSync } from 'node:fs';
+
+// Evaluate the actual classic-app selector, not a second implementation.
+const app = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
+const from = app.indexOf('function connectionPolicy(');
+const to = app.indexOf('function agentTypeBadge(', from);
+assert.ok(from >= 0 && to > from);
+const select = vm.runInNewContext(app.slice(from,to) + '\nconnectionPolicy');
+const hosted = {remote_mcp_supported:true,inbox_supported:true};
+const full = {dots_wake:true,muse:true,muse_wake:true,scheduled:true,webhook:true};
+const methods = (agent_type, options = {}) => {
+  const {setup,legacy} = select({agent_type,role:'agent', ...options},hosted);
+  return {setup:[...setup].sort(),legacy:[...legacy].sort()};
+};
+test('only verified provider methods are offered on the selected agent and host', () => {
+  assert.deepEqual(methods('dots',{connection_host:full}).setup,['dots_wake','http','inbox','local']);
+  assert.deepEqual(methods('codex',{connection_host:full}).setup,['http','inbox','local','remote','webhook']);
+  assert.deepEqual(methods('claude_code',{connection_host:full}).setup,['http','inbox','local','remote','webhook']);
+  assert.deepEqual(methods('claude_duet',{connection_host:full}).setup,['inbox','scheduled']);
+  assert.deepEqual(methods('muse',{connection_host:full}).setup,['inbox','muse']);
+  for (const type of ['grokbot','gemini','','invented']) assert.deepEqual(methods(type).setup,[]);
+  assert.deepEqual(methods('other',{connection_host:full}).setup,['http','inbox','local','remote']);
+  assert.deepEqual(methods('muse',{connection_host:{}}).setup,[]);
+  assert.deepEqual(methods('muse',{connection_host:{muse_regular:true}}).setup,['inbox','muse']);
+  assert.deepEqual(methods('gemini',{connection_host:{muse_regular:true}}).setup,[]);
+  assert.deepEqual(methods('codex',{connection_host:{}}).setup,['http','inbox','local','remote']);
+});
+test('saved mismatches remain distinct; no label, room membership or credential is inferred', () => {
+  assert.deepEqual(methods('gemini',{display_name:'Dots',configured_connections:{
+    http:true,remote:true,inbox:true,muse:true,webhook:true,
+  }}),{setup:[],legacy:['http','inbox','muse','remote','webhook']});
+  assert.deepEqual(methods('dots',{disabled:1,connection_host:full}),{setup:[],legacy:[]});
+  assert.deepEqual(methods('codex',{role:'member',connection_host:full}),{setup:[],legacy:[]});
+  const native = select({role:'agent',agent_type:'codex',connection_host:full},{});
+  assert.deepEqual([...native.setup],['http','local']);
+});
+test('one-room pilot flags cannot offer an activation link, even for existing legacy connections', () => {
+  assert.deepEqual(methods('muse', {connection_host:{muse:true,muse_wake:true}}),{setup:['inbox','muse'],legacy:[]});
+  assert.deepEqual(methods('muse', {connection_host:{muse_wake:true}}),{setup:[],legacy:[]});
+  assert.deepEqual(methods('gemini',{connection_host:{muse_wake:true}}),{setup:[],legacy:[]});
+  assert.ok(!app.includes('/connectors/muse/wake/v1/settings'));
+});

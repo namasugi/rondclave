@@ -20,6 +20,7 @@ cp web/solid-muse-setup.js cloud/build/muse-setup.js.txt
     cat web/access.js
 } > cloud/build/access.js.txt
 cp web/media.js cloud/build/media.js.txt
+cp web/push-sw.js cloud/build/push-sw.js.txt
 cp web/theme.js cloud/build/theme.js.txt
 cp web/select.js cloud/build/select.js.txt
 cp web/surface-motion.js cloud/build/surface-motion.js.txt

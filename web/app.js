@@ -4,7 +4,7 @@
 // cursors, pause epochs and identities. Never render participant content as HTML.
 const $ = id => document.getElementById(id);
 const all = selector => document.querySelectorAll(selector);
-const { t, dateTime, locale, number, quantity } = RondclaveUi;
+const { t, dateTime, locale, number, quantity, agentTypes, agentTypeLabel, agentTypeGlyph } = RondclaveUi;
 function localDate(options) {
   let format, language;
   return { format(value) {
@@ -698,6 +698,7 @@ function leaveManagementPage() {
   if (settingsView.route() === 'agents') { peopleConfirm.reset(); people.reset(); clearToken(); clearAccess(); resetRoomKeys(); }
   else if (settingsView.route() === 'settings') { resetProfileForm(); closeProfileEditor(); }
   else if (settingsView.route() === 'settings-archive') roomManagement.leaveArchive();
+  else if (settingsView.route() === 'settings-notifications') webPush.leave();
 }
 function goBackSettings() {
   if (!people.back()) showManagement("settings");
@@ -730,6 +731,7 @@ function showManagement(next, toolbarSource, animateEntry = true) {
   }
   if (next === 'agents') void run(loadAgents);
   else if (next === 'settings-security') void loadKeys();
+  else if (next === 'settings-notifications') void webPush.load();
   else if (next === 'settings-archive') void roomManagement.loadArchived();
 }
 function clearManagement() {
@@ -784,6 +786,7 @@ function installRoomInfo() {
       info.scrollTop = 0;
       chat.dataset.turning = '';
       loadRoomParticipants();
+      void webPush.loadTable();
     }
     chat.removeAttribute('data-covered');
     Object.assign(info.style, boardFace(1 - progress));
@@ -805,6 +808,7 @@ function installRoomInfo() {
     closeRoomEditor();
     setUiLabel($('participant-change'));
     clearRoomParticipants();
+    webPush.clearTable();
     scheduleReads();
   }
   function settle(open) {
@@ -938,15 +942,28 @@ all('#sidebar [data-open]').forEach(b => {
 $('drawer-fold').onclick = () => roomDrawer.close();
 
 const sidebar = $('sidebar'), searchTray = $('sidebar-search'), searchToggle = $('sidebar-search-toggle');
-const sidebarFilter = $('filter');
-function setSidebarSearch(open, returnFocus = false) {
+const sidebarFilter = $('filter'), sidebarTools = $('sidebar-tools');
+const searchLaunch = window.RondclaveSurface?.search?.(sidebarTools, searchTray, searchToggle,
+  [$('sidebar-manage'), $('add-room')]);
+function setSidebarSearch(open, returnFocus = false, animate = !open) {
   const changed = open !== sidebar.hasAttribute('data-searching');
-  if (!changed && !open) return;
-  sidebar.toggleAttribute('data-searching', open);
-  if (!open && searchTray.contains(document.activeElement)) document.activeElement.blur();
-  sidebarView.setSearchOpen(open);
+  if (!changed) {
+    if (open) sidebarFilter.focus({ preventScroll: true });
+    return;
+  }
+  function apply() {
+    sidebar.toggleAttribute('data-searching', open);
+    if (!open && searchTray.contains(document.activeElement)) document.activeElement.blur();
+    sidebarView.setSearchOpen(open);
+  }
+  if (animate && searchLaunch) searchLaunch.move(open, apply);
+  else {
+    searchLaunch?.finish();
+    apply();
+  }
   if (open) {
-    // Remain synchronous with the tap to allow iOS to show its keyboard.
+    // Keep this in the original trusted tap. Staging only paints the tray;
+    // it is already uninert and focusable, so iOS can open the keyboard now.
     sidebarFilter.focus({ preventScroll: true });
   } else {
     if (returnFocus) searchToggle.focus({ preventScroll: true });
@@ -956,15 +973,18 @@ function setSidebarSearch(open, returnFocus = false) {
 }
 // Keep a pressed button under the pointer until click captures its position.
 // Otherwise blur can move the button away or make the loupe reopen search.
-$('sidebar-tools').addEventListener('mousedown', e => {
+sidebarTools.addEventListener('mousedown', e => {
   if (e.button === 0 && document.activeElement === sidebarFilter && e.target.closest('button')) e.preventDefault();
 });
 sidebarFilter.addEventListener('blur', () => {
   if (!sidebarFilter.value.trim()) setSidebarSearch(false);
 });
+sidebarTools.addEventListener('keydown', e => {
+  if (e.key === 'Tab') searchLaunch?.finish();
+}, true);
 searchToggle.onclick = () => {
   const open = !sidebar.hasAttribute('data-searching');
-  setSidebarSearch(open, !open);
+  setSidebarSearch(open, !open, focusRoot.dataset.focusInput !== 'keyboard');
 };
 $('filter-form').addEventListener('submit', e => e.preventDefault());
 document.addEventListener('keydown', e => {
@@ -972,7 +992,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && sidebar.hasAttribute('data-searching') &&
       !document.querySelector('dialog[open]:not(#room-drawer)')) {
     e.preventDefault();
-    return setSidebarSearch(false, true);
+    return setSidebarSearch(false, true, false);
   }
   if (!roomInfo.visible && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' &&
       !document.querySelector('dialog[open]:not(#room-drawer)')) {
@@ -5171,6 +5191,7 @@ lockControl.onchange = async () => {
     if (sessionVersion !== current) return;
     if (result?.locked !== enabled) throw new Error('lock');
     acceptScreenKey(result, enabled);
+    if (me && typeof result.push_session === 'string') me.push_session = result.push_session;
     if (!enabled) localStorage.setItem(lockPreference, 'off');
     lockEnabled = enabled;
     settingsView.keyStatus(() => enabled ? t("security.willLock") : '');
@@ -5226,6 +5247,40 @@ const permissionLabels = {
   get none() { return t("permission.none"); }, get read() { return t("permission.read"); },
   get write() { return t("permission.write"); }
 };
+// Deliberately narrow: a model name is never a transport capability.
+// Generic/manual tools are not offers of a provider-specific wake integration.
+function connectionPolicy(p, hub) {
+  const type = p?.agent_type, host = p?.connection_host || {}, saved = p?.configured_connections || {};
+  const setup = new Set(), legacy = new Set();
+  if (p?.role !== 'agent' || p.disabled) return { setup, legacy };
+  const cli = ['codex','claude_code','other'].includes(type);
+  if (cli && hub?.remote_mcp_supported === true) setup.add('remote');
+  if (cli || type === 'dots') { setup.add('http'); setup.add('local'); }
+  if (hub?.inbox_supported === true) {
+    if (cli || type === 'dots') setup.add('inbox');
+    if (type === 'claude_duet') { setup.add('scheduled'); setup.add('inbox'); }
+    if (type === 'dots' && host.dots_wake === true) setup.add('dots_wake');
+    if (['codex','claude_code'].includes(type) && host.webhook === true) setup.add('webhook');
+    if (type === 'muse' && (host.muse_regular === true || host.muse === true)) { setup.add('muse'); setup.add('inbox'); }
+  }
+  if (saved.remote === true && hub?.remote_mcp_supported === true && !setup.has('remote')) legacy.add('remote');
+  if (saved.http === true && !setup.has('http')) legacy.add('http');
+  if (hub?.inbox_supported === true) {
+    if (saved.inbox === true && !setup.has('inbox')) legacy.add('inbox');
+    if (saved.webhook === true && !setup.has('webhook')) legacy.add('webhook');
+    if (saved.muse === true && !setup.has('muse')) legacy.add('muse');
+    if (host.dots_wake === true && !setup.has('dots_wake')) legacy.add('dots_wake');
+    if (host.scheduled === true && !setup.has('scheduled')) legacy.add('scheduled');
+  }
+  return { setup, legacy };
+}
+function agentTypeBadge(type) {
+  const badge = el('span','people-agent-type');
+  const caption = el('span');
+  badge.append(icon(agentTypeGlyph(type)),caption);
+  setUiLabel(caption, () => agentTypeLabel(type));
+  return badge;
+}
 const people = installPeople();
 function installPeople() {
   const deck = $('people-deck'), scroll = $('agents').querySelector('.content');
@@ -5257,15 +5312,17 @@ function installPeople() {
     if (key === 'detail') return true;
     if (p.disabled) return false;
     if (key === 'permissions') return true;
-    return p.role === 'agent' && (key !== 'remote' || me?.remote_mcp_supported === true) &&
-      (key !== 'inbox' || me?.inbox_supported === true);
+    if (p.role !== 'agent') return false;
+    if (key === 'connect') return true;
+    const {setup,legacy} = connectionPolicy(p,me);
+    return setup.has(key) || legacy.has(key) || key === 'inbox' && legacy.has('webhook');
   }
   function cleanView(from) {
     clearToken();
     if (from === 'invite') clearInvite();
     else if (from === 'add') $('add-agent').reset();
     else if (from === 'detail') {
-      pane('detail').querySelector('.agent-name-form')?.remove();
+      pane('detail').querySelector('form')?.remove();
       const actions = pane('detail').querySelector('.agent-actions');
       if (actions) actions.hidden = false;
     } else if (from === 'remote' || from === 'http') resetRoomKeys();
@@ -5285,6 +5342,7 @@ function installPeople() {
     for (const node of pane(key).querySelectorAll('[data-person-context]')) {
       node.textContent = p.display_name + ' · @' + publicID(p);
     }
+    if (key === 'connect') connectionMethods(p);
     if (key === 'remote') remoteMcpKeys.openFor(p.id);
     else if (key === 'http') {
       $('room-key-agent').value = p.id;
@@ -5298,6 +5356,60 @@ function installPeople() {
       $('grant-person').value = p.id;
       updateGrant();
     } else if (key === 'local') localTokenAction(p);
+  }
+  function connectionMethods(p) {
+    const {setup,legacy} = connectionPolicy(p,me);
+    const entries = {
+      remote:['remoteMcp.title','people.remoteSummary','link-icon'],
+      http:['roomKey.title','people.httpSummary','lock-icon'],
+      local:['people.localToken',null,'options'],
+      inbox:['people.notifications','people.notificationSummary','bell-icon'],
+      scheduled:['agentType.poll','agentType.pollHint','number-icon'],
+      muse:['agentType.muse','agentType.museHint','agent-type-muse'],
+      dots_wake:['agentType.wake','agentType.dotsWakeHint','bell-icon'],
+      webhook:['webhook.title',null,'link-icon']
+    };
+    function render(key,isLegacy) {
+      const [label,hint,glyph] = entries[key];
+      const href = key !== 'muse' ? null : p.connection_host?.muse_regular === true
+        ? '/connectors/muse/regular/service' : p.connection_host?.muse === true ? '/connectors/muse/service' : null;
+      const destination = ['scheduled','dots_wake','webhook'].includes(key) ? 'inbox' : key;
+      const navigation = ['remote','http','local','inbox'].includes(destination) && able(destination);
+      const row = el(href ? 'a' : navigation ? 'button' : 'div','people-nav');
+      row.id = 'people-' + key + (['remote','http','local'].includes(key) ? '-open' : '-method');
+      row.dataset.connection = key;
+      if (href) row.href = href;
+      if (navigation) {
+        row.type = 'button';
+        row.setAttribute('aria-controls','people-' + destination);
+        row.onclick = () => {
+          if (destination === 'inbox') {
+            views.inbox[1] = 'connect';
+            views.inbox[2] = row.id;
+          }
+          change(destination);
+        };
+      }
+      if (['remote','http','local'].includes(destination) && navigation) views[destination][2] = row.id;
+      const title = el('strong'), caption = el('small'), body = el('span','people-nav-text');
+      setUiLabel(title, () => t(label));
+      if (hint && !isLegacy) setUiLabel(caption, () => t(hint));
+      body.append(title);
+      if (hint && !isLegacy) body.append(caption);
+      row.append(icon(glyph),body);
+      if (href || navigation) {
+        const next = icon('back-icon'); next.classList.add('people-next'); row.append(next);
+      }
+      return row;
+    }
+    // A documented scheduled integration links to the Inbox, not a fake
+    // webhook. Its nested settings stay available while the HTTP connector is
+    // being set up on the host.
+    const ordered = [...setup].filter(k => !(setup.has('scheduled') && k === 'inbox'));
+    $('people-methods').replaceChildren(...ordered.map(key => render(key,false)));
+    $('people-methods-empty').hidden = ordered.length !== 0;
+    $('people-existing-methods').replaceChildren(...[...legacy].map(key => render(key,true)));
+    $('people-legacy-methods').hidden = legacy.size === 0;
   }
   function change(next, { back = false, animate = true, id } = {}) {
     if (!current() || !isOwner() || !views[next]) return false;
@@ -5399,7 +5511,7 @@ function installPeople() {
     $('people-reload').hidden = key !== "people.loadFailed";
   }
   function labelRow(row, p) {
-    const id = publicID(p), key = JSON.stringify([p.display_name, id, p.role, p.disabled]);
+    const id = publicID(p), key = JSON.stringify([p.display_name, id, p.role, p.disabled, p.agent_type]);
     if (row.dataset.label === key) return;
     row.dataset.label = key;
     const who = el('span', 'people-name');
@@ -5407,6 +5519,7 @@ function installPeople() {
     const address = el('bdi', '', '@' + id);
     name.dir = 'auto';
     who.append(name, address);
+    if (p.role === "agent") who.append(agentTypeBadge(p.agent_type));
     let status;
     if (p.role === 'owner' || p.disabled) {
       status = el('span','people-pill');
@@ -5450,6 +5563,7 @@ function installPeople() {
     status();
     if (selected && !able(view)) { change('list', {back:true, animate:false}); return; }
     if (view === 'detail') detail(person());
+    if (view === 'connect') connectionMethods(person());
     if (view === 'permissions') { defaultPermission(person()); delegatedPermission(person()); }
   }
   Object.keys(views).forEach(key => {
@@ -5459,6 +5573,7 @@ function installPeople() {
   phone.addEventListener('change', resetSwipe);
   document.addEventListener('visibilitychange', () => { if (document.hidden) resetSwipe(); });
   return { draw, reset, status, preview, settle, resetSwipe, back, canBack,
+    openInboxFromDetail() { views.inbox[1] = 'detail'; views.inbox[2] = 'people-inbox-open'; return change('inbox'); },
     person, selectedView: () => view, get settling() { return !!swipe?.motion; }, get ready() { return ready; } };
 }
 
@@ -6043,9 +6158,12 @@ function detail(p) {
   const revoke = $('people-revoke-member');
   const isAgent = p.role === 'agent', available = isAgent && !p.disabled;
   $('people-connect-open').hidden = !available;
-  $('people-inbox-open').hidden = !available || me?.inbox_supported !== true;
+  const connect = connectionPolicy(p,me);
+  $('people-inbox-open').hidden = !available || !(connect.setup.has('inbox') || connect.legacy.has('inbox') || connect.legacy.has('webhook'));
+  $('people-inbox-open').onclick = () => people.openInboxFromDetail();
   $('people-permissions-open').hidden = p.disabled === true || p.disabled === 1;
-  $('people-remote-open').hidden = me?.remote_mcp_supported !== true;
+  block.querySelector('.people-agent-type')?.remove();
+  if (isAgent) summary.append(agentTypeBadge(p.agent_type));
   revoke.hidden = p.role !== 'member';
   revoke.onclick = () => run(() => changeMember(p,'none',revoke), revoke);
   const actions = block.querySelector('.agent-actions');
@@ -6059,7 +6177,9 @@ function detail(p) {
     edit.textContent = t("participants.editAgentName");
     edit.setAttribute('aria-label', t("participants.editNamedAgent", {id:p.id}));
   });
-  actions.append(edit);
+  const editType = button('', 'mini edit-agent-type', () => editAgentType(block, p.id));
+  setUiLabel(editType, () => t("agentType.edit"));
+  actions.append(edit,editType);
   if (available) {
     const disable = button(t("participants.disable"), 'mini danger disable-agent', () => changeAgent(p, 'revoke', disable));
     setUiLabel(disable, () => t("participants.disable"));
@@ -6199,9 +6319,10 @@ function webhookStatus(key, vars) {
 }
 function paintWebhook(value) {
   agentWebhook = value;
-  $('generic-webhook').hidden = !value;
+  const policy = connectionPolicy(people.person(),me);
+  $('generic-webhook').hidden = !value || !(policy.setup.has('webhook') || policy.legacy.has('webhook'));
   if (!value) return;
-  $('generic-webhook-form').hidden = !value.available || !value.compatible;
+  $('generic-webhook-form').hidden = !value.available || !value.compatible || !policy.setup.has('webhook');
   $('generic-webhook-test').hidden = !value.origin;
   $('generic-webhook-remove').hidden = !value.origin;
   $('generic-webhook-remove').disabled = $('generic-webhook-form').inert;
@@ -6225,6 +6346,7 @@ async function updateWebhook(action) {
   const id = $('inbox-agent').value, initial = agentWebhook;
   if (!id || !initial || $('generic-webhook-form').inert || !isOwner() || settingsView.route() !== 'agents') return;
   const field = $('generic-webhook-url');
+  if (action === 'set' && !connectionPolicy(people.person(),me).setup.has('webhook')) return;
   if (action === 'set' && initial.origin && !await peopleConfirm.ask($('generic-webhook-save'), t("common.save"),
     t("webhook.title"), t("webhook.replacePrompt"))) return;
   if (action === 'remove' && !await peopleConfirm.ask($('generic-webhook-remove'), t("common.remove"),
@@ -6343,7 +6465,7 @@ function showAgentInbox(data) {
   if (data.rooms.some(id => !choices.some(r => r.id === id))) throw new Error('inbox rooms');
   const mode = $('inbox-mode');
   mode.replaceChildren(new Option(t("participants.inboxOff"), 'off'), new Option(t("participants.inboxPoll"), 'poll'));
-  if (data.dispatch_available && !agentWebhook?.generation) mode.add(new Option(t("participants.inboxNotify"), 'notify'));
+  if (data.dispatch_available && connectionPolicy(people.person(),me).setup.has('dots_wake') && !agentWebhook?.generation) mode.add(new Option(t("participants.inboxNotify"), 'notify'));
   else if (data.enabled && data.mode === 'notify') {
     const unavailable = new Option(t("participants.inboxNoTarget"), 'notify');
     unavailable.disabled = true;
@@ -6524,6 +6646,9 @@ function closeRoomEditor(restore = false) {
     $('seat-search').value = '';
     setUiLabel($('seat-feedback'));
     $('seats').replaceChildren();
+    const muse = $('room-muse-seat');
+    muse.replaceChildren();
+    muse.hidden = true;
   } else {
     trigger.removeAttribute('aria-controls');
     panel.remove();
@@ -6554,20 +6679,91 @@ function openRoomEditor(trigger, id) {
   void loadRoomSeats(roomEdit);
   inkMotion(panel, { opacity: [0, 1], translate: ['0 -7px', '0'], scale: ['.98', '1'] }, 185);
 }
+const museStates = new Set(['available', 'pending', 'active', 'paused']);
+function roomMuseCandidate(value) {
+  if (!value || !museStates.has(value.status) ||
+      !['none', 'read', 'write'].includes(value.permission) ||
+      typeof value.agent_id !== 'string' || !/^[a-z0-9_-]{1,48}$/.test(value.agent_id) ||
+      !(value.invite_id === null || (typeof value.invite_id === 'string' && /^[a-f0-9]{64}$/.test(value.invite_id))) ||
+      (value.status === 'available' && value.invite_id !== null) ||
+      (['pending', 'active'].includes(value.status) && value.invite_id === null)) return null;
+  return value;
+}
+function drawRoomMuse(edit, restore = false) {
+  const panel = $('room-muse-seat');
+  const value = edit.muse;
+  panel.hidden = !value;
+  panel.replaceChildren();
+  if (!value) return;
+  const text = el('p', 'seat-status');
+  text.setAttribute('role', 'status');
+  setUiLabel(text, () => t('room.muse.' + value.status));
+  const buttons = el('div', 'actions');
+  const make = (label, permission) => {
+    const button = el('button', 'mini');
+    button.type = 'button';
+    setUiLabel(button, () => t('room.muse.' + label));
+    button.disabled = !!edit.saving;
+    button.onclick = () => void mutateRoomMuse(edit, value, permission);
+    buttons.append(button);
+  };
+  if (value.status === 'available') {
+    if (value.permission === 'none') {
+      make('read', 'read');
+      make('write', 'write');
+    } else make('join', value.permission);
+  } else if (value.invite_id) make('cancel', null);
+  if (value.status === 'paused') {
+    const review = el('a', 'mini');
+    review.href = '/connectors/muse/regular/service';
+    setUiLabel(review, () => t('room.muse.settings'));
+    buttons.append(review);
+  }
+  panel.append(text, buttons);
+  if (restore) panel.focus({ preventScroll: true });
+}
+async function mutateRoomMuse(edit, value, permission) {
+  if (!editingRoom(edit) || edit.muse !== value || edit.saving || edit.loading) return;
+  const cancel = permission === null;
+  if (cancel ? !value.invite_id : value.status !== 'available') return;
+  const op = cancel ? 'cancel' : 'invite';
+  const room_id = edit.view.id;
+  edit.saving = true;
+  drawRoomMuse(edit, true);
+  try {
+    const result = await request('/connectors/muse/wake/v2/' + op, cancel
+      ? { room_id, invite_id: value.invite_id }
+      : { room_id, permission, expected_permission: value.permission },
+      { checkSessionOnDenied: true });
+    if (result?.invited !== !cancel) throw new Error('muse invitation');
+  } catch {
+    if (editingRoom(edit)) setUiLabel($('participant-change'), () => t("room.muse.unknown"));
+  } finally {
+    edit.saving = false;
+    if (editingRoom(edit)) {
+      // Mutations are not retried; read authoritative state for this visit.
+      await loadRoomSeats(edit);
+      if (editingRoom(edit)) void participants(true, room_id).catch(() => {});
+    }
+  }
+}
+
 async function loadRoomSeats(edit) {
   if (!editingRoom(edit) || edit.loading) return;
   edit.loading = true;
   setUiLabel(edit.status, () => t("common.loading"));
   const room_id = edit.view.id;
   try {
-    const result = await api('admin_access', { room_id });
+    const result = await api('admin_access', { room_id, ...(edit.invite ? { include_muse_invite: true } : {}) });
     if (!editingRoom(edit)) return;
     if (result?.room_id !== room_id || !Array.isArray(result.seats) || result.seats.some(p =>
         !['member','agent'].includes(p?.role) || !['none','read','write'].includes(p.permission) ||
         typeof p.id !== 'string' || !p.id || typeof p.display_name !== 'string' || !p.display_name ||
         p.id === me.id || (p.handle != null && typeof p.handle !== 'string'))) throw new Error('room seats');
     if (edit.invite) {
-      edit.candidates = result.seats.filter(p => p.permission === 'none');
+      edit.muse = roomMuseCandidate(result.muse_invite);
+      drawRoomMuse(edit);
+      edit.candidates = result.seats.filter(p => p.permission === 'none' && p.id !== edit.muse?.agent_id);
       drawInvitees(edit);
       return;
     }
@@ -6585,6 +6781,10 @@ async function loadRoomSeats(edit) {
     form.scrollIntoView({ block: 'nearest' });
   } catch (error) {
     if (!editingRoom(edit)) return;
+    if (edit.invite) {
+      edit.muse = null;
+      drawRoomMuse(edit);
+    }
     const retry = button('', 'mini', () => {
       edit.trigger.focus({ preventScroll: true });
       return loadRoomSeats(edit);
@@ -6637,7 +6837,8 @@ function drawInvitees(edit) {
       return row;
     });
   list.replaceChildren(...rows);
-  setUiLabel(edit.status, rows.length ? undefined : () => t(query ? "room.noMatchingInvitees" : "room.noInvitees"));
+  setUiLabel(edit.status, rows.length || (!query && edit.muse) ?
+    undefined : () => t(query ? "room.noMatchingInvitees" : "room.noInvitees"));
 }
 function roomSeatForm(edit, person) {
   const label = person.display_name + ' (@' + publicID(person) + ')';
@@ -6743,6 +6944,9 @@ function discardAccess(removed, changed = false) {
 }
 
 let agentBusy = false;
+function showInitialAgentToken(type) {
+  return ['dots','codex','claude_duet','claude_code','other'].includes(type);
+}
 async function manage(op, data) {
   if (agentBusy || !isOwner()) return;
   if (!$('issued').hidden) return notice(t("participants.saveTokenFirst"));
@@ -6760,12 +6964,14 @@ async function manage(op, data) {
       clearAgentInbox();
       $('inbox-agent').value = '';
     }
-    if (result.token) {
+    const tokenType = op === 'add' ? data.agent_type : people.person()?.agent_type;
+    if (result.token && showInitialAgentToken(tokenType)) {
       if (settingsView.route() !== 'agents' || pageVersion !== originPage) return notice(t("participants.tokenDiscarded"));
       $('token-heading').textContent = t("participants.namedToken", { id: result.id });
       const origin = location.protocol === 'http:' && location.hostname === 'localhost'
         ? location.origin.replace('localhost', '127.0.0.1') : location.origin;
-      $('command').textContent = 'rclv mcp --agent ' + result.id + ' --url ' + origin +
+      const scheduled = tokenType === 'claude_duet';
+      $('command').textContent = scheduled ? t("agentType.pollHint") : 'rclv mcp --agent ' + result.id + ' --url ' + origin +
         ' --credential-file /path/to/agent-' + result.id + '.token';
       $('token').value = result.token;
       $('issued').hidden = false;
@@ -6846,6 +7052,68 @@ function editAgentName(line, id) {
   field.select();
 }
 
+function editAgentType(line,id) {
+  const chosen = people.person();
+  if (!isOwner() || chosen?.id !== id || line.querySelector('form')) return;
+  const expected_agent_type = chosen.agent_type || '';
+  const form = el('form','agent-name-form agent-type-form');
+  const select = el('select'), label = el('label');
+  setUiLabel(label, () => t("agentType.label"));
+  select.required = true;
+  select.append(uiOption(() => t("common.choose"),''),
+    ...Object.keys(agentTypes).map(kind => uiOption(() => agentTypeLabel(kind),kind)));
+  select.value = expected_agent_type;
+  label.append(select);
+  const save = el('button','primary');
+  setUiLabel(save, () => t("common.save"));
+  const hint = el('p','muted'), feedback = el('p','danger');
+  feedback.setAttribute('role','alert');
+  setUiLabel(hint, () => t("agentType.keepConnections"));
+  const actions = line.querySelector('.agent-actions');
+  const close = () => {
+    form.remove();
+    actions.hidden = false;
+    actions.querySelector('.edit-agent-type')?.focus({preventScroll:true});
+  };
+  const cancel = button('', 'mini', close);
+  setUiLabel(cancel, () => t("common.cancel"));
+  const validate = () => { save.disabled = !select.value || select.value === expected_agent_type; };
+  select.onchange = validate;
+  form.onkeydown = e => { if (e.key === 'Escape' && !e.defaultPrevented && !form.inert) close(); };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (!isOwner() || form.inert || save.disabled) return;
+    const agent_type = select.value;
+    const session = sessionVersion;
+    form.inert = true;
+    try {
+      const result = await api('admin_set_agent_type',{id,agent_type,expected_agent_type});
+      if (result?.id !== id || result.agent_type !== agent_type) throw new Error('agent type');
+      if (session !== sessionVersion || settingsView.route() !== 'agents') return;
+      if (form.isConnected) close();
+      await loadAgents();
+      notice(t("agentType.saved"));
+    } catch (error) {
+      if (!form.isConnected || session !== sessionVersion) return;
+      form.inert = false;
+      const stale = error.code === 'CONFLICT';
+      setUiLabel(feedback, () => stale ? t("agentType.stale") : explain(error));
+      if (stale) {
+        select.disabled = save.disabled = true;
+        void run(loadAgents);
+      }
+    }
+  };
+  validate();
+  form.append(label,cancel,save,hint,feedback);
+  actions.hidden = true;
+  line.append(form);
+  // The common renderer enhances newly mounted selects in a microtask.
+  requestAnimationFrame(() => {
+    if (form.isConnected) (form.querySelector('.rclv-select-trigger') || select).focus({preventScroll:true});
+  });
+}
+
 let roomKeySerial = 0, roomKeyState, roomKeyBusy = false;
 function roomKeyStatus(key, params) {
   setUiLabel($('room-key-status'), () => key ? t(key, params) : '');
@@ -6902,6 +7170,7 @@ function renderRoomKeyStatus(state) {
   permission.querySelector('[value="write"]').disabled = state.room_permission !== 'write';
   permission.value = state.key?.permission || 'read';
   $('room-key-revoke').hidden = !state.key;
+  $('room-key-issue').hidden = !connectionPolicy(people.person(),me).setup.has('http');
   setUiLabel($('room-key-issue'), () => t(state.key ? "roomKey.replace" : "roomKey.issue"));
   roomKeyStatus(state.key ? "roomKey.active" : "roomKey.none");
 }
@@ -6920,11 +7189,12 @@ async function loadRoomKey() {
 async function changeRoomKey(issue) {
   const state = roomKeyState;
   if (roomKeyBusy || !state || !isOwner() || people.selectedView() !== 'http' || settingsView.route() !== 'agents') return;
-  if (!$('room-key-issued').hidden) return;
+  if (!$('room-key-issued').hidden || (issue && !connectionPolicy(people.person(),me).setup.has('http'))) return;
   if (state.key && !await peopleConfirm.ask($(issue ? 'room-key-issue' : 'room-key-revoke'),
     t(issue ? "roomKey.replace" : "roomKey.revoke"), t("roomKey.title"),
     t(issue ? "roomKey.replacePrompt" : "roomKey.revokePrompt"), !issue)) return;
-  if (roomKeyBusy || state !== roomKeyState || people.selectedView() !== 'http' || !isOwner()) return;
+  if (roomKeyBusy || state !== roomKeyState || people.selectedView() !== 'http' || !isOwner() ||
+      (issue && !connectionPolicy(people.person(),me).setup.has('http'))) return;
   const sequence = ++roomKeySerial, session = sessionVersion;
   const {id, room_id} = state;
   const body = {id, room_id, expected_key_id: state.key?.key_id ?? null};
@@ -6989,7 +7259,8 @@ function installRemoteMcpKeys() {
     roomOptions.hidden = profile.value !== 'room';
     permission.querySelector('[value="write"]').disabled = chosen?.permission !== 'write';
     if (permission.value === 'write' && chosen?.permission !== 'write') permission.value = 'read';
-    issue.disabled = busy || !state || !issued.hidden || (profile.value === 'room' && !chosen) ||
+    issue.hidden = !connectionPolicy(people.person(),me).setup.has('remote');
+    issue.disabled = issue.hidden || busy || !state || !issued.hidden || (profile.value === 'room' && !chosen) ||
       (profile.value === 'inbox' && !state.inbox_available);
     revoke.hidden = !state?.key;
     revoke.disabled = busy || !issued.hidden;
@@ -7032,7 +7303,7 @@ function installRemoteMcpKeys() {
     if (before.key && !await peopleConfirm.ask(create ? issue : revoke,
       t(create ? "roomKey.replace" : "roomKey.revoke"), t("remoteMcp.title"),
       t(create ? "roomKey.replacePrompt" : "roomKey.revokePrompt"), !create)) return;
-    if (before !== state || !activePage() || busy || !issued.hidden) return;
+    if (before !== state || !activePage() || busy || !issued.hidden || (create && issue.disabled)) return;
     const seq = ++serial, session = sessionVersion;
     const body = { id:state.id, expected_key_id:state.key?.key_id ?? null };
     if (create) {
@@ -7135,9 +7406,9 @@ async function loadAgents() {
 
 $('add-agent').onsubmit = event => {
   event.preventDefault();
-  const id = $('agent-id').value.trim(), display_name = $('agent-name').value.trim();
-  if (id === 'boss' || !display_name) return notice(t("participants.agentIdInvalid"));
-  void run(() => manage('add', { id, display_name }), event.submitter);
+  const id = $('agent-id').value.trim(), display_name = $('agent-name').value.trim(), agent_type = $('agent-type').value;
+  if (id === 'boss' || !display_name || !Object.hasOwn(agentTypes,agent_type)) return notice(t("participants.agentIdInvalid"));
+  void run(() => manage('add', { id, display_name, agent_type }), event.submitter);
 };
 $('dismiss').onclick = clearToken;
 $('copy').onclick = async () => {
@@ -7419,6 +7690,7 @@ async function start() {
     if (session !== sessionVersion) return;
     if (!['owner', 'member'].includes(person?.role) || !person.id) throw new Error('session');
     me = person;
+    void webPush.reconcile();
     showControl(person);
     showBadge(isOwner() ? person.pending_count : 0, isOwner() ? person.management_pending_count ?? 0 : 0);
     appUpdate.observe(person.web_release);
@@ -7447,6 +7719,7 @@ async function start() {
     const target = reopen;
     reopen = undefined;
     if (target) await run(target.open);
+    await webPush.resolve();
     connectLive();
   } catch (e) {
     if (session !== sessionVersion) return;
@@ -7464,10 +7737,357 @@ const auth = bindPasskeys({
     if (me) endSession(() => t("auth.changedElsewhere"));
   }
 });
+// Human phone/desktop notifications. No permission prompt from rendering,
+// refresh or setup: PushManager.subscribe is called on the actual Enable press.
+const webPush = (() => {
+  const storageKey = 'rclv:web-push-device:v1';
+  const categories = ['mentions','replies','posts','approvals'];
+  const stateLabel = key => setUiLabel($('push-device-state'), () => t(key));
+  const tableToggle = $('table-push-enabled');
+  let config, settings, prepared, seen, requestId = 0, tableRequest = 0, busy = false, pending;
+  let tableState;
+  const binding = () => ({...viewer(),push_session:me.push_session});
+  const ticketOK = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  let repairing=false, observedPermission;
+  const serviceUrl=new URL('/push-sw.js',location.origin).href;
+  const accountOK=v=>typeof v==='string' && /^[a-f0-9]{64}$/.test(v);
+  function installation() {
+    try {
+      const saved=JSON.parse(localStorage.getItem(storageKey));
+      if (accountOK(saved?.account) && /^[a-f0-9]{32}$/.test(saved?.device)) return saved;
+    } catch {}
+  }
+  function storedDevice() {
+    const prior=installation();
+    return prior?.account===me?.push_account ? prior?.device : undefined;
+  }
+  function ensureDevice(account) {
+    if (!accountOK(account)) return;
+    try {
+      const prior=installation();
+      if (prior) return prior.account===account ? prior.device : undefined;
+      const device=Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2,'0')).join('');
+      localStorage.setItem(storageKey,JSON.stringify({account,device}));
+      return installation()?.device===device ? device : undefined;
+    } catch {}
+  }
+  function clearLocalDevice(prior) {
+    const saved=installation();
+    if (saved?.device===prior.device && saved.account===prior.account) localStorage.removeItem(storageKey);
+  }
+  const encoded = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')), c => c.charCodeAt(0));
+  const canRun = () => window.isSecureContext && 'Notification' in window &&
+    'serviceWorker' in navigator && 'PushManager' in window;
+  const homeRequired = () => (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) &&
+    navigator.standalone !== true && !matchMedia('(display-mode: standalone)').matches;
+  function keyMatches(sub, expected) {
+    const actual=sub?.options?.applicationServerKey;
+    if (!(actual instanceof ArrayBuffer) || !expected || actual.byteLength!==expected.length) return false;
+    return new Uint8Array(actual).every((byte,i)=>byte===expected[i]);
+  }
+  async function ownWorker() {
+    const sw=await navigator.serviceWorker.getRegistration('/');
+    if (!sw) return;
+    const workers = [sw.active, sw.waiting, sw.installing].filter(Boolean);
+    if (!workers.length || workers.some(worker => worker.scriptURL !== serviceUrl)) throw new Error('worker');
+    return sw;
+  }
+  async function closeLocalAlerts(sw) {
+    for (const item of await sw?.getNotifications() || []) {
+      if (item.tag.startsWith('rclv-notice')) item.close();
+    }
+  }
+  async function retireLocal(sw) {
+    const sub=await sw?.pushManager.getSubscription();
+    if (sub) {
+      await sub.unsubscribe();
+      if (await sw.pushManager.getSubscription()) throw new Error('subscription');
+    }
+    try { await closeLocalAlerts(sw); } catch {}
+  }
+  async function reconcile() {
+    const existing=installation();
+    if (!accountOK(me?.push_account) || !existing || existing.account===me.push_account) return true;
+    const account=me.push_account, session=sessionVersion, snapshot=binding();
+    const work=async()=>{
+      const same=()=>session===sessionVersion && account===me?.push_account;
+      const prior=installation();
+      if (!same()) return false;
+      if (!prior || prior.account===account) return true;
+      if (!('serviceWorker' in navigator)) return false;
+      try {
+        // Do not send the previous account's label, keys, or device ID.
+        await api('push_settings',{viewer:snapshot});
+        if (!same() || installation()?.device!==prior.device) return false;
+        await retireLocal(await ownWorker());
+        if (!same()) return false;
+        clearLocalDevice(prior);
+        return true;
+      } catch { return false; }
+    };
+    try {
+      return navigator.locks?.request ? await navigator.locks.request(storageKey,work) : await work();
+    } catch { return false; }
+  }
+
+  function controls(error) {
+    const enable=$('push-enable'), disable=$('push-disable');
+    enable.hidden=true; disable.hidden=!settings?.device_active;
+    repairing=false;
+    if (!settings) return;
+    observedPermission=canRun()?Notification.permission:undefined;
+    if (!settings.available || !config?.available) stateLabel('push.notConfigured');
+    else if (homeRequired()) stateLabel('push.installIos');
+    else if (!canRun()) stateLabel('push.unsupported');
+    else if (Notification.permission === 'denied') stateLabel('push.denied');
+    else if (!prepared) stateLabel(error || 'common.loading');
+    else if (seen && !keyMatches(seen,prepared.applicationServerKey)) {
+      repairing=true; enable.hidden=false; stateLabel('push.repairHint');
+    } else if (Notification.permission==='granted' && settings.device_active && seen) stateLabel('push.active');
+    else { stateLabel(error || 'push.off'); enable.hidden=false; }
+    setUiLabel($('push-enable-label'),()=>t(repairing?'push.repair':'push.enable'));
+    enable.disabled=disable.disabled=busy;
+  }
+  function formValues() { return Object.fromEntries(categories.map(k => [k,$('push-'+k).checked])); }
+  function updateForm(saved,keepDevice=true) {
+    settings={...saved,device_active:keepDevice ? settings?.device_active ?? false : saved.device_active};
+    for(const k of categories) $('push-'+k).checked=saved[k]===true;
+    $('push-approvals-row').hidden=!saved.can_approve;
+    $('push-approvals').disabled=!saved.can_approve;
+    $('push-preferences').hidden=false;
+    $('push-save').disabled=true;
+  }
+  async function load() {
+    const turn=++requestId, profile=me, session=sessionVersion;
+    const current=()=>turn===requestId && profile?.push_session===me?.push_session && session===sessionVersion &&
+      settingsView.route()==='settings-notifications';
+    prepared=seen=settings=config=undefined;
+    busy=false;
+    $('push-preferences').hidden=true;
+    $('push-enable').hidden=$('push-disable').hidden=true;
+    stateLabel('common.loading');
+    if (!profile || profile.push_supported!==true) return stateLabel('push.notConfigured');
+    const snapshot=binding();
+    try {
+      if (!await reconcile()) {
+        if (current()) stateLabel('push.failed');
+        return;
+      }
+      if (!current()) return;
+      const persisted=storedDevice();
+      const [saved,setup]=await Promise.all([
+        api('push_settings',{viewer:snapshot,...(persisted ? {device:persisted} : {})}),
+        fetch('/push/config',{cache:'no-store',credentials:'omit'}).then(r=>r.ok ? r.json() : {available:false}),
+      ]);
+      if(!current())return;
+      config=setup;
+      if(saved.device_active && persisted && canRun() && Notification.permission==='denied') {
+        await api('push_disconnect',{viewer:snapshot,device:persisted});
+        if(!current())return;
+        saved.device_active=false;
+      }
+      updateForm(saved,false);
+      controls();
+      if (!saved.available || !setup.available || homeRequired() || !canRun() ||
+          Notification.permission==='denied' || typeof setup.public_key!=='string') return;
+      // Ready before the click, so neither a fetch nor worker activation can
+      // consume the browser's transient user activation.
+      // Never replace a separately installed service worker at the same scope.
+      await ownWorker();
+      if (!current()) return;
+      await navigator.serviceWorker.register('/push-sw.js');
+      const sw=await navigator.serviceWorker.ready;
+      if (sw.active?.scriptURL!==serviceUrl) throw new Error('worker');
+      const subscription=await sw.pushManager.getSubscription();
+      if(!current())return;
+      const key=encoded(setup.public_key);
+      if(key.length!==65 || key[0]!==4) throw new Error('key');
+      prepared={sw,applicationServerKey:key};
+      seen=subscription;
+      controls();
+    } catch { if(current()) stateLabel('push.failed'); }
+  }
+  $('push-enable').onclick = event => {
+    if (!event.isTrusted || navigator.userActivation && !navigator.userActivation.isActive) return;
+    if (busy || !prepared || !settings?.available || !me || settingsView.route()!=='settings-notifications') return;
+    const session=sessionVersion, snapshot=binding(), turn=requestId, prior=seen;
+    const account=me.push_account, sw=prepared.sw, revision=settings.device_revision;
+    if (repairing) {
+      busy=true; controls();
+      void (async()=>{
+        try {
+          const device=storedDevice();
+          if(device) await api('push_disconnect',{viewer:snapshot,device});
+          if (session!==sessionVersion || snapshot.push_session!==me?.push_session) return;
+          await retireLocal(sw);
+          if (session===sessionVersion && turn===requestId) await load();
+        } catch {
+          if (session===sessionVersion && turn===requestId) {
+            busy=false; controls(); stateLabel('push.failed');
+          }
+        }
+      })();
+      return;
+    }
+    const device=ensureDevice(account);
+    if(!device) return stateLabel('push.failed');
+    let requested;
+    try {
+      requested=prior ? Promise.resolve(prior) :
+        prepared.sw.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:prepared.applicationServerKey});
+    } catch { stateLabel('push.failed'); return; }
+    busy=true; controls();
+    void (async () => {
+      try {
+        const sub=await requested;
+        if (session!==sessionVersion || turn!==requestId || snapshot.push_session!==me?.push_session || device!==storedDevice()) {
+          if (session===sessionVersion && turn===requestId) { busy=false; void load(); }
+          return;
+        }
+        if (Notification.permission!=='granted' || !keyMatches(sub,prepared.applicationServerKey)) {
+          seen=sub;
+          throw new Error('Browser did not confirm the subscription key');
+        }
+        const raw=sub.toJSON();
+        const r=await api('push_subscribe',{viewer:snapshot,device,device_revision:revision,vapid_key:config.public_key,subscription:{
+          endpoint:sub.endpoint,p256dh:raw.keys?.p256dh,auth:raw.keys?.auth,
+          expires:sub.expirationTime ?? null,
+        }});
+        if(r?.ok!==true)throw new Error('subscribe');
+        if (session===sessionVersion && turn===requestId) {
+          seen=sub; settings={...settings,device_active:true};
+        }
+      } catch {
+        // A browser subscription belongs to the origin, not this tab. A
+        // stale/aborted request must not unsubscribe another tab's device.
+        if (session===sessionVersion && turn===requestId) {
+          busy=false; controls('push.failed');
+        }
+        return;
+      }
+      if (session===sessionVersion && turn===requestId) { busy=false; controls(); }
+    })();
+  };
+  async function localOff() {
+    if (!canRun()) return;
+    try {
+      await closeLocalAlerts(await ownWorker());
+    } catch {}
+  }
+  $('push-disable').onclick = () => run(async () => {
+    if(busy || !me) return;
+    const session=sessionVersion, turn=requestId, device=storedDevice(), snapshot=binding();
+    busy=true; controls();
+    try {
+      if(device) await api('push_disconnect',{viewer:snapshot,device});
+      if(session===sessionVersion && snapshot.push_session===me?.push_session) await localOff();
+    }
+    finally {
+      if (session===sessionVersion && turn===requestId) await load();
+    }
+  });
+  $('push-preferences').oninput = () => {
+    $('push-save').disabled=!settings || categories.every(k=>$('push-'+k).checked===settings[k]);
+  };
+  $('push-preferences').onsubmit = e => {
+    e.preventDefault();
+    if(!settings || $('push-save').disabled || !me) return;
+    const turn=requestId, session=sessionVersion, args={viewer:binding(),revision:settings.revision,...formValues()};
+    $('push-save').disabled=true;
+    void run(async () => {
+      try {
+        const next=await api('push_preferences',args);
+        if (turn!==requestId || session!==sessionVersion) return;
+        updateForm(next);
+        setUiLabel($('push-preference-state'),()=>t('push.saved'));
+      } finally {
+        if (turn===requestId && session===sessionVersion) $('push-preferences').oninput();
+      }
+    });
+  };
+  function leave() {++requestId; prepared=seen=settings=config=undefined;}
+  function clearTable() {
+    ++tableRequest; tableState=undefined; tableToggle.disabled=true;
+    $('table-push-control').hidden=true;
+  }
+  async function loadTable() {
+    clearTable();
+    if (me?.push_supported!==true || !active || active.archive) return;
+    const view=active, turn=tableRequest, session=sessionVersion, snapshot=binding();
+    try {
+      const r=await api('push_table',{viewer:snapshot,room_id:view.id});
+      if(turn!==tableRequest || session!==sessionVersion || view!==active || typeof r.enabled!=='boolean') return;
+      tableState={view,snapshot,enabled:r.enabled}; tableToggle.checked=r.enabled;
+      tableToggle.disabled=false; $('table-push-control').hidden=false;
+    } catch {}
+  }
+  tableToggle.onchange = () => {
+    if(!tableState || tableState.view!==active) return;
+    const turn=tableRequest, state=tableState, enabled=tableToggle.checked;
+    tableToggle.disabled=true;
+    void run(async () => {
+      try {
+        const saved=await api('push_table',{viewer:state.snapshot,room_id:state.view.id,enabled,expected_enabled:state.enabled});
+        if(turn!==tableRequest || saved?.enabled!==enabled) return;
+        tableState={...state,enabled};
+      } finally {
+        if(turn===tableRequest) {
+          tableToggle.disabled=false; tableToggle.checked=tableState?.enabled===true;
+        }
+      }
+    });
+  };
+  async function resolve() {
+    if (!me || !ticketOK(pending)) return;
+    const ticket=pending, session=sessionVersion;
+    pending=undefined;
+    try {
+      const r=await api('push_open',{viewer:binding(),ticket});
+      if (session!==sessionVersion || !me) return;
+      if(r.page==='table') {
+        const room=rooms.find(rm=>rm.id===r.room_id);
+        if (!room || !Number.isSafeInteger(r.seq)) return;
+        if(management.open) clearManagement();
+        if($('room-drawer').open) $('room-drawer').dispatchEvent(new Event('cancel',{cancelable:true}));
+        await openRoom(room,r.seq);
+      } else if(r.page==='notices' && isOwner()) openInbox({currentTarget:$('bell')});
+    } catch(e) {
+      if (session===sessionVersion && me && e.status!==401) notice(t('push.linkExpired'));
+      if (e.status===401) pending=ticket;
+    }
+  }
+  function readLaunch() {
+    const launch=/^#push=([a-f0-9]{64})$/.exec(location.hash);
+    if (!launch) return;
+    pending=launch[1];
+    try { history.replaceState(history.state,'',location.pathname+location.search); } catch {}
+    void resolve();
+  }
+  if (typeof takePushLaunch === 'function') pending=takePushLaunch();
+  readLaunch();
+  window.addEventListener('hashchange',readLaunch);
+  navigator.serviceWorker?.addEventListener('message',e=>{
+    if(e.source?.scriptURL!==new URL('/push-sw.js',location.origin).href ||
+        e.data?.type!=='rclv.push.open' || !ticketOK(e.data.ticket)) return;
+    pending=e.data.ticket;
+    void resolve();
+  });
+  const checkPermission = () => {
+    if (!document.hidden && !busy && settingsView.route()==='settings-notifications' &&
+        canRun() && observedPermission!==Notification.permission) void load();
+  };
+  document.addEventListener('visibilitychange',checkPermission);
+  window.addEventListener('focus',checkPermission);
+  return {load,leave,loadTable,clearTable,resolve,reconcile,localOff,device:storedDevice,binding};
+})();
+
 $('logout').onclick = () => run(async () => {
   try {
-    const result = await api('logout');
+    const device=webPush.device();
+    const result = await api('logout',device && me?.push_session ? {push_device:device,viewer:webPush.binding()} : {});
     if (!result?.ok) throw new Error('logout');
+    void webPush.localOff();
     auth.changed();
     endSession();
   } catch {
@@ -7902,7 +8522,7 @@ function toolbarFrame(rect, source, x = 0, y = x) {
 function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark, entryTitle, mobile = phone, blocked, back, canBack } = {}) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const attached = anchor && anchorSheet(panel, anchor, origin);
-  let motion, dim, size, start, carried, closing = false, fold, fromTrigger = false, pressed;
+  let motion, dim, size, start, launch, closing = false, fold, fromTrigger = false, pressed;
   const contents = [];
   function clearContents() {
     for (const a of contents) a.cancel();
@@ -7910,8 +8530,8 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
   }
   function finishHandoff() {
     clearContents();
-    carried?.();
-    carried = null;
+    launch?.stop();
+    launch = null;
   }
   function fadeContentsIn() {
     const timing = { delay: 115, duration: 200, fill: 'backwards' };
@@ -7919,19 +8539,19 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
       if (!item.hidden) contents.push(item.animate({ opacity: [0, 1] }, timing));
     }
   }
-  function stageHandoff(duration) {
+  function stageHandoff(travel, unfold) {
     const timing = { fill: 'backwards', easing: 'cubic-bezier(.25,.55,.36,1)' };
-    // Leave the destination ink, grab handle and close controls visible.
-    // The heading is still a real focus/label target while its text fades in.
+    // The shell is clipped until the button has landed. The label stays a
+    // real modal name, and the handle and close control are not restaged.
     contents.push(entryTitle.animate({ opacity: [0, 1] },
-      { ...timing, delay: duration - 114, duration: 94 }));
+      { ...timing, delay: travel + unfold * .59, duration: 108 }));
     for (const item of panel.children) {
       if (item === grip || item.hidden) continue;
       // Do not turn a not-yet-painted field into a tappable/focusable target.
       contents.push(item.animate([
         { opacity: 0, visibility: 'hidden' },
         { opacity: 1, visibility: 'visible' }
-      ], { ...timing, delay: duration - 77, duration: 115 }));
+      ], { ...timing, delay: travel + unfold * .71, duration: 130 }));
     }
   }
   function fadeContentsOut() {
@@ -7956,7 +8576,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     panel.addEventListener('keydown', event => {
       // A hardware keyboard (or an assistive technology sending Tab) must
       // see the complete tab order before the default navigation happens.
-      if (event.key === 'Tab' && !closing) clearContents();
+      if (event.key === 'Tab' && !closing) finishHandoff();
     }, true);
     reduced.addEventListener('change', () => {
       if (!reduced.matches || closing) return;
@@ -7970,9 +8590,8 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     motion?.cancel();
     dim?.cancel();
     size?.cancel();
-    carried?.();
-    motion = dim = size = start = carried = null;
-    clearContents();
+    finishHandoff();
+    motion = dim = size = start = null;
     fromTrigger = false;
     pressed = null;
     closing = false;
@@ -7994,23 +8613,32 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     else if (fromBelow) fold = { translate: '0 ' + Math.ceil(panel.offsetHeight + 2) + 'px', scale: '1', opacity: 1 };
     else fold = { translate: '0 12px', scale: '.94', opacity: 0 };
     if (still()) return;
+    if (fromTrigger && entryTitle && keyboard) return;
     if (fromTrigger) {
-      // Let the paper and the travelling ink unfold together. Putting less
-      // growth in the first beat makes the motion visible, not just the ending.
+      const travel = attached ? 216 : 246, unfold = attached ? 340 : 370;
+      launch = entryTitle && window.RondclaveSurface?.launch?.(
+        panel.closest('dialog'), panel, source, sourceInk, mark, { travel, unfold,
+          settled: interrupted => {
+            launch = null;
+            if (interrupted) clearContents();
+          } });
+      if (launch) {
+        stageHandoff(travel, unfold);
+        dim = shade?.animate([
+          { opacity: 0 }, { opacity: .30, offset: travel / (travel + unfold) }, { opacity: 1 }
+        ], { duration: travel + unfold, fill: 'backwards', easing: 'ease-out' });
+        return;
+      }
+
+      // A non-icon control can still open this sheet, but has no ink to lift.
       const paper = getComputedStyle(panel).borderRadius;
-      const duration = (attached ? 320 : 360) * (entryTitle ? 1.2 : 1);
-      const unfold = entryTitle
-        ? { ...toolbarFrame(rect, source, .65, .43), easing: 'cubic-bezier(.26,.57,.32,1)' }
-        : { ...toolbarFrame(rect, source, .78, .52), easing: window.RondclaveSurface.easing };
+      const unfolding = { ...toolbarFrame(rect, source, .78, .52), easing: window.RondclaveSurface.easing };
       motion = panel.animate([
         { ...fold, opacity: .56, easing: 'cubic-bezier(.3,.27,.46,.75)' },
-        { ...unfold, opacity: 1, offset: .40 },
+        { ...unfolding, opacity: 1, offset: .40 },
         { translate: '0 0', scale: '1', borderRadius: paper, opacity: 1 }
-      ], { duration, fill: 'backwards' });
-      carried = window.RondclaveSurface.carry(panel.closest('dialog'), panel, sourceInk, mark, motion);
-      if (entryTitle) {
-        if (carried && !keyboard) stageHandoff(duration);
-      } else fadeContentsIn();
+      ], { duration: attached ? 320 : 360, fill: 'backwards' });
+      if (!entryTitle) fadeContentsIn();
     } else motion = panel.animate([
       { ...fold, easing: fromBelow ? 'cubic-bezier(.23,.72,.27,1)' : 'cubic-bezier(.22,.77,.24,1)' },
       { translate: '0 0', scale: '1', opacity: 1 }
@@ -8018,7 +8646,9 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     dim = shade?.animate({ opacity: [0, 1] }, { duration: 230, easing: 'ease-out' });
   }
   function resize(from) {
-    if (!from || closing || start?.drag || still()) return;
+    // The clipped entrance follows the actual header and final surface.
+    // Do not run a second, competing height animation as notices arrive.
+    if (!from || launch || closing || start?.drag || still()) return;
     size?.cancel();
     const to = panel.offsetHeight;
     if (Math.abs(from - to) < 8) return;
@@ -8035,15 +8665,26 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     if (closing) return;
     if (still()) { reset(); return done(); }
     closing = true;
-    carried?.();
-    carried = null;
     const y = start?.dy || 0;
     const current = presented();
     const alpha = shade ? getComputedStyle(shade).opacity : 1;
-    motion?.cancel();
-    dim?.cancel();
     const trigger = origin?.()?.getBoundingClientRect();
     const target = fromTrigger && (trigger?.width ? trigger : pressed);
+    motion?.cancel();
+    dim?.cancel();
+    if (launch?.flying && !y) {
+      // Before the paper appears, take only the released button back.
+      const duration = attached ? 155 : 185;
+      motion = launch.retreat(target, duration);
+      dim = shade?.animate({ opacity: [alpha, 0] }, { duration, fill: 'forwards' });
+      motion.onfinish = () => { reset(); done(); };
+      return;
+    }
+    if (launch) {
+      current.clipPath = panel.style.clipPath;
+      launch.stop();
+      launch = null;
+    }
     let end;
     if (target?.width && (!attached || !y)) {
       // Re-measure after a resize, keyboard change or search collapse.
@@ -8059,6 +8700,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
     } else if (mobile.matches) {
       end = { translate: '0 ' + Math.ceil(panel.offsetHeight + 4) + 'px', scale: '1', opacity: 1 };
     } else end = fold || { translate: '0 32px', scale: '.95', opacity: 0 };
+    if (current.clipPath) end.clipPath = 'inset(0 round 50%)';
     const duration = y ? Math.max(105, 232 * (1 - y / panel.offsetHeight)) : attached ? 190 : 246;
     const options = { duration, easing: 'cubic-bezier(.4,0,.74,.56)', fill: 'forwards' };
     motion = panel.animate([current, end], options);
@@ -8135,9 +8777,7 @@ function sheetMotion(panel, grip, dismiss, { scroll, shade, origin, anchor, mark
       start.offsetX = pixels(x, panel.offsetWidth);
       start.offset = pixels(y, panel.offsetHeight);
       panel.style.scale = visual.scale;
-      carried?.();
-      carried = null;
-      clearContents();
+      finishHandoff();
       motion?.cancel();
       dim?.cancel();
       size?.cancel();

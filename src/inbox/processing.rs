@@ -220,14 +220,22 @@ impl Call<'_> {
     // generic claim API has no way to choose an arbitrary lower bound.
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn claim_bound(&self, id: &str, run: &str, room: &V, after: i64) -> Result<Reply> {
+        self.claim_pinned(id, run, room, after, None)
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn claim_pinned(&self, id: &str, run: &str, room: &V, after: i64,
+        batch: Option<&str>) -> Result<Reply> {
         let state = self.state()?;
         let epoch = &state["epoch"];
         self.check_write(id, &json!({"epoch":epoch}), &state)?;
         let now = self.db.inbox_host().ok_or(DB)?.now_ms;
         let mut cost = 0;
+        let mut args = json!({"run_id":run,"room_id":room});
+        if let Some(batch) = batch { args["batch_id"] = json!(batch); }
         let data = self.claim(
             id,
-            &json!({"run_id":run,"room_id":room}),
+            &args,
             epoch,
             now,
             ClaimMode::BoundAfter(after),

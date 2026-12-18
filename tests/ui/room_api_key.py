@@ -76,7 +76,7 @@ def run(cloud):
         errors=[]
         page.on("pageerror",lambda e:errors.append(str(e)))
         e2e.use_session(setup_owner(page,e2e.origin,setup))
-        a=own(page,"admin_add",{"id":"scope-fixture","display_name":"Scoped AI"})["token"]
+        a=own(page,"admin_add",{"id":"scope-fixture","display_name":"Scoped AI","agent_type":"other"})["token"]
         room=own(page,"chat_create_room",{"name":"Scoped room","client_room_id":"scoped"})["id"]
         other=own(page,"chat_create_room",{"name":"Other room","client_room_id":"other"})["id"]
         for r in [room,other]:

@@ -6,7 +6,7 @@ mod dispatch;
 mod processing;
 mod webhook;
 
-pub const INBOX_SCHEMA: &str = include_str!("inbox.sql");
+pub const INBOX_SCHEMA: &str = concat!(include_str!("inbox.sql"),include_str!("push.sql"));
 
 #[derive(Clone, Copy)]
 pub struct InboxHost {
@@ -250,14 +250,23 @@ impl Call<'_> {
         let now = host.now_ms;
         let sender = &msg["author"]["id"];
         let mentions = msg["mentions"].as_array().ok_or(DB)?;
+        // The operator-approved synthetic marker belongs only to its
+        // ephemeral pilot. Other chat messages keep the normal fanout.
+        #[cfg(any(test, target_arch = "wasm32"))]
+        let target = match self.db.gadget_send_scope() {
+            Some(scope) => self.pilot_only_recipient(scope, msg, mentions)?,
+            None => None,
+        };
+        #[cfg(not(any(test, target_arch = "wasm32")))]
+        let target: Option<&str> = None;
         let channels = self.db.query(
             "SELECT c.channel_id,c.agent_id,c.watch_epoch,c.idle_until,g.ai_mentions,t.batch_delay_s,h.role AS sender_role
              FROM inbox_channels c JOIN inbox_agents g ON g.agent_id=c.agent_id
              JOIN room_access a ON a.viewer=c.agent_id AND a.room_id=c.room_id
              JOIN membership h ON h.id=?
              LEFT JOIN inbox_timing t ON t.agent_id=c.agent_id
-             WHERE c.room_id=? AND a.role='agent' AND a.since_seq<?",
-            json!([sender,msg["room_id"],msg["seq"]]),
+             WHERE c.room_id=? AND a.role='agent' AND a.since_seq<? AND (?4 IS NULL OR c.agent_id=?4)",
+            json!([sender,msg["room_id"],msg["seq"],target]),
         )?;
         for c in channels {
             let own = sender == &c["agent_id"];

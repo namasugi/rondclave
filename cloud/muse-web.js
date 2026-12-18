@@ -14,6 +14,15 @@ export const SERVICE_CLIENT = "muse_web_v2";
 export const SERVICE_PROBE = "muse_web_probe_v2";
 export const isService = auth => [SERVICE_OWNER, SERVICE_CLIENT, SERVICE_PROBE].includes(auth);
 export const MUSE_ABI = "X-Rondclave-Muse-ABI";
+export const REGULAR_ROOT = "/connectors/muse/regular/";
+
+export function museRegularTarget(env) {
+  const agent=env.RCLV_MUSE_REGULAR_AGENT;
+  if (env.RCLV_MUSE_REGULAR!=="1" || !validAgent(agent) || agent===env.RCLV_MUSE_WEB_AGENT ||
+      (typeof env.RCLV_INBOX_MCP==="string" && env.RCLV_INBOX_MCP.split(":")[1]===agent) ||
+      (Array.isArray(env.INBOX_WAKE_AGENTS) && env.INBOX_WAKE_AGENTS.includes(agent))) return null;
+  return {agent,room:null};
+}
 
 // Host policy, not a caller argument. Require a dedicated identity, not an
 // implicit choice of whichever polling agent happens to be listed first.
@@ -50,7 +59,13 @@ export async function museWeb(req, url, headers, readCookie, parse, execute) {
   const send = (status,code,extra={}) =>
     Response.json({error:{code}}, {status,headers:{...headers,...extra}});
   const unauthorized = () => send(401,"UNAUTHORIZED",{"WWW-Authenticate":'Bearer realm="Rondclave Muse"'});
-  const route=routes.get(url.pathname);
+  const regular=url.pathname.startsWith(REGULAR_ROOT);
+  const path=regular?"/connectors/muse/"+url.pathname.slice(REGULAR_ROOT.length):url.pathname;
+  const route=regular && path==="/connectors/muse/v2/confirm-invitation"
+    ? [SERVICE_CLIENT,["POST"],"confirm_invitation"]
+    : regular && path==="/connectors/muse/v2/owner/register-connection"
+      ? [SERVICE_OWNER,["POST"],"register_connection"]
+      : (!regular || path.startsWith("/connectors/muse/v2/")) ? routes.get(path) : null;
   if (!route) return send(404,"NOT_FOUND");
   const [auth,methods,op]=route;
   const service=isService(auth);

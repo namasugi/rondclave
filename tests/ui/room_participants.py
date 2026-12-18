@@ -36,7 +36,7 @@ def run(cloud, webkit):
             post(owner, "admin_revoke", id="bot")  # Native test fixture account.
         lobby = post(owner, "chat_create_room", name="広間", visibility="open", client_room_id="open")["id"]
         room = post(owner, "chat_create_room", name="別室", client_room_id="private")["id"]
-        silent = post(owner, "admin_add", id="silent", display_name="灯台")["token"]
+        silent = post(owner, "admin_add", id="silent", display_name="灯台", kind="muse", agent_type="claude_duet")["token"]
         post(owner, "admin_add", id="outside", display_name="別のAI")
         post(owner, "admin_add", id="former", display_name="停止済み")
         post(owner, "admin_grant", room_id=room, id="silent", permission="read")
@@ -48,7 +48,13 @@ def run(cloud, webkit):
         post(owner, "admin_grant", room_id=room, id=member, permission="read")
         people = post(reader, "chat_participants", room_id=room)
         assert {p["id"] for p in people} == {"boss", member, "silent"}
-        assert all(set(p) == {"id", "handle", "display_name", "role", "kind", "avatar_version"} for p in people)
+        profile_fields = {"id", "handle", "display_name", "role", "kind", "avatar_version"}
+        for p in people:
+            if p["id"] == "silent":
+                assert set(p) == profile_fields | {"agent_type"}
+                assert p["agent_type"] == "claude_duet" and p["kind"] == "muse"
+            else:
+                assert set(p) == profile_fields
         assert e2e.post("chat_participants", {"room_id": room}, agent=silent) == people
         if webkit:
             # Both cookie jars came from the Hub's real passkey/approval flow.
@@ -87,6 +93,10 @@ def run(cloud, webkit):
         expect(roster.locator(".participant-role")).to_have_text(["オーナー", "メンバー", "AI"])
         expect(roster.locator('[data-role="member"] bdi')).to_have_text("@" + member)
         expect(roster.locator('[data-role="agent"] strong')).to_have_text("灯台")
+        badge = roster.locator('.people-agent-type')
+        expect(badge).to_have_count(1)
+        expect(badge).to_have_text("Claude Duet")
+        expect(badge.locator("use")).to_have_attribute("href", "#agent-type-claude_duet")
         assert panel.evaluate("p => p.scrollWidth <= p.clientWidth + 1")
 
         # A shared reader need not get a socket hint for someone else's grant.

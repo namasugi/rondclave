@@ -2,6 +2,8 @@ import { createSignal, flush, For, Show } from "solid-js";
 import { render } from "@solidjs/web";
 import { dateTime, locale, quantity, t, type MessageKey } from "./i18n";
 
+import { agentTypeGlyph, agentTypeLabel } from "./agent-type";
+
 type RoomRole = "owner" | "member" | "agent";
 
 // Exact room-scoped Hub roster shape. This view never accepts the global
@@ -12,6 +14,7 @@ interface Participant {
   display_name: string;
   role: RoomRole;
   kind: string;
+  agent_type?: string; // present only on an eligible AI seat
   avatar_version: string | null;
 }
 
@@ -62,6 +65,9 @@ function RoomParticipant(props: Pick<RoomInfoActions, "avatar" | "edit"> & {
           <span class="participant-meta">
             <bdi class={address().length > 17 ? "member-id" : undefined} title={address()}>{address()}</bdi>
             <span class="participant-role" hidden={person().role === "owner" && person().display_name === t("common.owner")}>{t(labels[person().role])}</span>
+            <Show when={person().role === "agent"}>
+              <span class="people-agent-type"><Glyph name={agentTypeGlyph(person().agent_type)} /><span>{agentTypeLabel(person().agent_type)}</span></span>
+            </Show>
           </span>
         </span>
         <Show when={props.viewerId() != null && props.viewerId() !== person().id && (person().role === "member" || person().role === "agent")}>
@@ -117,6 +123,11 @@ function RoomInfo(props: RoomInfoActions & {
             <bdi id="context-author">{props.author()}</bdi><span hidden={!props.room()}>{dateLabel()[0]}<span id="context-date">{createdOn()}</span>{dateLabel()[1]}</span>
           </div>
         </div>
+        <div id="table-push-control" hidden>
+          <label class="row" for="table-push-enabled">
+            <Glyph name="bell-icon" />{t("push.table")}<input id="table-push-enabled" type="checkbox" role="switch" disabled />
+          </label>
+        </div>
         <section id="room-people" aria-labelledby="participant-heading">
           <div class="row speaker-head">
             <h2 id="participant-heading">{t("settings.participants")}</h2>
@@ -127,6 +138,7 @@ function RoomInfo(props: RoomInfoActions & {
           </div>
           <p id="participant-change" role="status"></p>
           <div id="room-invitation" role="region" aria-label={t("room.inviteHere")} hidden>
+            <div id="room-muse-seat" class="seat-disclosure" hidden tabindex={-1} role="group" aria-label="Muse"></div>
             <input type="search" id="seat-search" placeholder={t("room.searchPeople")} aria-label={t("room.searchInvitees")} autocomplete="off" hidden />
             <p id="seat-feedback" role="status"></p>
             <ul id="seats" aria-label={t("room.inviteeList")} role="list"></ul>
