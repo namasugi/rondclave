@@ -1507,3 +1507,6 @@ mod management;
 
 #[path = "access/room_key.rs"]
 mod room_key;
+
+#[path = "access/browser_delta.rs"]
+mod browser_delta;

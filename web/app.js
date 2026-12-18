@@ -49,6 +49,14 @@ let me, control, active, createAttempt, timer;
 let controlVersion = 0, controlBusy = false, controlKnown = false, requestedPause;
 let creating = false, pageVersion = 0;
 let rooms = [], syncVersion = 0, rosterVersion = 0;
+let roomsRevision, watchState, deltaEnabled = false, hintTransport, passkeyRekey;
+let passkeyEpoch = 0;
+const liveProtocol = res => {
+  const declared = res.headers.get('X-Rondclave-Live');
+  return ['3-ws','3-sse','hints-ws','hints-sse'].includes(declared) ? declared : null;
+};
+const hintFor = protocol => protocol?.endsWith('-sse') ? 'sse' : protocol?.endsWith('-ws') ? 'ws' : undefined;
+const canStream = init => init?.live_protocol === '3-sse' || init?.live_protocol === '3-ws';
 
 function releaseFrom(value) {
   if (typeof value === 'string') {
@@ -238,6 +246,7 @@ function notice(text) {
 const errors = {
   UNAUTHORIZED: "error.unauthorized",
   REAUTH_REQUIRED: "error.reauthRequired",
+  PASSKEY_SAVING: "security.savingPasskey",
   STORAGE_FULL: "error.storageFull",
   FORBIDDEN: "error.forbidden",
   RATE_LIMITED: "error.rateLimited",
@@ -310,9 +319,19 @@ function acceptScreenKey(result, enabled) {
 }
 
 function api(op, data = {}) { return request('/api/' + op, data); }
-async function request(path, data, { checkSessionOnDenied = false } = {}) {
+async function request(path, data, { checkSessionOnDenied = false, rekey } = {}) {
+  // Even requests started during a rotation could carry the *old* cookie.
+  // Refuse ordinary actions before fetch; don't queue/replay them later.
+  if ((passkeyRekey || rekey) && (rekey !== passkeyRekey ||
+      !['/auth/finish', '/api/chat_whoami'].includes(path))) {
+    throw Object.assign(new Error(t("security.savingPasskey")), { code: 'PASSKEY_SAVING' });
+  }
   const session = sessionVersion;
   const proof = screenKey;
+  const passkey = passkeyEpoch;
+  const sessionRead = path === '/api/browser_sync' || path === '/api/chat_whoami';
+  const stale = () => session !== sessionVersion || proof !== screenKey ||
+    (sessionRead && passkey !== passkeyEpoch);
   if (changingLock && path !== '/api/session_lock') throw new Error('rekey');
   const headers = { 'Content-Type': 'application/json' };
   if (proof && !path.startsWith('/auth/sso/')) headers['X-Rondclave-Screen'] = proof;
@@ -325,20 +344,23 @@ async function request(path, data, { checkSessionOnDenied = false } = {}) {
       method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
       headers, body: JSON.stringify(data), signal: abort.signal
     });
-    if (session !== sessionVersion || proof !== screenKey) throw new Error('expired');
+    // The result of a request sent with the pre-enrollment credential
+    // cannot settle the replacement session. Ordinary requests still get
+    // a rejection; only a current-credential 401 can sign this tab out.
+    if (stale() || (res.status === 401 && passkey !== passkeyEpoch)) throw new Error('expired');
     if (res.status === 401 && me) {
       // A failed assertion/attestation can be refused independently of the
       // signed-in session. Probe the session before closing Settings/drafts.
       if (checkSessionOnDenied) {
-        await api('chat_whoami');
-        if (session !== sessionVersion || proof !== screenKey) throw new Error('expired');
+        await request('/api/chat_whoami', {}, { rekey });
+        if (stale() || passkey !== passkeyEpoch) throw new Error('expired');
       } else {
         endSession(() => t("auth.sessionExpired"));
         throw new Error('expired');
       }
     }
     const out = await res.json();
-    if (session !== sessionVersion || proof !== screenKey) throw new Error('expired');
+    if (stale()) throw new Error('expired');
     if (!res.ok || out?.error) {
       const code = out?.error?.code;
       if ((data?.cache || data?.viewer) && (res.status === 403 || res.status === 404 || code === 'ACCESS_CHANGED')) {
@@ -351,7 +373,9 @@ async function request(path, data, { checkSessionOnDenied = false } = {}) {
           roomManagement.reset();
           discardAccess(rooms, true);
           rooms = [];
+          roomsRevision = watchState = undefined;
           drawRooms();
+          if (deltaEnabled) { stopDelta(); retryDelta(0); }
         } else dropCache();
         invalidate(0);
       }
@@ -363,6 +387,10 @@ async function request(path, data, { checkSessionOnDenied = false } = {}) {
     }
     if (path === '/api/chat_whoami' && out && typeof out === 'object') {
       out.web_release = releaseFrom(res.headers.get('X-Rondclave-Release'));
+      out.hint_transport = hintFor(liveProtocol(res));
+    } else if (path === '/api/browser_sync' && out?.person) {
+      out.person.web_release = releaseFrom(res.headers.get('X-Rondclave-Release'));
+      out.live_protocol = liveProtocol(res);
     }
     return out;
   } finally { clearTimeout(timeout); requests.delete(abort); }
@@ -936,6 +964,7 @@ function navigate(next, room, seq, { keepDrawer = false } = {}) {
   chatShell.show(next);
   if (!stayInDrawer && phone.matches && next !== 'welcome' && !$('create').hidden) editRoom(false);
   drawRooms();
+  if (next !== 'room' && deltaEnabled) scheduleDeltaScope();
   if (next === 'search') $('query').focus();
   else if (fromDrawer && next !== 'room') $(next).querySelector('h1').focus({ preventScroll: true });
 }
@@ -1052,6 +1081,9 @@ function endSession(message) {
   clearInbox();
   clearManagement();
   stopLive();
+  deltaEnabled = false;
+  hintTransport = undefined;
+  passkeyRekey = undefined;
   screenKey = '';
   dropCache();
   ++sessionVersion;
@@ -1073,6 +1105,7 @@ function endSession(message) {
   controlBusy = controlKnown = creating = false;
   drafts.clear();
   rooms = [];
+  roomsRevision = watchState = undefined;
   clearNotice();
   controlNote('');
   peopleConfirm.reset();
@@ -1118,13 +1151,17 @@ function returnTarget() {
       const loading = openRoom(room);
       const view = active;
       await loading;
-      // A new signed-in session, room list and authorized page are required.
-      // Don't replace anything the user started typing during a slow read.
-      if (session !== sessionVersion || !sameViewer() || !view?.loaded || view !== active ||
-          view.id !== roomId || !canWrite(view.room) || view.draft.sending || view.draft.attempt ||
-          $('body').value || !text) return;
-      $('body').value = text;
-      updateComposer();
+      function restoreDraft() {
+        // The new signed-in viewer and its authoritative scoped page must
+        // both be current. Never replace what the user typed meanwhile.
+        if (session !== sessionVersion || !sameViewer() || !view?.loaded || view !== active ||
+            view.id !== roomId || !canWrite(view.room) || view.draft.sending || view.draft.attempt ||
+            $('body').value || !text) return;
+        $('body').value = text;
+        updateComposer();
+      }
+      if (deltaEnabled && view && !view.loaded && view===active) view.afterBaseline=restoreDraft;
+      else restoreDraft();
     }
   };
 }
@@ -2236,7 +2273,7 @@ $('create').onsubmit = event => {
     drawRooms();
     if (pageVersion === origin) await roomDrawer.select(room);
     else notice(t("room.created"));
-    await refresh();
+    if (!deltaEnabled) await refresh();
   });
 };
 
@@ -2305,26 +2342,30 @@ async function participants(force = false, room_id = active?.id) {
     throw error;
   }
   if (current()) {
-    if (room_id && !$('room-info').hidden && (!$('room-participants').childElementCount ||
-        rosterRoom !== room_id || JSON.stringify(people) !== JSON.stringify(roster))) {
-      renderRoomParticipants(people);
-    }
-    roster = people;
-    rosterRoom = room_id;
-    rosterAt = Date.now();
-    syncProfiles(people);
-    if (active) syncDisplayNames(active, people);
+    acceptParticipants(people, room_id);
   }
   return people;
 }
+function acceptParticipants(people, room_id) {
+  if (room_id && !$('room-info').hidden && (!$('room-participants').childElementCount ||
+      rosterRoom !== room_id || JSON.stringify(people) !== JSON.stringify(roster))) {
+    renderRoomParticipants(people);
+  }
+  roster = people;
+  rosterRoom = room_id;
+  rosterAt = Date.now();
+  syncProfiles(people);
+  if (active) syncDisplayNames(active, people);
+}
 // A name change doesn't add a message. Update existing labels in place so it
 // never interrupts a draft, closes a menu or resets the reader's position.
-function syncDisplayNames(view, people) {
+function syncDisplayNames(view, people, subset) {
   const old = view.names, previous = view.handles;
-  const names = new Map(people.map(p => [p.id, p.display_name]));
-  const handles = new Map(people.map(p => [p.id, publicID(p)]));
-  if (old?.size === names.size && people.every(p => old.get(p.id) === p.display_name &&
-      previous?.get(p.id) === publicID(p))) return;
+  const names = new Map(subset ? old : []), handles = new Map(subset ? previous : []);
+  if (subset) for (const id of subset) { names.delete(id); handles.delete(id); }
+  for (const p of people) { names.set(p.id, p.display_name); handles.set(p.id, publicID(p)); }
+  if (old?.size === names.size && [...names].every(([id, name]) => old.get(id) === name &&
+      previous?.get(id) === handles.get(id))) return;
   view.names = names;
   view.handles = handles;
   for (const label of all('[data-handle-id]')) {
@@ -4620,7 +4661,9 @@ async function syncReads(view) {
   if (view !== active || view.archive || !view.loaded || !visible() || document.visibilityState !== 'visible' ||
       chatShell.page() !== 'room' || roomInfo.visible || document.querySelector('dialog[open]')) return;
   if (view.reading) { view.checkAgain = true; return; }
-  const seqs = exposedPosts(view);
+  // Real exposures still write via chat_seen. Already acknowledged peers
+  // and own read counts are reconciled without writes in browser_sync.
+  const seqs = exposedPosts(view).filter(seq => !view.receipts.has(seq));
   if (!seqs.length) return;
   view.reading = true;
   try {
@@ -4867,11 +4910,12 @@ async function openRoom(room, seq, options) {
     reacting: new Set(), deleting: new Set(), reactionVersion: 0,
     historical: !!seq, following: !seq, target: seq, loading: true, loaded: false, last: 0, marked: 0
   };
+  if (deltaEnabled) scheduleDeltaScope();
   drawRooms();
   updateRoomMeta(room);
   revealRoomTitle();
   $('room-info').scrollTop = 0;
-  if (!archive) loadRoomParticipants();
+  if (!archive && !deltaEnabled) loadRoomParticipants();
   $('archive-return').hidden = !archive;
   $('open-drawer').hidden = !!archive;
   $('peek-mobile').hidden = !!archive;
@@ -4886,6 +4930,13 @@ async function openRoom(room, seq, options) {
   drawFiles(view.draft);
   $('older').hidden = $('newer').hidden = $('read-all').hidden = $('latest').hidden = true;
   updateComposer();
+  if (deltaEnabled && !seq && !archive) {
+    // A normal room selection uses the same authenticated connection's
+    // fresh scoped baseline, not a separate chat_read request.
+    view.loading = false;
+    scheduleDeltaScope();
+    return;
+  }
   let res;
   try {
     res = await readRoomPage(view, { before_seq: seq ? seq + 1 : undefined });
@@ -4901,6 +4952,7 @@ async function openRoom(room, seq, options) {
   renderWindow(view, res.messages);
   view.loaded = true;
   view.box = feedBox();
+  if (deltaEnabled) scheduleDeltaScope();
   if (seq) focusPost(seq);
   else {
     $('feed').scrollTop = $('feed').scrollHeight;
@@ -5145,6 +5197,10 @@ $('composer').onsubmit = e => {
     }
     // A confirmed send is never retried just because a subsequent read failed.
     try {
+      if (deltaEnabled) {
+        if (active === view) acceptDeltaMessage(view, sent);
+        return;
+      }
       if (active === view && view.last < sent.seq) await openRoom(view.room);
       if (active?.id === view.id && !active.loaded) return notice(t("message.sentNeedsReload"));
       await refresh();
@@ -5192,7 +5248,7 @@ window.addEventListener('storage', event => {
 });
 
 lockControl.onchange = async () => {
-  if (!me || changingLock) return renderLock();
+  if (!me || changingLock || passkeyRekey) return renderLock();
   const enabled = lockControl.value === 'on';
   if (enabled === lockEnabled) return;
   if (enabled && (!isSecureContext || !window.PublicKeyCredential || !navigator.credentials)) {
@@ -5258,7 +5314,8 @@ async function loadKeys() {
       return row;
     });
     $('key-list').replaceChildren(...nodes);
-  } catch {
+  } catch (error) {
+    if (error.code === 'PASSKEY_SAVING') return;
     if (version === keyVersion && settingsView.route() === 'settings-security') {
       $('key-list').replaceChildren(el('p', 'danger', t("security.passkeysUnavailable")));
     }
@@ -6983,7 +7040,7 @@ function discardAccess(removed, changed = false) {
   }
   $('results').replaceChildren();
   $('search-info').textContent = '';
-  if (active && !removed.some(room => room.id === active.id)) return;
+  if (active && !changed && !removed.some(room => room.id === active.id)) return;
   if (active) {
     // The transcript must disappear, but it is behind the sidebar during
     // room actions. Keep that surface mounted and usable.
@@ -7590,21 +7647,144 @@ function refresh() {
   refreshTail = next.catch(() => {});
   return next;
 }
+// Everything here is an observation, not authorization. Cap normal retained
+// windows, keep deleted references across drafts, and request a full roster
+// only when the Room Info surface is actually open.
+function syncWatch(view) {
+  const tracked = new Set(), visible = [], receipts = [], people = new Set();
+  const add = seq => { if (Number.isSafeInteger(seq) && seq > 0) tracked.add(seq); };
+  const person = p => { if (p?.id && /^[a-z0-9_-]{1,48}$/i.test(p.id)) people.add(p.id); };
+  for (const draft of drafts.values()) add((draft.reply || draft.quote)?.seq);
+  for (const hit of [...$('results').children, ...$('sidebar-results').children]) add(Number(hit.dataset.seq));
+  const full = !!(view && !view.archive && roomInfo.visible);
+  if (view?.loaded && !view.archive) {
+    const bounds = $('feed').getBoundingClientRect();
+    if ($('media-viewer')?.open) add(view.previewSeq);
+    person({ id:view.room.created_by });
+    person(me);
+    for (const msg of view.entries.values()) {
+      if (msg.kind === 'deleted') continue;
+      add(msg.seq);
+      if (!msg.reference?.deleted) add(msg.reference?.seq);
+      person(msg.author);
+      if (!msg.reference?.deleted) person(msg.reference?.author);
+      const region = $('msg-' + msg.seq)?.getBoundingClientRect();
+      if (!region || region.bottom <= bounds.top || region.top >= bounds.bottom) continue;
+      visible.push(msg.seq);
+      if (msg.author.id === me.id) receipts.push(msg.seq);
+      for (const reaction of msg.reactions || []) for (const user of reaction.users) person(user);
+    }
+  }
+  if (!view && !tracked.size) return;
+  const inView = new Set(visible), forHidden = [...tracked].filter(seq => !inView.has(seq));
+  // Existing limits allow unusually many saved drafts or participants; in
+  // that case only the overflow still uses isolated authorized reads.
+  const included = forHidden.slice(0, 512 - visible.length);
+  const subjects = [...people];
+  const watch = { room_id:view?.id, archive_version:view?.archive?.version,
+    tracked:[...visible,...included].sort((a,b) => a-b), visible:visible.sort((a,b) => a-b),
+    receipts:receipts.sort((a,b) => a-b), people:full ? [] : subjects.slice(0,300).sort(), roster:full };
+  if (watchState && watchState.view === view) watch.revision = watchState.revision;
+  return { watch, overflow:forHidden.slice(included.length), profileOverflow:!full&&subjects.length>300,
+    view, reactionVersion:view?.reactionVersion, rosterGeneration, pageVersion };
+}
+function syncReceiptCounts(view, counts) {
+  for (const [seq,n] of Object.entries(counts ?? {})) {
+    const msg = view.entries.get(Number(seq));
+    if (msg?.author.id !== me?.id || msg.kind !== 'text' || !Number.isSafeInteger(n) || n < 0) continue;
+    const label = $('msg-' + seq)?.querySelector('.read-count');
+    view.receipts.set(Number(seq), n);
+    if (label) { const text = receiptLabel(n); if (label.textContent !== text) label.textContent = text; }
+  }
+}
+async function applySyncWatch(data, snapshot) {
+  if (!data || !snapshot || active !== snapshot.view || pageVersion !== snapshot.pageVersion ||
+      !/^[a-f0-9]{64}$/.test(data.revision) || (data.data === null && data.revision !== snapshot.watch.revision)) return;
+  const view = snapshot.view, pane = data.data;
+  let applyRevision = true;
+  if (pane) {
+    if (!Array.isArray(pane.unavailable)) throw new Error('watch');
+    applyDeletions(new Set(pane.unavailable));
+    if (view && !view.archive) {
+      if (view.reactionVersion === snapshot.reactionVersion && !view.reacting.size) {
+        const updates = pane.reactions_overflow && !deltaEnabled ? await readReactions(snapshot.watch.visible.filter(seq =>
+          !pane.unavailable.includes(seq))) : pane.reactions || [];
+        if (active === view && view.reactionVersion === snapshot.reactionVersion) for (const item of updates) {
+          const msg = view.entries.get(item.seq);
+          if (!msg || msg.kind === 'deleted' || JSON.stringify(item.reactions) === JSON.stringify(msg.reactions)) continue;
+          msg.reactions = item.reactions;
+          updateReactions(view, msg);
+        }
+      } else {
+        // A local reaction won the race. Do not acknowledge the server's
+        // revision as applied to this view; the next hint reconciles it.
+        applyRevision = false;
+      }
+      if (active !== view) return;
+      syncReceiptCounts(view, pane.receipts);
+      if (rosterGeneration !== snapshot.rosterGeneration) applyRevision = false;
+      else if (pane.roster_overflow || snapshot.profileOverflow) {
+        if (!deltaEnabled) void participants(true, view.id).catch(() => {});
+      }
+      else if (Array.isArray(pane.people)) {
+        if (snapshot.watch.roster && roomInfo.visible) acceptParticipants(pane.people, view.id);
+        else if (!snapshot.watch.roster) {
+          const present = new Set(pane.people.map(p => p.id));
+          for (const id of snapshot.watch.people) if (!present.has(id)) invalidateProfile(id);
+          for (const p of pane.people) setProfile(p.id, p.avatar_version ?? null);
+          syncDisplayNames(view, pane.people, snapshot.watch.people);
+        }
+      }
+    }
+  }
+  if (active === view && pageVersion === snapshot.pageVersion)
+    watchState = applyRevision ? { view, revision:data.revision } : undefined;
+  // An outlier (e.g. >362 simultaneous hidden drafts) keeps the old caps,
+  // but a normal retained chat never needs these supplemental requests.
+  for (let i=0;!deltaEnabled&&i<snapshot.overflow.length;i+=100) {
+    if (active !== view || pageVersion !== snapshot.pageVersion) break;
+    const res = await api('chat_reactions', {seqs:snapshot.overflow.slice(i,i+100), deleted_only:true});
+    if (active === view && pageVersion === snapshot.pageVersion)
+      applyDeletions(new Set(res.filter(r=>r.deleted).map(r=>r.seq)));
+  }
+}
 async function refreshView() {
-  if (!me) return;
+  if (!visible()) return;
   const version = ++syncVersion;
-  let list, resumeRoom, resumePage;
-  if (isOwner()) {
-    [, list] = await Promise.all([checkControl(), api('chat_list_rooms')]);
-  } else {
-    const person = await checkControl();
-    if (version !== syncVersion || !person) return;
-    // Revocation followed by an invitation to the same room can happen
-    // between two reads. A matching ID is not evidence of the same history.
-    if (person.generation !== me.generation) {
+  const controlRead = controlBusy ? null : ++controlVersion;
+  const badgeVersion = inboxVersion, profileRead = accountVersion;
+  const oldScope = viewer(), snapshot = syncWatch(active);
+  let result, list, resumeRoom, resumePage, legacy = false;
+  try {
+    try {
+      result = await api('browser_sync', {scope:oldScope, rooms_revision:roomsRevision, watch:snapshot?.watch});
+    } catch (e) {
+      if (e.status !== 404 && e.status !== 403) throw e;
+      // During a rolling deployment the freshly served app may briefly hit
+      // the previous Hub ABI. Preserve its established route until rollout.
+      legacy = true;
+      const person = await api('chat_whoami');
+      if (person?.id !== me?.id || person?.role !== me?.role) return endSession(() => t("auth.sessionChanged"));
+      result = {person};
+    }
+    if (version !== syncVersion || !me) return;
+    const person = result.person;
+    if (person?.id !== me.id || person?.role !== me.role) return endSession(() => t("auth.sessionChanged"));
+    if (!Number.isSafeInteger(person.generation)) throw new Error('session');
+    if (controlRead !== null && controlRead === controlVersion) {
+      if (profileRead === accountVersion) displayAccount(person);
+      appUpdate.observe(person.web_release);
+      showControl(person);
+      if (isOwner() && badgeVersion === inboxVersion && !inbox.open && settingsView.route() !== 'agents')
+        showBadge(person.pending_count, person.management_pending_count ?? 0);
+    }
+    if (person.generation !== oldScope.generation) {
+      // Drop every in-flight supplemental result and old room window before
+      // using the snapshot. Re-invitation may preserve the same room ID.
       ++sessionVersion;
       for (const req of requests) req.abort();
       me = person;
+      roomsRevision = watchState = undefined;
       closeProfileEditor();
       resumeRoom = active?.id;
       discardAccess(rooms, true);
@@ -7612,12 +7792,29 @@ async function refreshView() {
       drawRooms();
       resumePage = pageVersion;
     }
-    list = await api('chat_list_rooms');
+    if (legacy) {
+      list = await api('chat_list_rooms');
+      // The previous ABI cannot bind the list to a viewer stamp. If its
+      // cookie was replaced while fetching, never present that projection.
+      const confirmed = await api('chat_whoami');
+      if (confirmed?.id !== person.id || confirmed?.role !== person.role || confirmed.generation !== person.generation)
+        return endSession(() => t("auth.sessionChanged"));
+    } else if (result.rooms_overflow === true) {
+      list = await api('chat_list_rooms', { viewer:viewer() });
+    } else if (result.rooms === null && result.rooms_revision === roomsRevision && roomsRevision) {
+      list = rooms;
+    } else {
+      list = result.rooms;
+    }
+    if (version !== syncVersion || !me) return;
+    if (!Array.isArray(list) || list.some(r => !['private','open'].includes(r.visibility) ||
+        typeof r.can_write !== 'boolean')) throw new Error('rooms');
+    roomsRevision = /^[a-f0-9]{64}$/.test(result.rooms_revision) ? result.rooms_revision : undefined;
+  } catch (e) {
+    if (controlRead !== null && controlRead === controlVersion && version === syncVersion) unknownControl();
+    throw e;
   }
-  if (version !== syncVersion) return;
-  if (!Array.isArray(list) || list.some(r => !['private','open'].includes(r.visibility) ||
-      typeof r.can_write !== 'boolean')) throw new Error('rooms');
-  if (!$('rooms').childElementCount || JSON.stringify(rooms) !== JSON.stringify(list)) {
+  if (!$('rooms').childElementCount || (list !== rooms && JSON.stringify(rooms) !== JSON.stringify(list))) {
     const removed = rooms.filter(room => !list.some(r => r.id === room.id));
     rooms = list;
     roomOrder.prune(list);
@@ -7629,6 +7826,8 @@ async function refreshView() {
     if (room) return openRoom(room);
     notice(t("room.accessLost"));
   }
+  // Do not start follow-up traffic if a periodic response crossed a hide.
+  if (!visible()) return;
   roomManagement.refreshSearch();
   if (inbox.open) await loadInbox();
   else if (settingsView.route() === 'agents') await loadAgents();
@@ -7637,25 +7836,29 @@ async function refreshView() {
   if (version !== syncVersion || !me) return;
   const view = active;
   if (view?.archive) {
-    // Invalidate even while a previously valid page response is in flight.
-    await readRoomPage(view, { after_seq: Number.MAX_SAFE_INTEGER }, 1).catch(() => {});
+    if (legacy) await readRoomPage(view, {after_seq:Number.MAX_SAFE_INTEGER},1).catch(() => {});
+    else if (snapshot?.view === view && pageVersion === snapshot.pageVersion &&
+        result.watch?.data?.archive_current === false) backToArchive(view, t("room.archiveClosed"));
+    else await applySyncWatch(result.watch, snapshot);
     return;
   }
-  // The participant list carries only profile revisions, not image bytes.
-  void participants(true).catch(() => {});
-  if (!view) return pollReactions(view);
+  if (!view) return legacy ? pollReactions(view) : applySyncWatch(result.watch, snapshot);
   const room = rooms.find(r => r.id === view.id);
   if (!room) return;
   if (canWrite(room) !== canWrite(view.room) || (!view.loaded && !view.loading)) {
-    // The room can be rebuilt behind the sidebar without interrupting its controls.
-    return openRoom(room, view.target, { keepDrawer: true });
+    return openRoom(room, view.target, { keepDrawer:true });
   }
   if (room.name !== view.room.name || room.topic !== view.room.topic) updateRoomMeta(room);
   view.room = room;
-  // Fetch newer posts even if the supplemental status read fails. Reconcile
-  // tombstones before comparing the loaded window with the unread count.
+  // Update already-loaded sidecars even when no new sequence is created.
+  if (legacy) {
+    void participants(true).catch(() => {});
+    await pollReactions(view);
+  } else {
+    await applySyncWatch(result.watch, snapshot);
+  }
+  if (active !== view) return;
   if (room.last_seq > view.last) await moveWindow(view, false, true);
-  await pollReactions(view);
   scheduleReads();
   await mark(view);
   syncLatest(view);
@@ -7667,7 +7870,7 @@ $('refresh').onclick = () => run(refresh, $('refresh'));
 let stream, retryTimer, liveTimer, refreshing = false, dirty = false, failures = 0;
 function visible() { return me && !document.hidden && navigator.onLine !== false; }
 function invalidate(delay = 180) {
-  if (!visible()) return;
+  if (!visible() || deltaEnabled) return;
   dirty = true;
   if (refreshing || liveTimer) return;
   liveTimer = setTimeout(async () => {
@@ -7687,6 +7890,7 @@ function invalidate(delay = 180) {
   }, delay);
 }
 function stopLive() {
+  stopDelta(true);
   clearTimeout(liveTimer);
   clearTimeout(retryTimer);
   liveTimer = retryTimer = null;
@@ -7697,7 +7901,7 @@ function stopLive() {
 }
 function connectLive() {
   if (stream || !visible()) return;
-  const cloud = location.protocol === 'https:';
+  const cloud = hintTransport ? hintTransport === 'ws' : location.protocol === 'https:';
   if (cloud ? !window.WebSocket : !window.EventSource) return;
   const retry = () => {
     if (!visible()) return;
@@ -7706,7 +7910,7 @@ function connectLive() {
   };
   let current;
   try {
-    current = cloud ? new WebSocket('wss://' + location.host + '/ws') : new EventSource('/events');
+    current = cloud ? new WebSocket((location.protocol==='https:' ? 'wss://' : 'ws://') + location.host + '/ws') : new EventSource('/events');
   } catch { retry(); return; }
   stream = current;
   let opened = false;
@@ -7730,21 +7934,524 @@ function connectLive() {
   if (cloud) current.onclose = lost;
 }
 function resumeLive() {
+  if (deltaEnabled) return resumeDelta();
   stopLive();
   if (!visible()) return;
   failures = 0;
   connectLive();
   invalidate(0);
 }
-// Reconcile expiry, quota resets and dropped hints even on silent connections.
-setInterval(() => invalidate(0), 30000);
+// Neither the v3 stream nor compatibility hints poll a quiet page.
 document.addEventListener('visibilitychange', resumeLive);
 window.addEventListener('online', resumeLive);
 window.addEventListener('offline', () => {
-  stopLive();
+  if (deltaEnabled) stopDelta(); else stopLive();
   ++controlVersion;
   if (!controlBusy) unknownControl();
 });
+
+// Versioned data stream. No HTTP fallback from a healthy peer or from
+// focus/visibility changes; data fetch is only for real connection setup.
+// The legacy transport remains separate during mixed-version rollout.
+let deltaPeer, deltaRetry, deltaExpiry, deltaFailures = 0, deltaAttempt = 0, deltaScopeTimer;
+let deltaQuotaTimer, scopeClockRefresh = false, overflowFallback = false, overflowRoom;
+const MAX_PENDING_DELTAS = 48;
+const DELTA_HEARTBEAT_MS = 45000;
+const DELTA_TIMEOUT_MS = 12000;
+const DELTA_ADMISSION = /^rcd3_[a-f0-9]{108}$/;
+const deltaRoom = () => active?.archive ? null : active?.id ?? null;
+
+function storeDeltaExpiry(first) {
+  clearTimeout(deltaExpiry);
+  if (!Number.isSafeInteger(first?.session_ttl_s) || first.session_ttl_s < 1 || first.session_ttl_s > 43200) return;
+  const session = sessionVersion;
+  deltaExpiry = setTimeout(() => {
+    if (me && sessionVersion === session) endSession(() => t("auth.sessionExpired"));
+  }, first.session_ttl_s * 1000);
+}
+
+function stopDelta(reset = false) {
+  ++deltaAttempt;
+  clearTimeout(deltaRetry);
+  clearTimeout(deltaScopeTimer);
+  deltaRetry = deltaScopeTimer = null;
+  const peer = deltaPeer;
+  deltaPeer = undefined;
+  if (peer) {
+    clearTimeout(peer.health);
+    clearTimeout(peer.scopeAck);
+    clearTimeout(peer.flush);
+    peer.frames.length = 0;
+    peer.watch = null;
+    peer.socket?.close();
+    peer.abort?.abort();
+  }
+  if (reset) {
+    clearTimeout(deltaExpiry);
+    clearTimeout(deltaQuotaTimer);
+    scopeClockRefresh = false;
+    overflowFallback = false;
+    overflowRoom = undefined;
+    deltaFailures = 0;
+  }
+}
+
+function retryDelta(delay) {
+  if (!visible() || !deltaEnabled || passkeyRekey || deltaRetry || deltaPeer) return;
+  const attempt = deltaAttempt;
+  const backoff = Math.min(30000, 1000 * 2 ** Math.min(deltaFailures++, 5));
+  deltaRetry = setTimeout(async () => {
+    deltaRetry = null;
+    if (!visible() || deltaPeer || !deltaEnabled || passkeyRekey || attempt !== deltaAttempt) return;
+    const expected = viewer();
+    const snapshot = syncWatch(active);
+    try {
+      const init = await api('browser_sync', {
+        scope: expected, rooms_revision: roomsRevision, watch: snapshot?.watch
+      });
+      if (attempt !== deltaAttempt || !visible() || deltaPeer) return;
+      if (init.person?.id !== expected.id || init.person.role !== expected.role) {
+        return endSession(() => t("auth.sessionChanged"));
+      }
+      if (!Number.isSafeInteger(init.person.generation)) throw new Error('generation');
+      // The response was fully authenticated for this same account. A
+      // deliberate, scoped size limit is not a broken connection to retry.
+      hintTransport = hintFor(init.live_protocol) ?? hintTransport;
+      appUpdate.observe(init.person.web_release);
+      if (!canStream(init) || init.rooms_overflow === true || overflowFallback)
+        return downgradeDelta(init.person,attempt);
+      if (init.person.generation !== expected.generation) {
+        ++sessionVersion;
+        ++syncVersion;
+        for (const req of requests) req.abort();
+        roomManagement.reset();
+        discardAccess(rooms,true);
+        rooms = [];
+        roomsRevision = watchState = undefined;
+        me.generation = init.person.generation;
+        drawRooms();
+      }
+      storeDeltaExpiry(init);
+      const freshPush=init.person;
+      if (typeof freshPush.push_supported === 'boolean') {
+        const rotated=me.push_session!==freshPush.push_session;
+        for (const key of ['push_supported','push_session','push_account']) me[key]=freshPush[key];
+        if (rotated) void webPush.reconcile();
+      }
+      // The first scoped frame is newer than the HTTP reply and closes the
+      // gap. Apply the HTTP retained-watch cleanup only if it still matches.
+      if (snapshot?.view === active && snapshot.pageVersion === pageVersion) {
+        if (active?.archive && init.watch?.data?.archive_current===false) {
+          dropCache();
+          navigate('welcome');
+          notice(t("room.archiveClosed"));
+        } else await applySyncWatch(init.watch,snapshot);
+      }
+      if (attempt === deltaAttempt && visible() && !deltaPeer) launchDelta(init);
+    } catch (e) {
+      if (attempt !== deltaAttempt) return;
+      if (e.status===404 || e.status===403) {
+        try {
+          const person=await api('chat_whoami');
+          if (person?.id===expected.id && person.role===expected.role)
+            hintTransport=person.hint_transport ?? hintTransport;
+          return downgradeDelta(person,attempt);
+        } catch { /* auth failure already cleared the view, or retry connectivity */ }
+      }
+      if (attempt===deltaAttempt) retryDelta();
+    }
+  }, delay ?? backoff + Math.random()*350);
+}
+
+async function downgradeDelta(person,attempt) {
+  if (attempt!==deltaAttempt || !visible() || !deltaEnabled || !me) return;
+  if (person?.id!==me.id || person.role!==me.role || !Number.isSafeInteger(person.generation)) {
+    return endSession(()=>t("auth.sessionChanged"));
+  }
+  const desired=overflowRoom ?? deltaRoom();
+  stopDelta(true);
+  deltaEnabled=false;
+  // Enter only after a successful same-principal full-auth response, not
+  // because a socket was slow. Clear every v3 retained value before an
+  // old-worker round trip; stop the v3 retry loop permanently for this load.
+  ++syncVersion;
+  discardAccess(rooms,true);
+  rooms=[];
+  roomsRevision=watchState=undefined;
+  drawRooms();
+  const session=sessionVersion;
+  await run(refresh);
+  if (me && !deltaEnabled) {
+    const room=session===sessionVersion && !active && rooms.find(r=>r.id===desired);
+    if (room) await run(()=>openRoom(room));
+    connectLive();
+  }
+}
+
+function loseDelta(peer,{purge=false,session=false,overflow=false}={}) {
+  if (deltaPeer !== peer) return;
+  if (session) return endSession(() => t("auth.sessionExpired"));
+  stopDelta();
+  if (overflow) { overflowFallback=true; overflowRoom=deltaRoom(); }
+  if (purge && me) {
+    ++sessionVersion;
+    ++syncVersion;
+    for (const req of requests) req.abort();
+    closeProfileEditor();
+    roomManagement.reset();
+    discardAccess(rooms,true);
+    rooms = [];
+    roomsRevision = watchState = undefined;
+    drawRooms();
+  }
+  retryDelta();
+}
+
+function acceptDeltaRooms(updates,replace=false) {
+  if (!Array.isArray(updates) || updates.some(room => !/^[a-f0-9]{32}$/.test(room.id) ||
+      !['private','open'].includes(room.visibility) || typeof room.can_write !== 'boolean' ||
+      !Number.isSafeInteger(room.last_seq) || !Number.isSafeInteger(room.unread))) throw new Error('rooms');
+  const previous = rooms;
+  const current = replace ? updates : [...new Map([...rooms,...updates].map(room => [room.id,room])).values()]
+    .sort((a,b) => Number(b.pinned)-Number(a.pinned)||b.last_seq-a.last_seq||a.id.localeCompare(b.id));
+  if (replace) {
+    const removed = previous.filter(room => !current.some(candidate => candidate.id===room.id));
+    rooms = current;
+    roomOrder.prune(current);
+    if (removed.length) discardAccess(removed);
+  } else rooms = current;
+  if (!$('rooms').childElementCount || JSON.stringify(previous)!==JSON.stringify(current)) drawRooms();
+  const live = active && !active.archive && current.find(room => room.id===active.id);
+  if (live) {
+    if (live.name!==active.room.name || live.topic!==active.room.topic) updateRoomMeta(live);
+    const changed = canWrite(live)!==canWrite(active.room);
+    active.room = live;
+    if (changed) {
+      $('composer').hidden=!canWrite(live);
+      chatShell.setAccess(canWrite(live) ? 'writer' : 'reader');
+      updateComposer();
+    }
+  }
+}
+
+function acceptDeltaMessage(view,msg) {
+  if (view!==active || !view.loaded || view.archive || msg?.room_id!==view.id) return;
+  validatePage({messages:[msg],has_more:false},view.id);
+  const prior=view.entries.get(msg.seq);
+  if (msg.kind==='deleted') {
+    applyDeletions(new Set([msg.seq]));
+    if (!prior && msg.seq>view.last) syncLatest(view);
+    return;
+  }
+  if (prior) {
+    if (JSON.stringify(prior)===JSON.stringify(msg)) return;
+    const old = {...prior,reactions:msg.reactions};
+    if (JSON.stringify(old)===JSON.stringify(msg)) {
+      prior.reactions=msg.reactions;
+      updateReactions(view,prior);
+      return;
+    }
+  } else if (msg.seq<=view.last) return;
+  else if (view.historical || view.newer || replyAlignment?.view===view || !atBottom()) {
+    view.newer=true;
+    $('newer').hidden=false;
+    syncLatest(view);
+    return;
+  }
+  const feed=$('feed');
+  const anchored=[...all('#messages article')].find(row=>row.getBoundingClientRect().bottom>feed.getBoundingClientRect().top);
+  const top=anchored?.getBoundingClientRect().top;
+  const follow=!prior && view.following;
+  const rows=[...view.entries.values()].filter(row=>row.seq!==msg.seq).concat(msg).sort((a,b)=>a.seq-b.seq);
+  view.older ||= rows.length>WINDOW_SIZE;
+  renderWindow(view,rows.slice(-WINDOW_SIZE));
+  if (follow) feed.scrollTop=feed.scrollHeight;
+  else if (top!=null && anchored?.id && $(anchored.id)) feed.scrollTop += $(anchored.id).getBoundingClientRect().top-top;
+  view.box=feedBox();
+  syncLatest(view);
+  void run(()=>mark(view));
+}
+
+function scheduleQuotaWitness(person) {
+  clearTimeout(deltaQuotaTimer);
+  if (person?.quota!==true) { scopeClockRefresh=false; return; }
+  const ttl=person.quota_ttl_s;
+  if (!Number.isSafeInteger(ttl) || ttl<1 || ttl>86400) return;
+  // A one-shot, clock-derived recheck over the current authenticated
+  // transport at the actual UTC quota boundary. Never a data HTTP poll.
+  deltaQuotaTimer=setTimeout(()=>{
+    if (!deltaEnabled || !me) return;
+    scopeClockRefresh=true;
+    if (visible()) scheduleDeltaScope();
+  },ttl*1000+300);
+}
+
+function applyDeltaPerson(person) {
+  if (person?.id !== me?.id || person.role !== me.role || person.generation !== me.generation) throw new Error('session');
+  scheduleQuotaWitness(person);
+  displayAccount(person);
+  if (!controlBusy) {
+    ++controlVersion;
+    showControl(person);
+  }
+  if (isOwner() && !inbox.open)
+    showBadge(person.pending_count,person.management_pending_count ?? 0);
+}
+
+async function applyDeltaFrame(peer,frame) {
+  if (frame.type==='session') return loseDelta(peer,{session:true});
+  if (frame.type==='reset') return loseDelta(peer,{purge:true});
+  const v=frame.value;
+  if (peer.socket && ['scope','snapshot'].includes(frame.type) &&
+      (peer.request?.id!==v?.request || peer.request.room!==frame.room ||
+      (frame.room!==null && peer.request.view!==active))) return;
+  if (!peer.socket && frame.type==='snapshot' && peer.request?.room && peer.request.view!==active) return;
+  if (!v || v.generation!==me?.generation) return loseDelta(peer,{purge:true});
+  const release=releaseFrom(frame.release);
+  if (release && peer.release!==release.build) {
+    peer.release=release.build;
+    appUpdate.observe(release);
+  }
+  if (v.rooms) acceptDeltaRooms(v.rooms,true);
+  if (v.room_updates) acceptDeltaRooms(v.room_updates);
+  if (v.person) applyDeltaPerson(v.person);
+  if (active?.archive && v.archive_state?.room_id === active.id &&
+      v.archive_state.version !== active.archive.version) {
+    dropCache();
+    navigate('welcome');
+    notice(t("room.archiveClosed"));
+  }
+  if (Number.isSafeInteger(v.deleted_seq)) applyDeletions(new Set([v.deleted_seq]));
+  const view=active;
+  if (!view || view.archive || frame.room!==view.id) return;
+  if (v.watch && peer.watch?.view===view) await applySyncWatch(v.watch,peer.watch);
+  if (peer!==deltaPeer || active!==view) return;
+  if (v.page && !view.historical && !view.newer && !replyAlignment && (!view.loaded || atBottom())) {
+    validatePage(v.page,view.id);
+    const latest=v.page.messages.at(-1)?.seq ?? 0;
+    if (latest>view.last || !view.loaded) {
+      view.older=v.page.has_more;
+      view.newer=false;
+      renderWindow(view,v.page.messages);
+      view.loaded=true;
+      const afterBaseline=view.afterBaseline;
+      delete view.afterBaseline;
+      afterBaseline?.();
+      $('feed').scrollTop=$('feed').scrollHeight;
+      view.box=feedBox();
+      syncLatest(view);
+      void run(()=>mark(view));
+    }
+  } else if (v.page && (v.page.messages.at(-1)?.seq ?? 0)>view.last) {
+    view.newer=true;
+    $('newer').hidden=false;
+    syncLatest(view);
+  }
+  if (v.people) acceptParticipants(v.people,view.id);
+  if (Array.isArray(v.profiles)) {
+    for (const p of v.profiles) setProfile(p.id,p.avatar_version ?? null);
+    syncDisplayNames(view,v.profiles,v.profiles.map(p=>p.id));
+  }
+  if (v.message) acceptDeltaMessage(view,v.message);
+  if (v.receipts) syncReceiptCounts(view,v.receipts);
+  if (frame.type==='scope' || frame.type==='snapshot') {
+    peer.scoped=frame.room;
+    scheduleDeltaScope();
+  }
+}
+
+function flushDelta(peer) {
+  if (peer !== deltaPeer || !visible() || peer.resumeProof || peer.flushing || peer.flush || !peer.frames.length) return;
+  peer.flush=setTimeout(async () => {
+    peer.flush=null;
+    if (peer!==deltaPeer || !visible()) return;
+    if (active?.loading || active?.pending || active?.reacting?.size) return flushDelta(peer);
+    peer.flushing=true;
+    try {
+      while (peer===deltaPeer && visible() && peer.frames.length) await applyDeltaFrame(peer,peer.frames.shift());
+    } catch {
+      loseDelta(peer);
+    } finally {
+      peer.flushing=false;
+      flushDelta(peer);
+    }
+  },32);
+}
+
+function receiveDelta(peer,raw) {
+  if (peer!==deltaPeer) return;
+  if (typeof raw!=='string' || raw.length>274432) return loseDelta(peer);
+  peer.last=Date.now();
+  if (raw==='rclv-delta-pong/v3') { peer.resumeProof=peer.awaitingPong=false; scheduleDeltaHealth(peer); flushDelta(peer); return; }
+  let frame;
+  try { frame=JSON.parse(raw); } catch { return loseDelta(peer); }
+  if (!frame || !['snapshot','scope','delta','reset','session','overflow'].includes(frame.type) ||
+      !(frame.room===null || (typeof frame.room==='string' && /^[a-f0-9]{32}$/.test(frame.room))) ||
+      frame.cursor!==peer.cursor+1 || (peer.cursor===0 && !['snapshot','overflow'].includes(frame.type)))
+    return loseDelta(peer);
+  peer.cursor=frame.cursor;
+  if (frame.type==='overflow') return loseDelta(peer,{purge:true,overflow:true});
+  if (frame.type==='session') return loseDelta(peer,{session:true});
+  if (frame.type==='reset') return loseDelta(peer,{purge:true});
+  if (peer.socket && ['scope','snapshot'].includes(frame.type)) {
+    const matchesScope=peer.request?.id===frame.value?.request && peer.request?.room===frame.room;
+    if (frame.type==='snapshot' && !matchesScope) return loseDelta(peer);
+    if (matchesScope) {
+      clearTimeout(peer.scopeAck);
+      peer.scopeAck=null;
+    }
+  }
+  if (peer.cursor===1) {
+    deltaFailures=0;
+    peer.scoped=frame.room;
+  }
+  if (peer.frames.length>=MAX_PENDING_DELTAS) return loseDelta(peer);
+  peer.frames.push(frame);
+  if (!peer.awaitingPong) scheduleDeltaHealth(peer);
+  flushDelta(peer);
+  if (peer.cursor===1) scheduleDeltaScope();
+}
+
+function scheduleDeltaHealth(peer,probe=false) {
+  if (peer!==deltaPeer) return;
+  clearTimeout(peer.health);
+  peer.health=null;
+  if (!visible()) return;
+  if (probe && peer.socket?.readyState===WebSocket.OPEN && peer.cursor>0) {
+    if (peer.awaitingPong) return loseDelta(peer);
+    peer.awaitingPong=true;
+    try { peer.socket.send('rclv-delta-ping/v3'); }
+    catch { return loseDelta(peer); }
+    peer.health=setTimeout(()=>{ if (peer.awaitingPong) loseDelta(peer); },DELTA_TIMEOUT_MS);
+    return;
+  }
+  const max=peer.socket ? DELTA_HEARTBEAT_MS : 40000;
+  const elapsed=Date.now()-peer.last;
+  if (!peer.socket && elapsed>max) return loseDelta(peer);
+  peer.health=setTimeout(()=>{
+    if (peer.cursor===0) return loseDelta(peer);
+    if (peer.socket) scheduleDeltaHealth(peer,true);
+    else if (Date.now()-peer.last>=max) loseDelta(peer);
+    else scheduleDeltaHealth(peer);
+  },peer.cursor===0 ? DELTA_TIMEOUT_MS : Math.max(100,max-elapsed));
+}
+
+function newDeltaPeer() {
+  return { cursor:0,frames:[],scoped:null,last:Date.now(),next:0 };
+}
+
+function launchDelta(init) {
+  if (!deltaEnabled || !visible() || passkeyRekey || deltaPeer) return;
+  if (init?.live_protocol==='3-sse') return launchNativeDelta(deltaRoom());
+  if (init?.live_protocol!=='3-ws') return;
+  if (!DELTA_ADMISSION.test(init.live_admission ?? '') || !window.WebSocket)
+    return void downgradeDelta(init.person,deltaAttempt);
+  const peer=newDeltaPeer();
+  try {
+    peer.socket=new WebSocket((location.protocol==='https:' ? 'wss://' : 'ws://')+location.host+'/ws/live',['rclv-delta-v3',init.live_admission]);
+  } catch { retryDelta(); return; }
+  deltaPeer=peer;
+  peer.socket.onopen=()=>{
+    if (peer===deltaPeer) {
+      const room=deltaRoom();
+      sendDeltaScope(peer,room,room ? active : null);
+    }
+  };
+  peer.socket.onmessage=event=>receiveDelta(peer,event.data);
+  peer.socket.onclose=event=>loseDelta(peer,{purge:[4002,4003].includes(event.code),session:event.code===4001,overflow:event.code===4003});
+  peer.socket.onerror=()=>loseDelta(peer);
+  scheduleDeltaHealth(peer);
+}
+
+async function launchNativeDelta(room) {
+  if (!deltaEnabled || !visible() || passkeyRekey) return;
+  const peer=newDeltaPeer();
+  const abort=new AbortController();
+  const view=active;
+  peer.abort=abort;
+  peer.request={room,view:room ? view : null};
+  peer.watch=room ? syncWatch(view) : null;
+  deltaPeer=peer;
+  scheduleDeltaHealth(peer);
+  const headers={'Content-Type':'application/json'};
+  if (screenKey) headers['X-Rondclave-Screen']=screenKey;
+  try {
+    const res=await fetch('/events/live',{method:'POST',credentials:'same-origin',headers,cache:'no-store',
+      redirect:'error',signal:abort.signal,body:JSON.stringify({room,watch:peer.watch?.watch})});
+    if (peer!==deltaPeer) return;
+    if (res.status===401) return loseDelta(peer,{session:true});
+    if (res.status===413) return loseDelta(peer,{purge:true,overflow:true});
+    if (res.status===409 || res.status===403 || res.status===404) return loseDelta(peer,{purge:res.status===409});
+    if (!res.ok || res.headers.get('Content-Type')!=='text/event-stream' || !res.body) return loseDelta(peer);
+    const reader=res.body.getReader(), decoder=new TextDecoder('utf-8',{fatal:true});
+    let buffer='';
+    try {
+      while (peer===deltaPeer) {
+        const {value,done}=await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value,{stream:true});
+        let end;
+        while ((end=buffer.indexOf('\n\n'))>=0) {
+          const event=buffer.slice(0,end);
+          buffer=buffer.slice(end+2);
+          if (!event.startsWith('data: ') || event.includes('\n')) throw new Error('stream');
+          receiveDelta(peer,event.slice(6));
+          if (peer!==deltaPeer) return;
+        }
+        if (buffer.length>274432) throw new Error('stream');
+      }
+    } finally { await reader.cancel().catch(()=>{}); }
+  } catch { /* the same bounded reconnect handles errors and ended streams */ }
+  loseDelta(peer);
+}
+
+function scheduleDeltaScope() {
+  clearTimeout(deltaScopeTimer);
+  deltaScopeTimer=setTimeout(()=>{
+    deltaScopeTimer=null;
+    const peer=deltaPeer,room=deltaRoom(),view=room ? active : null;
+    if (!peer || !peer.cursor || !visible() ||
+        (!scopeClockRefresh && (peer.request
+          ? peer.request.room===room && peer.request.view===view : peer.scoped===room))) return;
+    scopeClockRefresh=false;
+    if (!peer.socket) {
+      stopDelta();
+      void launchNativeDelta(room);
+      return;
+    }
+    sendDeltaScope(peer,room,view);
+  },0);
+}
+
+function sendDeltaScope(peer,room,view) {
+  const request=++peer.next;
+  peer.request={id:request,room,view};
+  peer.watch=room ? syncWatch(view) : null;
+  try {
+    peer.socket.send(JSON.stringify({type:'scope',request,room,watch:peer.watch?.watch}));
+    clearTimeout(peer.scopeAck);
+    peer.scopeAck=setTimeout(()=>{
+      if (peer===deltaPeer && peer.request?.id===request) loseDelta(peer);
+    },DELTA_TIMEOUT_MS);
+  } catch { loseDelta(peer); }
+}
+
+function resumeDelta() {
+  const peer=deltaPeer;
+  if (!visible()) {
+    if (peer) {
+      clearTimeout(peer.health);
+      peer.health=null;
+      peer.awaitingPong=false;
+      peer.resumeProof=!!peer.socket && peer.cursor>0;
+    }
+    return;
+  }
+  if (!peer) return retryDelta(0);
+  if (!peer.awaitingPong) scheduleDeltaHealth(peer,!!peer.socket);
+  flushDelta(peer);
+  scheduleDeltaScope();
+}
 
 async function start() {
   if (lockEnabled && (!screenKey || document.hidden)) return leaveScreen();
@@ -7752,10 +8459,20 @@ async function start() {
   const session = sessionVersion;
   $('passkey-login').disabled = true;
   try {
-    const person = await api('chat_whoami');
+    let first, person;
+    try {
+      first = await api('browser_sync');
+      person = first.person;
+    } catch (e) {
+      if (e.status !== 404 && e.status !== 403) throw e;
+      person = await api('chat_whoami');
+    }
     if (session !== sessionVersion) return;
     if (!['owner', 'member'].includes(person?.role) || !person.id) throw new Error('session');
     me = person;
+    hintTransport=hintFor(first?.live_protocol) ?? person.hint_transport;
+    deltaEnabled=canStream(first) && first.rooms_overflow!==true;
+    if (first && deltaEnabled) {storeDeltaExpiry(first);scheduleQuotaWitness(person);}
     void webPush.reconcile();
     showControl(person);
     showBadge(isOwner() ? person.pending_count : 0, isOwner() ? person.management_pending_count ?? 0 : 0);
@@ -7771,7 +8488,16 @@ async function start() {
     $('gate').hidden = true;
     $('app').hidden = false;
     if (phone.matches) roomDrawer.initial();
-    await run(refresh);
+    if (first?.rooms && !first.rooms_overflow) {
+      acceptDeltaRooms(first.rooms, true);
+      roomsRevision = first.rooms_revision;
+    } else if (first?.rooms_overflow===true) {
+      // The one consolidated snapshot identified this explicit large-view
+      // case. Read the authorized room list once without retrying v3.
+      const roomList=await api('chat_list_rooms',{viewer:viewer()});
+      if (session!==sessionVersion || !me) return;
+      acceptDeltaRooms(roomList,true);
+    } else await run(refresh);
     if (session !== sessionVersion || !me) return;
     // An already-open older build may still have saved a room before reloading
     // to this version. Discard just that one-time state without opening it.
@@ -7786,18 +8512,53 @@ async function start() {
     reopen = undefined;
     if (target) await run(target.open);
     await webPush.resolve();
-    connectLive();
+    if (deltaEnabled) launchDelta(first);
+    else connectLive();
   } catch (e) {
     if (session !== sessionVersion) return;
     endSession(e.status === 401 || e.code === 'UNAUTHORIZED' ? undefined : () => explain(e));
   }
 }
+async function passkeyRequest(op, args, mode) {
+  const send = rekey => request('/auth/' + op, args, {
+    checkSessionOnDenied: op === 'finish' && (mode === 'add' || mode === 'confirm_add'), rekey
+  });
+  if (op !== 'finish' || mode !== 'add' || !deltaEnabled || !me) return send();
+  // Successful enrollment replaces the HTTP session and invalidates its
+  // old stream before the new cookie/screen proof reaches this tab. Retire
+  // only this tab's old peer before the one verified attestation POST.
+  const rotation = passkeyRekey = {};
+  ++passkeyEpoch;
+  stopDelta();
+  dropCache();
+  try {
+    const result = await send(rotation);
+    if (result?.status !== 'signed_in') throw new Error('rekey');
+    return result;
+  } catch (error) {
+    // A lost/invalid acknowledgement can already have rotated the session.
+    // Require a fresh login rather than resubmitting the credential or
+    // reconnecting with an unconfirmed (and possibly stale) screen key.
+    const rejection = {
+      400:['INVALID_INPUT','TOO_LONG'], 401:['UNAUTHORIZED'],
+      403:['FORBIDDEN','REAUTH_REQUIRED'], 409:['CONFLICT'], 429:['RATE_LIMITED']
+    }[error.status]?.includes(error.code);
+    if (passkeyRekey === rotation && !rejection) endSession(() => t("auth.resultUnconfirmed"));
+    throw error;
+  } finally {
+    if (passkeyRekey === rotation) {
+      passkeyRekey = undefined;
+      // Only a fresh authenticated snapshot can start the replacement peer.
+      // No session event is ignored on any other connected tab.
+      retryDelta(0);
+    }
+  }
+}
+
 const auth = bindPasskeys({
   locale,
   labels: { ...authView, passkey: settingsView.passkeyLabel, passkeyStatus: settingsView.keyStatus },
-  $, icon, explain, request: (op, args, mode) => request('/auth/' + op, args, {
-    checkSessionOnDenied: op === 'finish' && (mode === 'add' || mode === 'confirm_add')
-  }), start, loadKeys,
+  $, icon, explain, request: passkeyRequest, start, loadKeys,
   invalidate: () => {
     reopen = undefined;
     if (me) endSession(() => t("auth.changedElsewhere"));
@@ -8149,6 +8910,7 @@ const webPush = (() => {
 })();
 
 $('logout').onclick = () => run(async () => {
+  if (passkeyRekey) return notice(t("security.savingPasskey"));
   try {
     const device=webPush.device();
     const result = await api('logout',device && me?.push_session ? {push_device:device,viewer:webPush.binding()} : {});

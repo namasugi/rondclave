@@ -50,6 +50,12 @@ import icon192 from "../web/icon-192.png";
 import icon512 from "../web/icon-512.png";
 import maskableIcon from "../web/icon-maskable.png";
 
+const BROWSER_SOCKET = "https://hub.internal/ws/live";
+const BROWSER_PROTOCOL = "rclv-delta-v3";
+const BROWSER_TAG = "browser-delta:v3";
+const BROWSER_PING = "rclv-delta-ping/v3";
+const BROWSER_ADMISSION = /^rcd3_[a-f0-9]{108}$/u;
+const BROWSER_ROOM = /^[a-f0-9]{32}$/u;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const hex = b => Array.from(new Uint8Array(b), n => n.toString(16).padStart(2, "0")).join("");
@@ -110,7 +116,7 @@ function hub(env) {
 }
 
 async function boundedJSON(req, op) {
-  const max = (op === "gadget_pilot" ? 4 : op === "chat_send" ? 1792 : op === "chat_upload" ? 1040 : op === "chat_set_avatar" ? 192 : 96) * 1024;
+  const max = (op === "gadget_pilot" ? 4 : op === "browser_sync" ? 48 : op === "chat_send" ? 1792 : op === "chat_upload" ? 1040 : op === "chat_set_avatar" ? 192 : 96) * 1024;
   if (!req.body) throw new Error();
   if (Number(req.headers.get("Content-Length")) > max) throw new RangeError();
   const reader = req.body.getReader();
@@ -158,6 +164,24 @@ export default {
           headers: { Upgrade: "websocket", "X-Browser-Session": token }, redirect: "manual",
         });
       } catch { return fail(503, "UNAVAILABLE"); }
+    }
+    if (url.pathname === "/ws/live") {
+      if (env.RCLV_BROWSER_DELTA !== "1") return fail(404, "NOT_FOUND");
+      if (req.method !== "GET" || url.search || origin !== url.origin ||
+          req.headers.get("Upgrade")?.toLowerCase() !== "websocket" ||
+          req.headers.has("Authorization")) return fail(403, "FORBIDDEN");
+      const token = browserCookie(req);
+      const protocols = (req.headers.get("Sec-WebSocket-Protocol") ?? "").split(",").map(s => s.trim());
+      if (!token || protocols.length !== 2 || protocols[0] !== BROWSER_PROTOCOL ||
+          !BROWSER_ADMISSION.test(protocols[1])) return fail(401,"UNAUTHORIZED");
+      try {
+        // The admission never appears in a URL, an outbound request, the
+        // negotiated subprotocol or a browser-visible data frame.
+        return await hub(env).fetch(BROWSER_SOCKET,{
+          headers:{Upgrade:"websocket","X-Browser-Session":token,"X-Browser-Live":protocols[1]},
+          redirect:"manual",
+        });
+      } catch { return fail(503,"UNAVAILABLE"); }
     }
     if (url.pathname.startsWith(PRODUCT_PATH)) {
       return museProductEdge(req,url,env,{
@@ -262,7 +286,7 @@ export default {
     const bearer = req.headers.get("Authorization");
     let auth, token, session, browser;
     if (bearer !== null) {
-      if (isCeremony || isSSO) return fail(401, "UNAUTHORIZED");
+      if (isCeremony || isSSO || op === "browser_sync") return fail(401, "UNAUTHORIZED");
       if (op === "chat_upload" || op === "chat_cancel_upload" || op.startsWith("push_")) return fail(403, "FORBIDDEN");
       if (maintenance === "owner-only") return fail(503, "UNAVAILABLE");
       if (/^Bearer [a-f0-9]{64}$/.test(bearer)) auth = "agent";
@@ -321,10 +345,11 @@ export default {
           webhook:maintenance === "0" && typeof env.WEBHOOK_EGRESS?.fetch === "function",
         }})), {headers});
       }
-      if (op !== "chat_whoami" || ["agent","room_agent"].includes(auth) || !reply.ok) return reply;
+      if (!["chat_whoami","browser_sync"].includes(op) || ["agent","room_agent"].includes(auth) || !reply.ok) return reply;
       // Identify the web build actually served at this edge, not the Hub ABI.
       const h = new Headers(reply.headers);
       h.set("X-Rondclave-Release", JSON.stringify(webRelease));
+      h.set("X-Rondclave-Live",op==="browser_sync" && env.RCLV_BROWSER_DELTA==="1" ? "3-ws" : "hints-ws");
       return new Response(reply.body, { status: reply.status, headers: h });
     } catch { return callback ? callbackResult(headers) : fail(503, "UNAVAILABLE"); }
   },
@@ -373,6 +398,16 @@ export class Hub extends DurableObject {
     }
     this.waiters = new Set();
     this.run = bind(ctx.storage.sql);
+    // Fixed transport-only heartbeat: no cookies, room data, SQL, or wake dispatch.
+    if (env.RCLV_BROWSER_DELTA==="1") {
+      ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(BROWSER_PING, "rclv-delta-pong/v3"));
+    } else {
+      // Hibernated peers can outlive a deployment. Do not wait for a scope
+      // command or publish: quiet/pre-scope sockets can otherwise pong forever.
+      if (ctx.getWebSocketAutoResponse()?.request===BROWSER_PING)
+        ctx.setWebSocketAutoResponse();
+      this.#resetBrowserTransport();
+    }
     ctx.storage.transactionSync(() => {
       // Migrate existing hubs once. Never expose the old permission view
       // between its removal and the rest of this transaction.
@@ -482,9 +517,16 @@ export class Hub extends DurableObject {
         return new Response(null,{status:101,webSocket:client});
       }
       const auth = { owner_hash, owner_only: this.env.MAINTENANCE === "owner-only" };
-      const result = this.transact({ ...auth, live: "subscribe", token: req.headers.get("X-Browser-Session") });
+      const browser = req.url === BROWSER_SOCKET;
+      if (browser && this.env.RCLV_BROWSER_DELTA !== "1") return fail(404,"NOT_FOUND");
+      const admission = req.headers.get("X-Browser-Live");
+      if (browser && !BROWSER_ADMISSION.test(admission ?? "")) return fail(401,"UNAUTHORIZED");
+      const result = this.transact({ ...auth, live: browser ? "browser-subscribe" : "subscribe",
+        token: req.headers.get("X-Browser-Session"), ...(browser ? {admission} : {}) });
       if (result.status !== 200) return fail(401, "UNAUTHORIZED");
-      const tag = "viewer:" + result.data.viewer;
+      const subscriber=result.data;
+      if (typeof subscriber?.viewer !== "string") return fail(503,"UNAVAILABLE");
+      const tag = "viewer:" + subscriber.viewer;
       if (this.ctx.getWebSockets().length - this.ctx.getWebSockets(WAKE_TAG).length -
             this.ctx.getWebSockets(PRODUCT_TAG).length >= 32 || this.ctx.getWebSockets(tag).length >= 6) {
         // Reclaim expired sessions when a new tab needs the slot. Do not
@@ -495,9 +537,20 @@ export class Hub extends DurableObject {
           return fail(429, "RATE_LIMITED");
       }
       const [client, server] = Object.values(new WebSocketPair());
-      this.ctx.acceptWebSocket(server, [tag]);
-      server.serializeAttachment(result.data);
-      return new Response(null, { status: 101, webSocket: client });
+      this.ctx.acceptWebSocket(server, browser ? [tag,BROWSER_TAG] : [tag]);
+      if (!browser) {
+        server.serializeAttachment(subscriber);
+        return new Response(null,{status:101,webSocket:client});
+      }
+      // Older binaries skip all wake:true attachments before legacy Rust
+      // decoding. This socket has neither agent wake tag, so the sentinel
+      // never routes it to either agent. The new publisher checks browser first.
+      const scope={browser:true,wake:true,subscriber,cursor:0};
+      server.serializeAttachment(scope);
+      // Complete the network upgrade before queueing any app data. The
+      // client's first scope command seals and returns the atomic baseline.
+      return new Response(null,{status:101,webSocket:client,
+        headers:{"Sec-WebSocket-Protocol":BROWSER_PROTOCOL}});
     }
     const input = await req.json();
     input.owner_hash = owner_hash;
@@ -593,9 +646,9 @@ export class Hub extends DurableObject {
     }
     if (reply.commit && reply.change) {
       // The write has committed. A transport failure must never turn it into
-      // an ambiguous POST failure. Reconnect and periodic refresh repair gaps.
+      // an ambiguous POST failure. Reconnect catch-up repairs missed hints after a transport drop.
       try { this.#publish(reply.change, { owner_hash, owner_only: input.owner_only }); }
-      catch { /* no privileged fallback broadcast */ }
+      catch { this.#resetBrowserTransport(); /* no privileged fallback broadcast */ }
     }
     const purging = reply.commit && op === "admin_delete_room" && this.purgeEnabled;
     if (purging) this.purgeAt = Math.min(this.purgeAt, Date.now() + 100);
@@ -690,7 +743,10 @@ export class Hub extends DurableObject {
     });
     if (!reply.commit) throw new Error("Inbox alarm transaction failed");
     if (reply.wake) for (const wake of this.waiters) wake();
-    if (reply.change) this.#publish(reply.change, { owner_hash, owner_only: false });
+    if (reply.change) {
+      try { this.#publish(reply.change, { owner_hash, owner_only: false }); }
+      catch { this.#resetBrowserTransport(); }
+    }
     return reply.data;
   }
 
@@ -871,31 +927,118 @@ export class Hub extends DurableObject {
     }
   }
 
-  #publish(change, auth) {
-    // Discover peers from the runtime after hibernation, not a constructor Map.
-    const peers = [];
-    for (const socket of this.ctx.getWebSockets()) {
+  #resetBrowserTransport(peers) {
+    // A detected publisher failure must not leave a live client displaying
+    // an unconfirmed grant. No room metadata, cause or bodies in this close.
+    const sockets=peers ?? this.ctx.getWebSockets();
+    for (const socket of sockets) {
       try {
-        const subscriber = socket.deserializeAttachment();
-        if (subscriber && subscriber.wake !== true && socket.readyState === WebSocket.OPEN) peers.push({ socket, subscriber });
-      } catch { /* skip a disconnected peer */ }
-    }
-    if (!peers.length) return;
-    const reply = this.transact({
-      ...auth, live: "publish", change, subscribers: peers.map(peer => peer.subscriber),
-    });
-    if (reply.status !== 200 || reply.data.length !== peers.length) return;
-    for (const [i, { socket }] of peers.entries()) {
-      try {
-        if (reply.data[i] === "Refresh") socket.send("update");
-        if (reply.data[i] === "Close") socket.close(4001);
-      } catch { /* races with disconnect must not affect the other listeners */ }
+        if (socket.readyState===WebSocket.OPEN &&
+            (peers || this.ctx.getTags(socket).includes(BROWSER_TAG) ||
+             socket.deserializeAttachment()?.browser===true)) socket.close(4002);
+      } catch { /* disconnected or not a browser peer */ }
     }
   }
 
-  // This is a one-way invalidation channel. Settle Close frames explicitly
-  // for the hibernation API without echoing client-provided data.
-  webSocketMessage(socket) { socket.close(4000); }
+  #publish(change, auth) {
+    if (Array.isArray(change?.Group)) {
+      for (const item of change.Group) this.#publish(item,auth);
+      return;
+    }
+    // Discover peers from runtime attachments after hibernation.
+    const legacy = [], browser=[];
+    for (const socket of this.ctx.getWebSockets()) {
+      try {
+        const info=socket.deserializeAttachment();
+        if (!info || socket.readyState!==WebSocket.OPEN) continue;
+        if (info.browser===true) {
+          if (info.cursor>0 || change==="Sessions") browser.push({socket,info});
+        } else if (info.wake!==true) legacy.push({socket,info});
+      } catch { /* disconnected or unrelated peer */ }
+    }
+    if (legacy.length) {
+      const r=this.transact({...auth,live:"publish",change,subscribers:legacy.map(p=>p.info)});
+      if (r.status===200 && r.data?.length===legacy.length) for (const [i,{socket}] of legacy.entries()) {
+        try {
+          if (r.data[i]==="Refresh") socket.send("update");
+          if (r.data[i]==="Close") socket.close(4001);
+        } catch { /* a send failure must not affect another viewer */ }
+      }
+    }
+    if (!browser.length || this.env.RCLV_BROWSER_DELTA!=="1") return;
+    const maintenance=this.env.MAINTENANCE || "0";
+    if (!["0","owner-only"].includes(maintenance))
+      return this.#resetBrowserTransport(browser.map(p=>p.socket));
+    // Alarms can publish without a browser request. The live deployment's
+    // owner-only mode still fences every payload from an older member socket.
+    const r=this.transact({...auth,owner_only:auth.owner_only || maintenance==="owner-only",
+      live:"browser-publish",change,subscribers:browser.map(p=>p.info.subscriber)});
+    if (r.status!==200 || r.data?.length!==browser.length) {
+      this.#resetBrowserTransport(browser.map(p=>p.socket));
+      return;
+    }
+    for (const [i,{socket,info}] of browser.entries()) {
+      try {
+        const d=r.data[i];
+        if (d?.kind==="delta") this.#browserFrame(socket,info,"delta",d.value);
+        else if (d?.kind==="reset") socket.close(4002,"scope changed");
+        else if (d?.kind==="overflow") socket.close(4003,"view limit");
+        else if (d?.kind==="close") socket.close(4001,"session changed");
+        else if (d?.kind!=="skip") socket.close(4002);
+      } catch {
+        // Close only this already-authorized recipient to force an exact
+        // catch-up; never describe provider/room information in the reason.
+        try { socket.close(1012); } catch { /* already disconnected */ }
+      }
+    }
+  }
+
+  #browserFrame(socket,info,type,value) {
+    const cursor=info.cursor+1;
+    if (!Number.isSafeInteger(cursor) || cursor<1) throw new Error("cursor");
+    const body=JSON.stringify({type,cursor,room:info.subscriber.room,value,release:webRelease});
+    if (body.length>270336) throw new Error("frame");
+    info.cursor=cursor;
+    socket.serializeAttachment(info);
+    socket.send(body);
+  }
+
+  async webSocketMessage(socket,data) {
+    try {
+      const owner_hash=await this.owner;
+      const info=socket.deserializeAttachment();
+      if (this.env.RCLV_BROWSER_DELTA!=="1" || info?.browser!==true || typeof data!=="string" ||
+          data.length>49152 || encoder.encode(data).length>49152) return socket.close(4000);
+      const maintenance=this.env.MAINTENANCE || "0";
+      if (!["0","owner-only"].includes(maintenance)) return socket.close(4002);
+      const a=JSON.parse(data);
+      if (!a || a.type!=="scope" || !Number.isSafeInteger(a.request) || a.request<1 ||
+          ![ "request,room,type","request,room,type,watch" ].includes(Object.keys(a).sort().join(",")) ||
+          !(a.room===null || (typeof a.room==="string" && BROWSER_ROOM.test(a.room))) ||
+          (a.watch!==undefined && (!a.watch || typeof a.watch!=="object" || Array.isArray(a.watch))))
+        return socket.close(4000);
+      // Nothing awaits between verifying the fresh scoped snapshot,
+      // replacing the subscription and queuing its first ordered frame.
+      const r=this.transact({owner_hash,owner_only:maintenance==="owner-only",
+        live:"browser-scope",subscriber:info.subscriber,room:a.room,
+        ...(a.watch!==undefined ? {watch:a.watch} : {})});
+      if (r.status!==200) {
+        if (r.status===413) return socket.close(4003,"view limit");
+        if (r.status===401) return socket.close(4001);
+        if (r.status===403 || r.status===404 || r.status===409) return socket.close(4002);
+        return socket.close(1012);
+      }
+      // Re-read the attachment after await: an intervening authorized
+      // publish may have advanced this same connection's cursor.
+      const latest=socket.deserializeAttachment();
+      if (latest?.browser!==true || latest.subscriber?.seal!==info.subscriber.seal) return socket.close(1012);
+      latest.subscriber=r.data.subscriber;
+      this.#browserFrame(socket,latest,latest.cursor===0 ? "snapshot" : "scope",
+        {...r.data.snapshot,request:a.request});
+    } catch {
+      try { socket.close(4000); } catch { /* disconnected */ }
+    }
+  }
   webSocketClose(socket, code) {
     if (code !== 1006 && socket.readyState !== WebSocket.CLOSED) socket.close();
   }

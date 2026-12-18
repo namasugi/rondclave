@@ -51,26 +51,39 @@ impl Call<'_> {
         } else {
             let room = text(a, "room_id", 64)?;
             self.room_access(id, room, false)?;
-            let sql = format!(
-                "SELECT {cols},t.agent_type {profiles}
-                 JOIN room_access r ON r.viewer=i.id
-                 LEFT JOIN agent_types t ON t.agent_id=i.id
-                 WHERE r.room_id=? ORDER BY i.id"
-            );
-            let mut rows = self.db.query(&sql, json!([room]))?;
-            for row in &mut rows {
-                let selected = (row["role"] == "agent")
-                    .then(|| profile::canonical_agent_type(row).to_string());
-                let out = row.as_object_mut().ok_or(DB)?;
-                if let Some(selected) = selected {
-                    out.insert("agent_type".into(), json!(selected));
-                } else {
-                    out.remove("agent_type");
-                }
-            }
-            rows
+            self.room_participant_rows(room, None, None)?
         };
         Ok(V::Array(rows))
+    }
+
+    // Both the regular participant API and the browser's bounded watch must
+    // project the same ACL-filtered agent badge identity; neither decides auth.
+    pub(super) fn room_participant_rows(
+        &self,
+        room: &str,
+        subset: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<Vec<V>> {
+        let mut rows = self.db.query(
+            "SELECT i.id,i.handle,i.display_name,h.role,i.kind,av.avatar_version,t.agent_type
+             FROM room_access r JOIN public_profiles i ON i.id=r.viewer
+             JOIN membership h ON h.id=i.id LEFT JOIN avatars av ON av.identity_id=i.id
+             LEFT JOIN agent_types t ON t.agent_id=i.id
+             WHERE r.room_id=?1 AND (?2 IS NULL OR i.id IN (SELECT value FROM json_each(?2)))
+             ORDER BY i.id LIMIT ?3",
+            json!([room, subset, limit.map(|n| n as i64).unwrap_or(-1)]),
+        )?;
+        for row in &mut rows {
+            let selected = (row["role"] == "agent")
+                .then(|| profile::canonical_agent_type(row).to_string());
+            let out = row.as_object_mut().ok_or(DB)?;
+            if let Some(selected) = selected {
+                out.insert("agent_type".into(), json!(selected));
+            } else {
+                out.remove("agent_type");
+            }
+        }
+        Ok(rows)
     }
 
     pub(super) fn reset_access(&self, id: &str) -> Result<()> {

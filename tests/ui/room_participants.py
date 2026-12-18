@@ -159,7 +159,7 @@ def run(cloud, webkit):
             const fetch = window.fetch, gate = {};
             const release = new Promise(resolve => { gate.release = resolve; });
             window.fetch = async (...args) => {
-                if (args[0] !== '/api/chat_participants') return fetch(...args);
+                if (args[0] !== '/api/browser_sync' || !JSON.parse(args[1].body).watch?.roster) return fetch(...args);
                 window.fetch = fetch;
                 const response = await fetch(...args);
                 await release;
@@ -167,7 +167,8 @@ def run(cloud, webkit):
             };
             return gate;
         }""")
-        with owner.expect_response("**/api/chat_participants") as response:
+        with owner.expect_response(lambda response: response.url.endswith("/api/browser_sync") and
+                                   (response.request.post_data_json.get("watch") or {}).get("roster")) as response:
             sidebar_tap(owner, "#refresh")
         assert response.value.status == 200
         sidebar_tap(owner, '.room-link[data-visibility="private"]')

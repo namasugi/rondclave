@@ -1,5 +1,8 @@
 //! Loopback event streams. Network I/O stays off the Hub mutex and the
 //! request pool. A single pending invalidation is enough for a slow tab.
+mod browser;
+pub use browser::BrowserStreams;
+
 use super::{native, reject, Hub, Reply, Request, Shared};
 use rondclave::live::{Signal, Subscriber};
 use std::{

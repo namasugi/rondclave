@@ -113,6 +113,7 @@ pub fn handle(
         let mut hub = shared.hub.lock().map_err(|_| DB)?;
         let reply = hub.call(auth, op, input)?;
         shared.streams.publish(&hub, &reply);
+        shared.browser_streams.publish(&hub, &reply);
         Ok::<_, Fault>(reply)
     };
     let prepare = |start: Reply, status: Option<&str>| {

@@ -209,6 +209,7 @@ struct Shared {
     wake: Condvar,
     waiting: AtomicUsize,
     streams: streams::Streams,
+    browser_streams: streams::BrowserStreams,
     origin: String,
     bridge_host: String,
 }
@@ -228,6 +229,7 @@ fn serve(hub: Hub, port: u16) -> App<()> {
         wake: Condvar::new(),
         waiting: AtomicUsize::new(0),
         streams: streams::Streams::default(),
+        browser_streams: streams::BrowserStreams::default(),
     });
     for _ in 0..11 {
         let s = Arc::clone(&server);
@@ -317,12 +319,18 @@ fn send_response(
         response.add_header(Header::from_bytes(k, v).expect("fixed header"));
     }
     if status == 200
-        && req.url() == "/api/chat_whoami"
+        && matches!(req.url(), "/api/chat_whoami" | "/api/browser_sync")
         && !req.headers().iter().any(|h| h.field.equiv("Authorization"))
     {
         response.add_header(
             Header::from_bytes("X-Rondclave-Release", web_release()).expect("fixed release header"),
         );
+        let live = if req.url()=="/api/browser_sync" && std::env::var("RCLV_BROWSER_DELTA").as_deref()==Ok("1") {
+            "3-sse"
+        } else {
+            "hints-sse"
+        };
+        response.add_header(Header::from_bytes("X-Rondclave-Live",live).expect("fixed live header"));
     }
     if status == 200 && req.url() == "/api/chat_attachment" {
         response.add_header(
@@ -359,7 +367,7 @@ fn reject(req: Request, status: u16, code: &str) {
         None,
     )
 }
-fn handle(mut req: Request, state: &Shared) {
+fn handle(mut req: Request, state: &Arc<Shared>) {
     // A fixed DNS RP for browsers; the existing bearer bridge still uses loopback IP.
     let host = header(&req, "Host");
     let browser = host == state.origin.trim_start_matches("http://");
@@ -393,6 +401,23 @@ fn handle(mut req: Request, state: &Shared) {
     let same = browser && origin == state.origin;
     if !origin.is_empty() && !same {
         return reject(req, 403, "FORBIDDEN");
+    }
+    if req.url() == "/events/live" {
+        if std::env::var("RCLV_BROWSER_DELTA").as_deref()!=Ok("1") {
+            return reject(req,404,"NOT_FOUND");
+        }
+        if req.method()!=&Method::Post || !same ||
+            req.headers().iter().any(|h| h.field.equiv("Authorization")) ||
+            header(&req,"Content-Type").split(';').next()!=Some("application/json") {
+            return reject(req,403,"FORBIDDEN");
+        }
+        let Some(cookie)=session else { return reject(req,401,"UNAUTHORIZED") };
+        let screen=header(&req,"X-Rondclave-Screen");
+        if !screen.is_empty() && (screen.len()!=64 || !screen.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return reject(req,401,"UNAUTHORIZED");
+        }
+        let token=format!("{cookie}{screen}");
+        return state.browser_streams.open(req,state,&token);
     }
     if req.method() == &Method::Get && req.url() == "/events" {
         // EventSource may omit Origin on same-origin GET requests.
@@ -549,7 +574,7 @@ fn handle(mut req: Request, state: &Shared) {
     // An explicitly supplied credential must not silently fall back to the
     // browser session if it is malformed or duplicated.
     let auth = if bearer {
-        if ceremony {
+        if ceremony || op == "browser_sync" {
             return reject(req, 401, "UNAUTHORIZED");
         }
         let Some(token) = auth.strip_prefix("Bearer ") else {
@@ -576,6 +601,7 @@ fn handle(mut req: Request, state: &Shared) {
         return reject(req, 401, "UNAUTHORIZED");
     };
     let max = match op {
+        "browser_sync" => 48 * 1024,
         "chat_send" => MAX_SEND,
         "chat_upload" => 1040 * 1024,
         "chat_set_avatar" => 192 * 1024,
@@ -675,6 +701,7 @@ fn handle(mut req: Request, state: &Shared) {
         state.wake.notify_all()
     }
     state.streams.publish(&hub, &reply);
+    state.browser_streams.publish(&hub, &reply);
     drop(hub);
     if op == "admin_access" && args["pending_only"] == true && reply.status == 200 {
         oidc_host::label_requests(&mut reply.data);

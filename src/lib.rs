@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 mod access;
+mod browser_sync;
 mod ceremony;
 mod chat;
 mod features;
@@ -51,6 +52,7 @@ impl Fault {
             "FORBIDDEN" | "REAUTH_REQUIRED" => 403,
             "NOT_FOUND" => 404,
             "RATE_LIMITED" => 429,
+            "BROWSER_STREAM_OVERFLOW" => 413,
             "INTERNAL" | "UNAVAILABLE" | "MUSE_ROLLOUT_PENDING" => 503,
             "STORAGE_FULL" => 507,
             "CONFLICT" | "HANDLE_TAKEN" | "PAUSED" | "STALE_EPOCH" | "QUOTA_GUARD"
@@ -274,6 +276,15 @@ impl Call<'_> {
                     "chat_read" | "chat_attachment" => a.get("cache"),
                     "chat_seen" => Some(a.get("cache").ok_or(INVALID)?),
                     "chat_send" => a.get("viewer"),
+                    "chat_list_rooms" if a.get("viewer").is_some() => {
+                        let scope = &a["viewer"];
+                        rooms::fields(a, &["viewer"])?;
+                        rooms::fields(scope, &["id", "role", "generation"])?;
+                        text(scope, "id", 48)?;
+                        text(scope, "role", 8)?;
+                        number(&scope["generation"])?;
+                        Some(scope)
+                    }
                     "logout" if a.get("push_device").is_some() => Some(a.get("viewer").ok_or(INVALID)?),
                     "chat_upload" | "session_lock" | "my_profile" |
                     "push_settings" | "push_preferences" | "push_table" |
@@ -340,49 +351,8 @@ impl Call<'_> {
         let mut cost = 0;
         let mut room_change = None;
         let out = match op {
-            "chat_whoami" => {
-                let mut who = self.db.one(
-                    "SELECT i.id,i.handle,i.display_name,i.kind,h.role,h.permission,h.generation,i.cursor,a.avatar_version FROM public_profiles i JOIN membership h ON h.id=i.id LEFT JOIN avatars a ON a.identity_id=i.id WHERE i.id=?",
-                    json!([id]),
-                )?;
-                let info=who.as_object_mut().ok_or(DB)?;
-                if (agent || owner) && self.db.inbox_host().is_some() {
-                    info.insert("inbox_supported".into(), json!(true));
-                }
-                // Reuse the visible owner's regular refresh. The badge needs neither
-                // invitee names nor the whole grants list on every chat poll.
-                if owner {
-                    if self.db.inbox_host().is_some() {
-                        info.insert("remote_mcp_supported".into(), json!(true));
-                    }
-                    self.expire_enrollments()?;
-                    let total = self.db.one(
-                        "SELECT COUNT(*) AS n FROM invitations WHERE credential_id IS NOT NULL AND expires>?",
-                        json!([self.now]),
-                    )?;
-                    info.insert("pending_count".into(), total["n"].clone());
-                    info.insert("management_pending_count".into(), self.management_count()?);
-                }
-                if let Some(key) = session.as_deref() {
-                    let hosted = self.db.inbox_host().is_some();
-                    info.insert("push_supported".into(), json!(hosted));
-                    if hosted {
-                        info.insert("push_session".into(), json!(self.push_session(key)));
-                        info.insert("push_account".into(), json!(self.push_account(&id)));
-                    }
-                }
-                if management_allowed && self.management_enabled(&id)? {
-                    info.insert("management_enabled".into(), json!(true));
-                }
-                // Do not expose Hub-wide write counters, storage usage or configured
-                // limits to a principal that cannot inspect the whole Hub.
-                for (field,value) in state.as_object().ok_or(DB)? {
-                    if owner || matches!(field.as_str(),"manual"|"quota"|"paused"|"storage_full"|"epoch") {
-                        info.insert(field.clone(),value.clone());
-                    }
-                }
-                who
-            }
+            "chat_whoami" => self.account_state(&id, agent, management_allowed, &state, true, session.as_deref())?,
+            "browser_sync" => self.browser_sync(&id, session.as_deref().ok_or(FORBIDDEN)?, a, &state)?,
             "chat_participants" => self.participants(&id,a)?,
             "chat_avatar" => self.avatar(&id,a)?,
             "chat_set_avatar" => self.set_avatar(&id,a,&state,&mut cost)?,
@@ -498,6 +468,8 @@ impl Call<'_> {
                 Some(Change::Room(text(&reply.data, "id", 64)?.into()))
             }
             "chat_pin_room" if cost > 0 => Some(Change::Audience(vec![id])),
+            // Unread counts are per browser account, not shared activity.
+            "owner_mark" => Some(Change::OwnRoom(id, text(a, "room_id", 64)?.into())),
             "chat_seen"
             | "inbox_page"
             | "admin_rename_room"
@@ -517,7 +489,7 @@ impl Call<'_> {
                 Some(Change::Profile(id))
             }
             "admin_rename" if cost > 0 => Some(Change::Profile(text(a, "id", 48)?.into())),
-            "admin_set_agent_type" if cost > 0 => Some(Change::Owner),
+            "admin_set_agent_type" if cost > 0 => Some(Change::Profile(text(a, "id", 48)?.into())),
             "admin_grant" | "admin_member" => Some(Change::Access(text(a, "id", 48)?.into())),
             "admin_invite"
             | "admin_cancel_invite"
@@ -530,6 +502,12 @@ impl Call<'_> {
         reply.human_push = self.db.push_available()
             && op == "manage_invite_agent"
             && reply.data["status"] == "pending_owner";
+        if quota_changed {
+            reply.change = Some(match reply.change.take() {
+                Some(change) if !matches!(change, Change::Control) => Change::Group(vec![change,Change::Control]),
+                _ => Change::Control,
+            });
+        }
         reply.wake = quota_changed
             || match op {
                 "chat_send" | "chat_delete" | "inbox_finish" | "inbox_close" | "admin_inbox"
@@ -552,6 +530,59 @@ impl Call<'_> {
                 _ => false,
             };
         Ok(reply)
+    }
+    fn browser_account(&self,id:&str,state:&V,session:Option<&str>) -> Result<V> {
+        let mut account=self.account_state(id,false,false,state,false,session)?;
+        if account["quota"]==true {
+            account["quota_ttl_s"]=json!(86400-self.now.rem_euclid(86400));
+        }
+        Ok(account)
+    }
+    fn account_state(&self, id: &str, agent: bool, management_allowed: bool, state: &V, cleanup: bool, session: Option<&str>) -> Result<V> {
+        let owner = id == OWNER;
+        let mut who = self.db.one(
+            "SELECT i.id,i.handle,i.display_name,i.kind,h.role,h.permission,h.generation,i.cursor,a.avatar_version FROM public_profiles i JOIN membership h ON h.id=i.id LEFT JOIN avatars a ON a.identity_id=i.id WHERE i.id=?",
+            json!([id]),
+        )?;
+        let info=who.as_object_mut().ok_or(DB)?;
+        if (agent || owner) && self.db.inbox_host().is_some() {
+            info.insert("inbox_supported".into(), json!(true));
+        }
+        // Reuse the visible owner's regular refresh. The badge needs neither
+        // invitee names nor the whole grants list on every chat poll.
+        if owner {
+            if self.db.inbox_host().is_some() {
+                info.insert("remote_mcp_supported".into(), json!(true));
+            }
+            if cleanup { self.expire_enrollments()?; }
+            let total = self.db.one(
+                "SELECT COUNT(*) AS n FROM invitations WHERE credential_id IS NOT NULL AND expires>?",
+                json!([self.now]),
+            )?;
+            info.insert("pending_count".into(), total["n"].clone());
+            info.insert("management_pending_count".into(), self.management_count()?);
+        }
+        // These Push bindings belong only to a fully authenticated browser
+        // session, never an agent, MCP, or a socket person delta.
+        if let Some(key) = session {
+            let hosted = self.db.inbox_host().is_some();
+            info.insert("push_supported".into(), json!(hosted));
+            if hosted {
+                info.insert("push_session".into(), json!(self.push_session(key)));
+                info.insert("push_account".into(), json!(self.push_account(id)));
+            }
+        }
+        if management_allowed && self.management_enabled(&id)? {
+            info.insert("management_enabled".into(), json!(true));
+        }
+        // Do not expose Hub-wide write counters, storage usage or configured
+        // limits to a principal that cannot inspect the whole Hub.
+        for (field,value) in state.as_object().ok_or(DB)? {
+            if owner || matches!(field.as_str(),"manual"|"quota"|"paused"|"storage_full"|"epoch") {
+                info.insert(field.clone(),value.clone());
+            }
+        }
+        Ok(who)
     }
     fn state(&self) -> Result<V> {
         let row = self

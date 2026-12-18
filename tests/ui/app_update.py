@@ -120,7 +120,7 @@ def exercise(page, session):
         # A check already in flight when the fixture swaps builds can still
         # return the earlier release. Wait for the check for this build.
         def saw_current(response):
-            return (response.url.endswith("/api/chat_whoami")
+            return (response.url.endswith(("/api/chat_whoami", "/api/browser_sync"))
                     and json.loads(response.headers.get("x-rondclave-release", "null")) == release)
 
         with page.expect_response(saw_current):

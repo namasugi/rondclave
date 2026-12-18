@@ -191,6 +191,25 @@ fn run(bytes: &[u8]) -> Result<Reply> {
         let owner_only = req["owner_only"].as_bool().ok_or(INVALID)?;
         let data = match kind.as_str() {
             Some("subscribe") => json!(ctx.subscribe(text(&req, "token", 64)?, owner_only)?),
+            Some("browser-subscribe") => json!(ctx.subscribe_browser(
+                text(&req,"token",64)?,text(&req,"admission",113)?,None,owner_only)?),
+            Some("browser-scope") => {
+                let sub: live::BrowserSubscriber =
+                    serde_json::from_value(req["subscriber"].clone()).map_err(|_| INVALID)?;
+                let sub = ctx.switch_browser(&sub, req["room"].as_str(), owner_only)?;
+                let snapshot = ctx.browser_stream_snapshot(&sub,req.get("watch"),owner_only)?;
+                json!({"subscriber":sub,"snapshot":snapshot})
+            }
+            Some("browser-publish") => {
+                let change: live::Change =
+                    serde_json::from_value(req["change"].clone()).map_err(|_| INVALID)?;
+                let subs: Vec<live::BrowserSubscriber> =
+                    serde_json::from_value(req["subscribers"].clone()).map_err(|_| INVALID)?;
+                if subs.len() > 32 {
+                    return Err(INVALID);
+                }
+                json!(subs.iter().map(|sub| ctx.publish_browser(sub,&change,owner_only)).collect::<Vec<_>>())
+            }
             Some("publish") => {
                 let change: live::Change =
                     serde_json::from_value(req["change"].clone()).map_err(|_| INVALID)?;

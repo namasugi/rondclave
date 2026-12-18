@@ -40,7 +40,7 @@ fn optional(v: &V, default: i64) -> Result<i64> {
         number(v)
     }
 }
-fn message(v: &V) -> Result<V> {
+pub(super) fn message(v: &V) -> Result<V> {
     let reference = if v["ref_seq"].is_null() {
         V::Null
     } else {

@@ -19,7 +19,20 @@ pub(super) fn fields(a: &V, allowed: &[&str]) -> Result<()> {
 
 impl Call<'_> {
     pub(super) fn rooms(&self, id: &str, a: &V, agent: bool) -> Result<V> {
-        fields(a, &["query"])?;
+        self.room_list(id, a, agent, None, None)
+    }
+
+    pub(super) fn browser_rooms(&self, id: &str, cursor: i64) -> Result<V> {
+        self.room_list(id, &json!({}), false, Some(cursor), None)
+    }
+
+    pub(super) fn browser_room(&self, id: &str, room: &str) -> Result<V> {
+        self.room_list(id, &json!({}), false, Some(self.cursor(id)?), Some(room))
+    }
+
+    fn room_list(&self, id: &str, a: &V, agent: bool, browser_cursor: Option<i64>, selected: Option<&str>) -> Result<V> {
+        fields(a, &["query", "viewer"])?;
+        if agent && a.get("viewer").is_some() { return Err(INVALID); }
         let query = a.get("query").map(|_| text(a, "query", 100)).transpose()?;
         if agent && query.is_some() {
             return Err(FORBIDDEN);
@@ -41,6 +54,11 @@ impl Call<'_> {
         } else {
             ("", "", "")
         };
+        // One bounded response; extreme sidebars can use the existing full read.
+        let limit = if browser_cursor.is_some() { "LIMIT 513" } else { "" };
+        // The optional exact-room filter is internal renderer context, never
+        // interpolated from a public request or used in place of the ACL.
+        let exact = if selected.is_some() { "AND r.id=?3" } else { "" };
         let sql = format!(
             "SELECT r.id,r.name,r.topic,r.created_by,r.archived,r.created_at,a.visibility,
             a.permission='write' AS can_write, p.viewer IS NOT NULL AS pinned,
@@ -56,11 +74,13 @@ impl Call<'_> {
             LEFT JOIN room_pins p ON p.room_id=r.id AND p.viewer=a.viewer
             LEFT JOIN room_lifecycle v ON v.room_id=r.id
             {join}
-            WHERE a.viewer=?2 {filter} ORDER BY pinned DESC,last_seq DESC,r.id"
+            WHERE a.viewer=?2 {filter} {exact} ORDER BY pinned DESC,last_seq DESC,r.id {limit}"
         );
-        let mut args = vec![json!(self.cursor(id)?), json!(id)];
+        let mut args = vec![json!(if let Some(cursor) = browser_cursor { cursor } else { self.cursor(id)? }), json!(id)];
         if let Some(q) = query {
             args.push(json!(q.trim()));
+        } else if let Some(room) = selected {
+            args.push(json!(room));
         }
         let mut rows = self.db.query(&sql, V::Array(args))?;
         for r in &mut rows {
@@ -285,7 +305,7 @@ impl Call<'_> {
                 }
                 let uploads = self.db.query("DELETE FROM attachment_uploads WHERE file_id IS NULL AND room_id=? RETURNING received",json!([room]))?;
                 *cost += uploads::removal_cost(&uploads)?;
-                change = live::Change::Audience(viewers);
+                change = live::Change::RoomLifecycle(room.into(), viewers);
                 // Cascades fence inflight claims, attempts and watchers. A
                 // restore never reactivates a notification destination.
                 if self.db.inbox_host().is_some() {
@@ -327,6 +347,7 @@ impl Call<'_> {
                     .run("UPDATE rooms SET archived=0 WHERE id=?", json!([room]))?;
                 self.change_access(room, cost)?;
                 self.clear_managed_archive(room, cost)?;
+                change=live::Change::RoomLifecycle(room.into(),vec![]);
             }
         }
         self.db.run(

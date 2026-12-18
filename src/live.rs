@@ -4,10 +4,15 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
+mod browser;
+pub use browser::{BrowserDelivery, BrowserDelta, BrowserSubscriber};
+
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Change {
     Room(String),
+    RoomLifecycle(String, Vec<String>),
     Audience(Vec<String>),
+    OwnRoom(String, String),
     Message(i64),
     Reads(Vec<i64>),
     Profile(String),
@@ -15,6 +20,7 @@ pub enum Change {
     Owner,
     Control,
     Sessions,
+    Group(Vec<Change>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -44,6 +50,11 @@ impl Call<'_> {
     }
 
     pub fn signal(&self, sub: &Subscriber, change: &Change, owner_only: bool) -> Signal {
+        if let Change::Group(changes)=change {
+            return changes.iter().map(|part| self.signal(sub,part,owner_only))
+                .max_by_key(|s| match s { Signal::Skip=>0,Signal::Refresh=>1,Signal::Close=>2 })
+                .unwrap_or(Signal::Skip);
+        }
         let id = sub.viewer.as_str();
         if !eq(
             &sub.seal,
@@ -61,7 +72,9 @@ impl Call<'_> {
         }
         let visible = match change {
             Change::Audience(viewers) => viewers.iter().any(|v| v == id),
+            Change::OwnRoom(who, _) => who == id,
             Change::Room(room) => self.room_access(id, room, false).is_ok(),
+            Change::RoomLifecycle(room, viewers) => id==OWNER || viewers.iter().any(|v|v==id) || self.room_access(id,room,false).is_ok(),
             // Reactions to posts before an invitation are not visible either.
             Change::Message(seq) => self.message_access(id, *seq, false).is_ok(),
             Change::Reads(seqs) => self.authored_visible(id, seqs),
@@ -69,7 +82,7 @@ impl Call<'_> {
             Change::Access(who) => id == OWNER || who == id,
             Change::Owner => id == OWNER,
             Change::Control => true,
-            Change::Sessions => false,
+            Change::Sessions | Change::Group(_) => false,
         };
         if visible {
             Signal::Refresh
