@@ -55,6 +55,7 @@ const BROWSER_TAG = "browser-delta:v3";
 const BROWSER_PING = "rclv-delta-ping/v3";
 const BROWSER_ADMISSION = /^rcd3_[a-f0-9]{108}$/u;
 const BROWSER_ROOM = /^[a-f0-9]{32}$/u;
+const SESSION_MAX_AGE = 7776000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const fatalDecoder = new TextDecoder("utf-8", { fatal: true });
@@ -131,7 +132,7 @@ function hub(env) {
 }
 
 async function boundedJSON(req, op) {
-  const max = (op === "gadget_pilot" ? 4 : op === "browser_sync" ? 48 : op === "chat_send" ? 1792 : op === "chat_upload" ? 1040 : op === "chat_set_avatar" ? 192 : 96) * 1024;
+  const max = (op === "gadget_pilot" || op === "chat_presence" ? 4 : op === "browser_sync" ? 48 : op === "chat_send" ? 1792 : op === "chat_upload" ? 1040 : op === "chat_set_avatar" ? 192 : 96) * 1024;
   if (!req.body) throw new Error();
   if (Number(req.headers.get("Content-Length")) > max) throw new RangeError();
   const reader = req.body.getReader();
@@ -362,13 +363,18 @@ export default {
         const targets = wakeAgents(env.INBOX_WAKE_AGENTS);
         const poll = /^v1:([a-z0-9_-]{1,48}):([1-9][0-9]{0,11}):[a-f0-9]{64}$/.exec(env.RCLV_INBOX_MCP ?? "");
         const activePoll = maintenance === "0" && poll && +poll[2] > Date.now()/1000;
+        const outHeaders = { ...headers };
+        const setCookie = reply.headers.get("Set-Cookie");
+        if (setCookie) outHeaders["Set-Cookie"] = setCookie;
+        const ttlHeader = reply.headers.get("X-Rondclave-Session-TTL");
+        if (ttlHeader) outHeaders["X-Rondclave-Session-TTL"] = ttlHeader;
         return Response.json(data.map(agent => ({...agent, connection_host: {
           muse:target?.agent === agent.id,
           ...(regular?.agent === agent.id && agent.kind === "muse" && agent.disabled === 0 ? {muse_regular:true} : {}),
           dots_wake:maintenance === "0" && typeof env.INBOX_WAKE?.fetch === "function" && targets?.includes(agent.id) === true,
           scheduled:!!activePoll && poll[1] === agent.id,
           webhook:maintenance === "0" && typeof env.WEBHOOK_EGRESS?.fetch === "function",
-        }})), {headers});
+        }})), {headers: outHeaders});
       }
       if (!["chat_whoami","browser_sync"].includes(op) || ["agent","room_agent"].includes(auth) || !reply.ok) return reply;
       // Identify the web build actually served at this edge, not the Hub ABI.
@@ -429,6 +435,8 @@ export class Hub extends DurableObject {
       throw new Error("Invalid storage guard configuration");
     }
     this.waiters = new Set();
+    this.presence = new Map();
+    this.presenceLastBroadcast = new Map();
     this.run = bind(ctx.storage.sql);
     // Fixed transport-only heartbeat: no cookies, room data, SQL, or wake dispatch.
     if (env.RCLV_BROWSER_DELTA === "1") {
@@ -443,7 +451,8 @@ export class Hub extends DurableObject {
     let schemaCurrent = false;
     try {
       schemaCurrent = ctx.storage.kv?.get("rondclave_schema_sig") === schemaFingerprint &&
-        !ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type='index' AND name='messages_room_seq'").toArray().length;
+        !ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type='index' AND name='messages_room_seq'").toArray().length &&
+        ctx.storage.sql.exec("PRAGMA table_info(messages)").toArray().some(c => c.name === "edited_at");
     } catch { schemaCurrent = false; }
     if (!schemaCurrent) {
       ctx.storage.transactionSync(() => {
@@ -454,6 +463,8 @@ export class Hub extends DurableObject {
         // Schema statements are static, contain no embedded semicolons.
         for (const ddl of [schema, inboxSchema, pushSchema])
           for (const stmt of ddl.split(";")) if (stmt.trim()) ctx.storage.sql.exec(stmt);
+        if (!ctx.storage.sql.exec("PRAGMA table_info(messages)").toArray().some(c => c.name === "edited_at"))
+          ctx.storage.sql.exec("ALTER TABLE messages ADD COLUMN edited_at INTEGER");
         // Each separately delimited trigger has one complete SQLite statement.
         for (const trigger of museInviteTriggers.split("-- next-trigger"))
           if (trigger.trim()) ctx.storage.sql.exec(trigger);
@@ -715,6 +726,10 @@ export class Hub extends DurableObject {
       try { this.#publish(reply.change, { owner_hash, owner_only: input.owner_only }); }
       catch { this.#resetBrowserTransport(); /* no privileged fallback broadcast */ }
     }
+    if (reply.commit && reply.presence) {
+      try { this.#applyPresence(owner_hash, reply.presence, input.owner_only); }
+      catch { /* ephemeral presence never breaks committed calls */ }
+    }
     const purging = reply.commit && op === "admin_delete_room" && this.purgeEnabled;
     if (purging) this.purgeAt = Math.min(this.purgeAt, Date.now() + 100);
     const uploadAt = op === "chat_upload" && reply.commit && this.purgeEnabled ? reply.data.expires * 1000 : Infinity;
@@ -732,6 +747,9 @@ export class Hub extends DurableObject {
       this.ctx.waitUntil(this.#arm(owner_hash));
     }
     if (reply.wake) for (const wake of this.waiters) wake();
+    let refreshTtl = reply.commit && reply.status === 200 &&
+      Number.isSafeInteger(reply.session_refresh_ttl) && reply.session_refresh_ttl > 0
+      ? reply.session_refresh_ttl : null;
     if ((op === "chat_wait" || op === "inbox_wait" || museWait || remoteWait) && reply.status === 200) {
       const timeArgs = remoteWait ? args?.params?.arguments : args;
       const end = input.wait_deadline_ms ?? (started + Math.min(20, timeArgs?.timeout_s ?? 20) * 1000);
@@ -761,6 +779,14 @@ export class Hub extends DurableObject {
         // Never let a disconnected poll acquire a full processing lease.
         if (abortableWait && req.signal.aborted) return fail(499, "DISCONNECTED");
         reply = this.transact(input);
+        if (reply.commit && reply.presence) {
+          try { this.#applyPresence(owner_hash, reply.presence, input.owner_only); }
+          catch { /* ephemeral presence never breaks committed calls */ }
+        }
+        if (reply.commit && reply.status === 200 &&
+            Number.isSafeInteger(reply.session_refresh_ttl) && reply.session_refresh_ttl > 0) {
+          refreshTtl = reply.session_refresh_ttl;
+        }
         if (reply.wake) for (const wake of this.waiters) wake();
         if (op === "inbox_wait" && this.dispatchAvailable && reply.commit)
           this.ctx.waitUntil(this.#arm(owner_hash));
@@ -790,13 +816,20 @@ export class Hub extends DurableObject {
       h["Content-Disposition"] = 'attachment; filename="attachment.json"';
     }
     if (input.auth === "ceremony" && op === "finish" && reply.status === 200 && reply.data.session) {
-      h["Set-Cookie"] = "__Host-rondclave=" + reply.data.session + "; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Strict";
+      h["Set-Cookie"] = `__Host-rondclave=${reply.data.session}; Path=/; Max-Age=${SESSION_MAX_AGE}; HttpOnly; Secure; SameSite=Strict`;
       delete reply.data.session;
     } else if (input.auth === "ceremony" && op === "finish" && reply.status === 200 &&
                reply.data.status === "pending" && reply.data.method === "sso") {
       h["Set-Cookie"] = "__Host-rondclave-sso=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax";
     } else if (op === "logout" && reply.status === 200) {
       h["Set-Cookie"] = "__Host-rondclave=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict";
+    } else if (["session", "owner_session"].includes(input.auth) && op !== "logout" &&
+               reply.status === 200 && refreshTtl !== null) {
+      const cookieOnly = typeof input.token === "string" ? input.token.slice(0, 64) : "";
+      if (/^[a-f0-9]{64}$/.test(cookieOnly)) {
+        h["Set-Cookie"] = `__Host-rondclave=${cookieOnly}; Path=/; Max-Age=${refreshTtl}; HttpOnly; Secure; SameSite=Strict`;
+        h["X-Rondclave-Session-TTL"] = String(refreshTtl);
+      }
     }
     return Response.json(reply.data, { status: reply.status, headers: h });
   }
@@ -813,6 +846,10 @@ export class Hub extends DurableObject {
     if (reply.change) {
       try { this.#publish(reply.change, { owner_hash, owner_only: false }); }
       catch { this.#resetBrowserTransport(); }
+    }
+    if (reply.presence) {
+      try { this.#applyPresence(owner_hash, reply.presence, false); }
+      catch { /* ephemeral presence never breaks alarm dispatch */ }
     }
     return reply.data;
   }
@@ -995,6 +1032,25 @@ export class Hub extends DurableObject {
           if (!ready) break;
           if (ready.skipped) continue;
           const delivered = await this.#webhookReply(ready.envelope);
+          if (delivered.code === 204 && ready.room_id && ready.agent_id) {
+            try {
+              if (delivered.agentStatus === "idle") {
+                this.#applyPresence(owner_hash, { kind: "clear", room_id: ready.room_id, actor_id: ready.agent_id }, false);
+              } else if (ready.presence_profile) {
+                this.#applyPresence(owner_hash, {
+                  kind: "set",
+                  room_id: ready.room_id,
+                  actor_id: ready.agent_id,
+                  role: "agent",
+                  display_name: ready.presence_profile.display_name,
+                  handle: ready.presence_profile.handle,
+                  ...(ready.presence_profile.agent_type ? { agent_type: ready.presence_profile.agent_type } : {}),
+                  state: delivered.agentStatus,
+                  ttl_ms: 45000,
+                }, false);
+              }
+            } catch { /* ephemeral presence never breaks webhook settlement */ }
+          }
           this.#dispatch(owner_hash, "webhook_settle", {
             attempt_id: ready.attempt_id, event_id: ready.event_id, retry: delivered.code === 429,
           });
@@ -1030,9 +1086,12 @@ export class Hub extends DurableObject {
       });
       const code = result.status === 204 ? 204 :
         result.status === 429 && result.headers.get("x-rclv-egress-refused") === "1" ? 429 : 502;
+      const rawStatus = code === 204 ? result.headers.get("X-Rclv-Agent-Status")?.trim() : null;
+      const agentStatus = rawStatus === "thinking" || rawStatus === "working" || rawStatus === "idle"
+        ? rawStatus : "thinking";
       const proof = probing && code === 204 ? result.headers.get("X-Rclv-Probe-Proof") : null;
       await result.body?.cancel();
-      return {code,proof: /^[a-f0-9]{64}$/.test(proof || "") ? proof : null};
+      return {code,agentStatus,proof: /^[a-f0-9]{64}$/.test(proof || "") ? proof : null};
     } catch {
       // An ambiguous attempt is never blind-retried. All messages remain pullable.
       return {code:502};
@@ -1107,6 +1166,144 @@ export class Hub extends DurableObject {
     }
   }
 
+  #prunePresence(now) {
+    for (const [room, list] of this.presence) {
+      const live = list.filter(e => e.expires_ms > now);
+      if (live.length) this.presence.set(room, live);
+      else this.presence.delete(room);
+    }
+    for (const [k, ts] of this.presenceLastBroadcast) {
+      if (now - ts >= 6000) this.presenceLastBroadcast.delete(k);
+    }
+  }
+
+  #buildPresenceFrame(room, viewer, now) {
+    const list = this.presence.get(room) || [];
+    const items = [];
+    for (const e of list) {
+      if (e.expires_ms <= now || e.id === viewer) continue;
+      items.push({
+        id: e.id,
+        role: e.role,
+        display_name: e.display_name,
+        handle: e.handle,
+        ...(e.agent_type ? { agent_type: e.agent_type } : {}),
+        state: e.state,
+        ttl_ms: Math.max(1, e.expires_ms - now),
+      });
+    }
+    return { type: "presence", room, items };
+  }
+
+  #presenceFrame(room, viewer, now) {
+    this.#prunePresence(now);
+    return this.#buildPresenceFrame(room, viewer, now);
+  }
+
+  #applyPresence(owner_hash, ev, owner_only) {
+    if (this.env.RCLV_BROWSER_DELTA !== "1") return;
+    const maintenance = this.env.MAINTENANCE || "0";
+    if (!["0", "owner-only"].includes(maintenance)) return;
+    const now = Date.now();
+    this.#prunePresence(now);
+    const affected = [];
+    if (ev.kind === "set") {
+      const dedupKey = `${ev.room_id}\0${ev.actor_id}\0${ev.state}`;
+      const list = this.presence.get(ev.room_id) || [];
+      const existing = list.find(e => e.id === ev.actor_id);
+      const deduped = existing && existing.state === ev.state &&
+        (now - (this.presenceLastBroadcast.get(dedupKey) ?? -Infinity)) < 1500;
+      const entry = {
+        id: ev.actor_id,
+        role: ev.role,
+        display_name: ev.display_name,
+        handle: ev.handle,
+        agent_type: ev.agent_type ?? null,
+        state: ev.state,
+        expires_ms: now + ev.ttl_ms,
+        updated_ms: now,
+      };
+      if (existing) {
+        Object.assign(existing, entry);
+      } else {
+        if (list.length >= 16) {
+          let oldestIdx = 0;
+          for (let i = 1; i < list.length; ++i) {
+            if (list[i].updated_ms < list[oldestIdx].updated_ms) oldestIdx = i;
+          }
+          list.splice(oldestIdx, 1);
+        }
+        list.push(entry);
+        this.presence.set(ev.room_id, list);
+      }
+      if (!deduped) {
+        this.presenceLastBroadcast.set(dedupKey, now);
+        affected.push(ev.room_id);
+      }
+    } else if (ev.kind === "clear") {
+      const rooms = ev.room_id ? [ev.room_id] : Array.from(this.presence.keys());
+      for (const room of rooms) {
+        for (const k of this.presenceLastBroadcast.keys()) {
+          if (k.startsWith(`${room}\0${ev.actor_id}\0`)) this.presenceLastBroadcast.delete(k);
+        }
+        const list = this.presence.get(room);
+        if (!list) continue;
+        const next = list.filter(e => e.id !== ev.actor_id);
+        if (next.length !== list.length) {
+          affected.push(room);
+          if (next.length) this.presence.set(room, next);
+          else this.presence.delete(room);
+        }
+      }
+    } else if (ev.kind === "clear_room") {
+      for (const k of this.presenceLastBroadcast.keys()) {
+        if (k.startsWith(`${ev.room_id}\0`)) this.presenceLastBroadcast.delete(k);
+      }
+      if (this.presence.delete(ev.room_id)) affected.push(ev.room_id);
+    } else if (ev.kind === "clear_agents") {
+      for (const [room, list] of this.presence) {
+        const next = list.filter(e => e.role !== "agent");
+        if (next.length !== list.length) {
+          affected.push(room);
+          if (next.length) this.presence.set(room, next);
+          else this.presence.delete(room);
+          for (const k of this.presenceLastBroadcast.keys()) {
+            if (k.startsWith(`${room}\0`)) this.presenceLastBroadcast.delete(k);
+          }
+        }
+      }
+    }
+    if (!affected.length) return;
+    const effectiveOwnerOnly = !!owner_only || maintenance === "owner-only";
+    for (const room of affected) {
+      const peers = [];
+      for (const socket of this.ctx.getWebSockets(BROWSER_TAG)) {
+        try {
+          if (socket.readyState !== WebSocket.OPEN) continue;
+          const info = socket.deserializeAttachment();
+          if (info?.browser === true && info.presence === true && info.cursor > 0 && info.subscriber?.room === room) {
+            peers.push({ socket, info });
+          }
+        } catch { /* disconnected or unrelated socket */ }
+      }
+      if (!peers.length) continue;
+      const acl = this.#readOnly({
+        owner_hash,
+        owner_only: effectiveOwnerOnly,
+        live: "browser-presence-acl",
+        room,
+        subscribers: peers.map(p => p.info.subscriber),
+      });
+      if (acl.status !== 200 || !Array.isArray(acl.data) || acl.data.length !== peers.length) continue;
+      for (const [i, { socket, info }] of peers.entries()) {
+        if (acl.data[i] !== true) continue;
+        try {
+          socket.send(JSON.stringify(this.#buildPresenceFrame(room, info.subscriber.viewer, now)));
+        } catch { /* best-effort ephemeral frame */ }
+      }
+    }
+  }
+
   #browserFrame(socket,info,type,value) {
     const cursor=info.cursor+1;
     if (!Number.isSafeInteger(cursor) || cursor<1) throw new Error("cursor");
@@ -1126,8 +1323,10 @@ export class Hub extends DurableObject {
       const maintenance=this.env.MAINTENANCE || "0";
       if (!["0","owner-only"].includes(maintenance)) return socket.close(4002);
       const a=JSON.parse(data);
+      const scopeKeys=a && typeof a==="object" ? Object.keys(a).sort().join(",") : "";
       if (!a || a.type!=="scope" || !Number.isSafeInteger(a.request) || a.request<1 ||
-          ![ "request,room,type","request,room,type,watch" ].includes(Object.keys(a).sort().join(",")) ||
+          !["request,room,type","presence,request,room,type","request,room,type,watch","presence,request,room,type,watch"].includes(scopeKeys) ||
+          (a.presence!==undefined && typeof a.presence!=="boolean") ||
           !(a.room===null || (typeof a.room==="string" && BROWSER_ROOM.test(a.room))) ||
           (a.watch!==undefined && (!a.watch || typeof a.watch!=="object" || Array.isArray(a.watch))))
         return socket.close(4000);
@@ -1147,8 +1346,13 @@ export class Hub extends DurableObject {
       const latest=socket.deserializeAttachment();
       if (latest?.browser!==true || latest.subscriber?.seal!==info.subscriber.seal) return socket.close(1012);
       latest.subscriber=r.data.subscriber;
+      latest.presence=a.presence===true;
       this.#browserFrame(socket,latest,latest.cursor===0 ? "snapshot" : "scope",
         {...r.data.snapshot,request:a.request});
+      if (latest.presence && latest.subscriber.room) {
+        const initFrame=this.#presenceFrame(latest.subscriber.room,latest.subscriber.viewer,Date.now());
+        if (initFrame.items.length) socket.send(JSON.stringify(initFrame));
+      }
     } catch {
       try { socket.close(4000); } catch { /* disconnected */ }
     }

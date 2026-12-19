@@ -298,6 +298,13 @@ impl<'a> Extra<'a> {
         )?;
         *cost += 1;
         if !self.mentions.is_empty() {
+            for target in &self.mentions {
+                ctx.db.run(
+                    "INSERT OR IGNORE INTO message_mentions(target_id,seq) VALUES(?,?)",
+                    json!([target, seq]),
+                )?;
+            }
+            *cost += self.mentions.len() as i64;
             let snapshots = ctx.db.query(
                 "INSERT INTO message_handles(seq,handles_json)
                  SELECT ?,json_group_object(identity_id,handle) FROM user_handles

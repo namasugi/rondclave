@@ -2,7 +2,9 @@ import { createRenderEffect, createSignal, flush, For, Show, untrack } from "sol
 import { render } from "@solidjs/web";
 import { dateTime, locale, t } from "./i18n";
 
-type Divider = { key: string; kind: "date"; date: Date };
+type Divider =
+  | { key: string; kind: "date"; date: Date }
+  | { key: "unread-divider"; kind: "unread" };
 type Message<M, V> = {
   key: string; kind: "message"; seq: number; authorId: string; own: boolean;
   visibleAuthor: boolean; post: M; view: V;
@@ -70,8 +72,10 @@ function FeedContent<M, V>(props: { data(): Feed<M, V>; actions: RowActions<M, V
         {row => {
           const first = untrack(row);
           return first.kind === "date"
-            ? <div class="divider">{dateLabel((row() as Divider).date)}</div>
-            : <MessageRow row={() => row() as Message<M, V>} actions={props.actions} />;
+            ? <div class="divider">{dateLabel((row() as Extract<Divider, { kind: "date" }>).date)}</div>
+            : first.kind === "unread"
+              ? <div id="unread-divider" class="unread-divider" role="separator" aria-label={t("message.unreadDivider")}><span>{t("message.unreadDivider")}</span></div>
+              : <MessageRow row={() => row() as Message<M, V>} actions={props.actions} />;
         }}
       </For>
     </>

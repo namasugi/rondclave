@@ -1,4 +1,4 @@
-import { createRenderEffect, createSignal, flush, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createRenderEffect, createSignal, flush, For, onCleanup, Show } from "solid-js";
 import { render } from "@solidjs/web";
 import { InkAction } from "./ink-action";
 import { dateTime, t, type MessageKey } from "./i18n";
@@ -7,7 +7,20 @@ interface Hosts {
   notifications: HTMLDialogElement;
   create: HTMLDialogElement;
   avatar: HTMLDialogElement;
+  quickSwitcher: HTMLDialogElement;
 }
+
+export interface QuickSwitcherRoom {
+  id: string;
+  name: string;
+  visibility: "open" | "private";
+  pinned?: boolean;
+  unread?: number;
+}
+export type QuickSwitcherItem =
+  | { id: string; kind: "room"; room: QuickSwitcherRoom }
+  | { id: string; kind: "view"; view: "bookmarks" | "mentions" }
+  | { id: string; kind: "search"; query: string };
 
 type RequestPermission = "read" | "write";
 interface ConnectedIdentity {
@@ -32,6 +45,8 @@ interface RequestControls {
 }
 interface Actions {
   decide(request: PendingRequest, accept: boolean, controls: RequestControls): void;
+  selectQuickItem(item: QuickSwitcherItem): void;
+  closeQuickSwitcher(): void;
 }
 type InboxStatus = "" | "common.checking" | "notice.noRequests" | "notice.requestsUnavailable";
 type ReleaseStatus = {
@@ -206,6 +221,196 @@ function Notices(props: Actions & {
   </>;
 }
 
+function fuzzyScore(name: string, query: string): number {
+  if (!query) return 1;
+  const hay = name.toLowerCase();
+  const needle = query.toLowerCase();
+  const idx = hay.indexOf(needle);
+  if (idx === 0) return 1000 - hay.length;
+  if (idx > 0) return 500 - idx * 4 - hay.length;
+  let qi = 0, score = 0, prev = -2;
+  for (let i = 0; i < hay.length && qi < needle.length; i++) {
+    if (hay[i] === needle[qi]) {
+      score += (i === prev + 1 ? 15 : 5) - i * 0.1;
+      prev = i;
+      qi++;
+    }
+  }
+  return qi === needle.length ? Math.max(1, score) : 0;
+}
+
+function QuickSwitcher(props: {
+  rooms(): readonly QuickSwitcherRoom[];
+  query(): string;
+  setQuery(q: string): void;
+  activeIndex(): number;
+  setActiveIndex(i: number): void;
+  select(item: QuickSwitcherItem): void;
+  close(): void;
+}) {
+  let listEl!: HTMLDivElement;
+  const trimmed = () => props.query().trim();
+
+  const roomItems = createMemo<QuickSwitcherItem[]>(() => {
+    const q = trimmed();
+    const ranked = props.rooms()
+      .map(room => {
+        const base = fuzzyScore(room.name, q);
+        if (!base) return null;
+        const boost = (room.pinned ? 20 : 0) + ((room.unread ?? 0) > 0 ? 10 : 0);
+        return { room, score: base + boost };
+      })
+      .filter((entry): entry is { room: QuickSwitcherRoom; score: number } => !!entry);
+    if (q) ranked.sort((a, b) => b.score - a.score || a.room.name.localeCompare(b.room.name));
+    return ranked.slice(0, 40).map(entry => ({
+      id: "room-" + entry.room.id, kind: "room", room: entry.room,
+    }));
+  });
+
+  const viewItems = createMemo<QuickSwitcherItem[]>(() => {
+    const q = trimmed();
+    const list: QuickSwitcherItem[] = [];
+    if (!q || fuzzyScore(t("bookmarks.title"), q) > 0 || fuzzyScore("saved bookmarks", q) > 0) {
+      list.push({ id: "view-bookmarks", kind: "view", view: "bookmarks" });
+    }
+    if (!q || fuzzyScore(t("mentions.title"), q) > 0 || fuzzyScore("mentions", q) > 0) {
+      list.push({ id: "view-mentions", kind: "view", view: "mentions" });
+    }
+    if (q) {
+      list.push({ id: "search-all", kind: "search", query: q });
+    }
+    return list;
+  });
+
+  const allItems = createMemo(() => [...roomItems(), ...viewItems()]);
+  const clampedIndex = () => {
+    const items = allItems();
+    if (!items.length) return -1;
+    return Math.min(Math.max(0, props.activeIndex()), items.length - 1);
+  };
+  const activeItem = () => {
+    const idx = clampedIndex();
+    return idx >= 0 ? allItems()[idx] : undefined;
+  };
+  const activeId = () => {
+    const item = activeItem();
+    return item ? "qs-opt-" + item.id : undefined;
+  };
+
+  createEffect(activeId, id => {
+    if (id && listEl) {
+      const target = listEl.querySelector<HTMLElement>("#" + CSS.escape(id));
+      target?.scrollIntoView({ block: "nearest" });
+    }
+  });
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    const items = allItems();
+    if (e.key === "ArrowDown") {
+      if (!items.length) return;
+      e.preventDefault();
+      props.setActiveIndex((clampedIndex() + 1) % items.length);
+    } else if (e.key === "ArrowUp") {
+      if (!items.length) return;
+      e.preventDefault();
+      props.setActiveIndex((clampedIndex() - 1 + items.length) % items.length);
+    } else if (e.key === "Enter") {
+      const item = activeItem();
+      if (!item) return;
+      e.preventDefault();
+      props.select(item);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      props.close();
+    }
+  };
+
+  const renderOption = (item: () => QuickSwitcherItem) => {
+    const selected = () => activeItem()?.id === item().id;
+    const roomItem = () => {
+      const current = item();
+      return current.kind === "room" ? current.room : undefined;
+    };
+    const viewItem = () => {
+      const current = item();
+      return current.kind === "view" ? current.view : undefined;
+    };
+    const searchItem = () => {
+      const current = item();
+      return current.kind === "search" ? current.query : undefined;
+    };
+    return (
+      <button type="button" role="option" id={"qs-opt-" + item().id}
+        class="quick-switcher-option"
+        aria-selected={selected() ? "true" : "false"}
+        onMouseMove={() => {
+          const id = item().id;
+          const idx = allItems().findIndex(x => x.id === id);
+          if (idx >= 0 && idx !== clampedIndex()) props.setActiveIndex(idx);
+        }}
+        onClick={() => props.select(item())}>
+        <Show when={roomItem()}>{r => <>
+          <Glyph name={r().pinned ? "pin-icon" : r().visibility === "private" ? "lock-icon" : "number-icon"} />
+          <span class="quick-switcher-name">{r().name}</span>
+          <Show when={r().visibility === "private" && r().pinned}>
+            <svg class="icon quick-switcher-lock" aria-hidden="true"><use href="#lock-icon"/></svg>
+          </Show>
+          <Show when={(r().unread ?? 0) > 0}>
+            <span class="room-unread" aria-hidden="true" />
+          </Show>
+        </>}</Show>
+        <Show when={viewItem()}>{v => <>
+          <Glyph name={v() === "bookmarks" ? "bookmark-icon" : "mention-icon"} />
+          <span class="quick-switcher-name">{t(v() === "bookmarks" ? "bookmarks.title" : "mentions.title")}</span>
+        </>}</Show>
+        <Show when={searchItem()}>{q => <>
+          <Glyph name="search-icon" />
+          <span class="quick-switcher-name">{t("switcher.searchFor", { query: q() })}</span>
+        </>}</Show>
+      </button>
+    );
+  };
+
+  return <>
+    <div class="layer-shade" aria-hidden="true" onClick={props.close}></div>
+    <div id="quick-switcher-card" class="layer-card">
+      <div class="quick-switcher-head">
+        <h2 id="quick-switcher-title" class="sr-only">{t("switcher.title")}</h2>
+        <Glyph name="search-icon" />
+        <input id="quick-switcher-input" type="search" role="combobox"
+          aria-autocomplete="list" aria-expanded="true" aria-controls="quick-switcher-list"
+          aria-activedescendant={activeId()}
+          placeholder={t("switcher.placeholder")} autocomplete="off" spellcheck={false}
+          value={props.query()}
+          onInput={e => { props.setQuery(e.currentTarget.value); props.setActiveIndex(0); }}
+          onKeyDown={onKeyDown} />
+        <button id="quick-switcher-close" class="plain" type="button" aria-label={t("common.close")} onClick={props.close}>
+          <Glyph name="close-icon" />
+        </button>
+      </div>
+      <div id="quick-switcher-list" role="listbox" aria-label={t("switcher.results")} ref={el => { listEl = el; }}>
+        <Show when={allItems().length === 0}>
+          <p class="quick-switcher-empty">{t("switcher.empty")}</p>
+        </Show>
+        <Show when={roomItems().length > 0}>
+          <div class="quick-switcher-group" role="group" aria-label={t("switcher.roomsGroup")}>
+            <div class="quick-switcher-group-label" role="presentation">{t("switcher.roomsGroup")}</div>
+            <For each={roomItems()} keyed={item => item.id}>{renderOption}</For>
+          </div>
+        </Show>
+        <Show when={viewItems().length > 0}>
+          <div class="quick-switcher-group" role="group" aria-label={t("switcher.viewsGroup")}>
+            <div class="quick-switcher-group-label" role="presentation">{t("switcher.viewsGroup")}</div>
+            <For each={viewItems()} keyed={item => item.id}>{renderOption}</For>
+          </div>
+        </Show>
+      </div>
+      <div class="quick-switcher-foot" aria-hidden="true">{t("switcher.hint")}</div>
+    </div>
+  </>;
+}
+
 export function mountLayers(hosts: Hosts, actions: Actions) {
   const [hint, updateHint] = createSignal<MessageKey>("room.privateHint");
   const [submitLabel, updateSubmitLabel] = createSignal<MessageKey>("common.create");
@@ -215,11 +420,17 @@ export function mountLayers(hosts: Hosts, actions: Actions) {
   const [release, updateRelease] = createSignal("");
   const [releaseBusy, updateReleaseBusy] = createSignal(false);
   const [releaseStatus, updateReleaseStatus] = createSignal<ReleaseStatus>();
+  const [qsRooms, setQsRooms] = createSignal<readonly QuickSwitcherRoom[]>([]);
+  const [qsQuery, setQsQuery] = createSignal("");
+  const [qsActiveIndex, setQsActiveIndex] = createSignal(0);
   const disposers = [
     render(() => <CreateRoom hint={hint} submitLabel={submitLabel} />, hosts.create),
     render(() => <AvatarMenu resetting={resetting} />, hosts.avatar),
     render(() => <Notices {...actions} rows={rows} status={status}
       release={release} releaseBusy={releaseBusy} releaseStatus={releaseStatus} />, hosts.notifications),
+    render(() => <QuickSwitcher rooms={qsRooms} query={qsQuery} setQuery={setQsQuery}
+      activeIndex={qsActiveIndex} setActiveIndex={setQsActiveIndex}
+      select={actions.selectQuickItem} close={actions.closeQuickSwitcher} />, hosts.quickSwitcher),
   ];
   // Keep native measurements, focus and animation in the triggering event:
   // on mount and in dispatches the DOM must already reflect the new state.
@@ -244,6 +455,16 @@ export function mountLayers(hosts: Hosts, actions: Actions) {
     },
     clearInbox() {
       flush(() => { updateRows([]); updateStatus(""); });
+    },
+    setQuickSwitcherRooms(rooms: readonly QuickSwitcherRoom[]) {
+      flush(() => setQsRooms(rooms));
+    },
+    resetQuickSwitcher(rooms: readonly QuickSwitcherRoom[]) {
+      flush(() => {
+        setQsRooms(rooms);
+        setQsQuery("");
+        setQsActiveIndex(0);
+      });
     },
     dispose() { for (const dispose of disposers) dispose(); },
   };

@@ -12,7 +12,7 @@ pub(crate) const BROWSER_OVERFLOW: Fault = Fault(
     "This authenticated view exceeds the live stream limit.",
 );
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct BrowserSubscriber {
     pub viewer: String,
     key: String,
@@ -255,6 +255,31 @@ impl Call<'_> {
         BrowserDelivery::Refresh
     }
 
+    pub fn authorize_presence(
+        &self,
+        subs: &[BrowserSubscriber],
+        room: &str,
+        owner_only: bool,
+    ) -> Vec<bool> {
+        use std::collections::HashMap;
+        let mut checked: HashMap<(&str, i64), bool> = HashMap::new();
+        subs.iter()
+            .map(|sub| {
+                if sub.room.as_deref() != Some(room) || !self.valid_browser_scope(sub, owner_only)
+                {
+                    return false;
+                }
+                *checked
+                    .entry((sub.viewer.as_str(), sub.generation))
+                    .or_insert_with(|| {
+                        self.generation(&sub.viewer)
+                            .is_ok_and(|g| g == sub.generation)
+                            && self.room_access(&sub.viewer, room, false).is_ok()
+                    })
+            })
+            .collect()
+    }
+
     pub fn publish_browser(
         &self,
         sub: &BrowserSubscriber,
@@ -308,9 +333,13 @@ impl Call<'_> {
                     return Ok(None);
                 };
                 let rows = self.db.query(
-                    "SELECT m.seq,(SELECT COUNT(*) FROM message_reads rd
-                        JOIN room_access acc ON acc.room_id=m.room_id AND acc.viewer=rd.viewer
-                        WHERE rd.seq=m.seq AND m.seq>acc.since_seq AND rd.viewer<>?1) AS n
+                    "SELECT m.seq,
+                        (SELECT COUNT(*) FROM message_reads rd
+                            JOIN room_access acc ON acc.room_id=m.room_id AND acc.viewer=rd.viewer
+                            WHERE rd.seq=m.seq AND m.seq>acc.since_seq AND rd.viewer<>?1) AS n,
+                        (SELECT COUNT(*) FROM message_reads rd
+                            JOIN room_access acc ON acc.room_id=m.room_id AND acc.viewer=rd.viewer
+                            WHERE rd.seq=m.seq AND m.seq>acc.since_seq AND rd.viewer<>?1 AND acc.role='agent') AS ai_n
                      FROM json_each(?2) j CROSS JOIN messages m ON m.seq=j.value
                      JOIN room_access mine ON mine.viewer=?1 AND mine.room_id=m.room_id AND m.seq>mine.since_seq
                      WHERE m.author_id=?1 AND m.kind='text' AND m.room_id=?3",
@@ -320,10 +349,14 @@ impl Call<'_> {
                     return Ok(None);
                 }
                 let mut counts = serde_json::Map::new();
+                let mut ai_counts = serde_json::Map::new();
                 for row in rows {
-                    counts.insert(number(&row["seq"])?.to_string(), row["n"].clone());
+                    let k = number(&row["seq"])?.to_string();
+                    counts.insert(k.clone(), row["n"].clone());
+                    ai_counts.insert(k, row["ai_n"].clone());
                 }
                 out["receipts"] = V::Object(counts);
+                out["ai_receipts"] = V::Object(ai_counts);
             }
             Change::Access(_) | Change::Audience(_) | Change::RoomLifecycle(_, _) => {
                 let rooms = self.browser_rooms(id, self.cursor(id)?)?;

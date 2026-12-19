@@ -5,7 +5,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use rondclave::{
     hash,
     native::{self, Hub},
-    Auth, Reply, SCHEMA,
+    Auth, Reply, SCHEMA, SESSION_TTL,
 };
 use serde_json::{json, Value as V};
 use std::{
@@ -194,7 +194,7 @@ fn setup_bound_to_origin_time_current_operator_ticket_and_one_lookup() {
     );
     assert_eq!(ok(h, own, "chat_whoami", json!({}))["role"], "owner");
     assert_eq!(
-        call(h, own, "chat_whoami", json!({}), NOW + 43200).status,
+        call(h, own, "chat_whoami", json!({}), NOW + SESSION_TTL).status,
         401
     );
 }
@@ -505,7 +505,7 @@ fn old_session_can_confirm_one_passkey_addition_without_refreshing_other_actions
     let before = sessions(h);
     assert!(before
         .iter()
-        .all(|(_, created, expiry)| *created == NOW && *expiry == NOW + 43200));
+        .all(|(_, created, expiry)| *created == NOW && *expiry == NOW + SESSION_TTL));
     let now = NOW + 301;
     let confirmation = || json!({"mode":"confirm_add"});
     let expired_add = || json!({"mode":"add"});
@@ -1391,15 +1391,15 @@ fn live_recipient_policy_survives_rehydration_but_not_expiry_or_logout() {
     let event = after.change.as_ref().unwrap();
     assert_eq!(h.observer(NOW).signal(&guest, event, true), Signal::Skip);
     assert_eq!(
-        h.observer(NOW + 43199).signal(&guest, event, false),
+        h.observer(NOW + SESSION_TTL - 1).signal(&guest, event, false),
         Signal::Refresh
     );
     assert_eq!(
-        h.observer(NOW + 43200).signal(&guest, event, false),
+        h.observer(NOW + SESSION_TTL).signal(&guest, event, false),
         Signal::Skip
     );
     assert_eq!(
-        h.observer(NOW + 43200)
+        h.observer(NOW + SESSION_TTL)
             .signal(&guest, &Change::Sessions, false),
         Signal::Close
     );

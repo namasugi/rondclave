@@ -184,7 +184,7 @@ def exercise(page, session, cloud):
     post("admin_revoke_room_key",{"id":"alpha","room_id":left,"expected_key_id":ordinary["key"]["key_id"]})
     assert rpc(key_alpha,"ping")["result"]=={}
 
-    assert names(key_alpha)=={"chat_whoami","chat_read","chat_wait","chat_reactions","chat_participants","chat_attachment"}
+    assert names(key_alpha)=={"chat_whoami","chat_read","chat_wait","chat_reactions","chat_participants","chat_attachment","chat_presence"}
     assert {"chat_list_rooms","chat_read_updates","chat_mark_read","chat_create_room","chat_send"} <= names(beta_key)
     assert all(op.startswith("chat_") for op in names(beta_key))
     assert names(gamma_key)=={"chat_whoami","inbox_claim","inbox_page","inbox_finish"}

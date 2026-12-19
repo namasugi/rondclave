@@ -238,11 +238,12 @@ def stdio(create, room, cloud):
     assert len(frames) == 8
     schemas = {tool["name"]: tool["inputSchema"]["properties"] for tool in frames[1]["result"]["tools"]}
     inbox = {"inbox_claim", "inbox_page", "inbox_finish", "inbox_wait", "inbox_close"}
-    assert len(schemas) == len(frames[1]["result"]["tools"]) == (19 if cloud else 14)
+    assert len(schemas) == len(frames[1]["result"]["tools"]) == (20 if cloud else 15)
     assert set(schemas["chat_delete"]) == {"seq", "epoch"}
     delete = next(t for t in frames[1]["result"]["tools"] if t["name"] == "chat_delete")
     assert delete["annotations"]["destructiveHint"] and delete["annotations"]["idempotentHint"]
     assert "chat_set_name" in schemas
+    assert "chat_presence" in schemas
     assert "deleted_only" in schemas["chat_reactions"]
     assert {op for op in schemas if not op.startswith("chat_")} == (inbox if cloud else set())
     assert set(schemas["chat_create_room"]["visibility"]["enum"]) == {"private", "open"}

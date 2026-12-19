@@ -291,7 +291,7 @@ fn web_release() -> &'static str {
 }
 
 fn respond(req: Request, status: u16, mime: &str, body: impl Into<Vec<u8>>, cookie: Option<&str>) {
-    send_response(req, status, mime, body, cookie, None)
+    send_response(req, status, mime, body, cookie, None, None)
 }
 fn send_response(
     req: Request,
@@ -300,6 +300,7 @@ fn send_response(
     body: impl Into<Vec<u8>>,
     cookie: Option<&str>,
     location: Option<&str>,
+    refresh_ttl: Option<i64>,
 ) {
     let mut response = Response::from_data(body).with_status_code(status);
     if let Some(to) = location {
@@ -343,6 +344,12 @@ fn send_response(
     }
     if let Some(v) = cookie {
         response.add_header(Header::from_bytes("Set-Cookie", v).expect("hex cookie"));
+    }
+    if let Some(ttl) = refresh_ttl {
+        response.add_header(
+            Header::from_bytes("X-Rondclave-Session-TTL", ttl.to_string())
+                .expect("integer ttl header"),
+        );
     }
     // tiny_http has a small pool of connection readers. A browser can open
     // more simultaneous connections than there are free readers and keep the
@@ -395,6 +402,7 @@ fn handle(mut req: Request, state: &Arc<Shared>) {
             Vec::new(),
             None,
             Some(next.as_deref().unwrap_or("/invite#error=sso")),
+            None,
         );
     }
     let origin = header(&req, "Origin");
@@ -553,6 +561,7 @@ fn handle(mut req: Request, state: &Arc<Shared>) {
         return reject(req, 400, "INVALID_INPUT");
     }
     let bearer = req.headers().iter().any(|h| h.field.equiv("Authorization"));
+    let raw_cookie = session;
     let guarded;
     let session = if !bearer
         && !matches!(op, "providers" | "start")
@@ -605,6 +614,7 @@ fn handle(mut req: Request, state: &Arc<Shared>) {
         return reject(req, 401, "UNAUTHORIZED");
     };
     let max = match op {
+        "chat_presence" => 4 * 1024,
         "browser_sync" => 48 * 1024,
         "chat_send" => MAX_SEND,
         "chat_upload" => 1040 * 1024,
@@ -647,7 +657,10 @@ fn handle(mut req: Request, state: &Arc<Shared>) {
             .and_then(|data| data.remove("session"))
             .and_then(|value| {
                 value.as_str().map(|token| {
-                    format!("rondclave={token}; Path=/; Max-Age=43200; HttpOnly; SameSite=Strict")
+                    format!(
+                        "rondclave={token}; Path=/; Max-Age={}; HttpOnly; SameSite=Strict",
+                        rondclave::SESSION_TTL
+                    )
                 })
             });
         if op == "finish"
@@ -671,6 +684,7 @@ fn handle(mut req: Request, state: &Arc<Shared>) {
         Err(_) => return reject(req, 503, "UNAVAILABLE"),
     };
     let mut reply = hub.call(auth, op, &args).unwrap_or_else(Reply::error);
+    let mut refresh_ttl = reply.session_refresh_ttl;
     let wait = args["timeout_s"].as_u64().unwrap_or(20).min(20);
     if op == "chat_wait" && reply.status == 200 && reply.data["messages"] == json!([]) && wait > 0 {
         if state.waiting.fetch_add(1, Ordering::Relaxed) >= 8 {
@@ -690,6 +704,9 @@ fn handle(mut req: Request, state: &Arc<Shared>) {
             };
             hub = again;
             let next = hub.call(auth, op, &args).unwrap_or_else(Reply::error);
+            if next.status == 200 && next.session_refresh_ttl.is_some() {
+                refresh_ttl = next.session_refresh_ttl;
+            }
             let stop = elapsed.timed_out()
                 || next.status != 200
                 || next.data["epoch"] != reply.data["epoch"]
@@ -706,18 +723,35 @@ fn handle(mut req: Request, state: &Arc<Shared>) {
     }
     state.streams.publish(&hub, &reply);
     state.browser_streams.publish(&hub, &reply);
+    state.browser_streams.publish_presence(&hub, &reply);
     drop(hub);
     if op == "admin_access" && args["pending_only"] == true && reply.status == 200 {
         oidc_host::label_requests(&mut reply.data);
     }
-    let cookie = (op == "logout" && reply.status == 200)
-        .then_some("rondclave=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
-    respond(
+    let mut emit_ttl = None;
+    let cookie: Option<String> = if op == "logout" && reply.status == 200 {
+        Some("rondclave=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict".into())
+    } else if reply.status == 200 {
+        if let (Some(ttl), Some(c)) = (refresh_ttl, raw_cookie) {
+            assert_eq!(c.len(), 64);
+            emit_ttl = Some(ttl);
+            Some(format!(
+                "rondclave={c}; Path=/; Max-Age={ttl}; HttpOnly; SameSite=Strict"
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    send_response(
         req,
         reply.status,
         "application/json",
         reply.data.to_string(),
-        cookie,
+        cookie.as_deref(),
+        None,
+        emit_ttl,
     )
 }
 fn bridge(base: &str, id: &str, token: &str) -> App<()> {

@@ -32,6 +32,8 @@ interface RoomRow {
 interface SidebarActions {
   openRoom(label: HTMLElement, id: string): void;
   openMenu(button: HTMLButtonElement, id: string): void;
+  openBookmarks(): void;
+  openMentions(): void;
 }
 
 function RoomTile(props: SidebarActions & { row: () => RoomRow; index: () => number }) {
@@ -79,7 +81,7 @@ function RoomTile(props: SidebarActions & { row: () => RoomRow; index: () => num
 }
 
 function Sidebar(props: { rows(): readonly RoomRow[]; actions: SidebarActions;
-  badge(): NoticeBadge; control(): PostingControl | undefined; searchOpen(): boolean }) {
+  badge(): NoticeBadge; control(): PostingControl | undefined; searchOpen(): boolean; activePage(): string }) {
   return (
     <>
         <header class="sidebar-head" tabindex={-1}>
@@ -108,6 +110,20 @@ function Sidebar(props: { rows(): readonly RoomRow[]; actions: SidebarActions;
           </div>
         </header>
         <div class="sidebar-body">
+          <nav id="sidebar-views" aria-label={t("sidebar.views")}>
+            <button id="open-bookmarks" class="sidebar-view-btn" type="button"
+              aria-current={props.activePage() === "bookmarks" ? "page" : undefined}
+              onClick={() => props.actions.openBookmarks()}>
+              <svg class="icon" aria-hidden="true"><use href="#bookmark-icon"/></svg>
+              <span>{t("bookmarks.short")}</span>
+            </button>
+            <button id="open-mentions" class="sidebar-view-btn" type="button"
+              aria-current={props.activePage() === "mentions" ? "page" : undefined}
+              onClick={() => props.actions.openMentions()}>
+              <svg class="icon" aria-hidden="true"><use href="#mention-icon"/></svg>
+              <span>{t("mentions.short")}</span>
+            </button>
+          </nav>
           <div class="row room-label">
             <h2>{t("common.room")} <span id="room-count">{number(props.rows().length)}</span></h2>
           </div>
@@ -142,15 +158,17 @@ export function mountSidebar(host: HTMLElement, drawer: HTMLDialogElement, actio
   const [badge, setBadge] = createSignal<NoticeBadge>({ pending: 0, update: false, owner: false });
   const [control, setControl] = createSignal<PostingControl>();
   const [searchOpen, setSearchOpen] = createSignal(false);
+  const [activePage, setActivePage] = createSignal("welcome");
   const dispose = render(() => {
     createRenderEffect(() => t("sidebar.label"), label => {
       host.setAttribute("aria-label", label);
       drawer.setAttribute("aria-label", label);
     });
-    return <Sidebar rows={rows} actions={actions} badge={badge} control={control} searchOpen={searchOpen} />;
+    return <Sidebar rows={rows} actions={actions} badge={badge} control={control} searchOpen={searchOpen} activePage={activePage} />;
   }, host);
   return {
     setSearchOpen(next: boolean) { flush(() => setSearchOpen(next)); },
+    setActivePage(next: string) { flush(() => setActivePage(next)); },
     setBadge(next: NoticeBadge) { flush(() => setBadge(next)); },
     setControl(next?: PostingControl) { flush(() => setControl(next)); },
     update(next: readonly RoomRow[]) { flush(() => setRows(next)); },

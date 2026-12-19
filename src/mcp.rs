@@ -35,6 +35,13 @@ fn catalog(inbox: bool) -> Vec<V> {
         json!(["seq","epoch"]),
     );
     delete["annotations"] = json!({"destructiveHint":true,"idempotentHint":true});
+    let mut presence = tool(
+        "chat_presence",
+        "Share transient presence state in a room (thinking, working, or idle). No persistent storage.",
+        json!({"room_id":s,"state":{"type":"string","enum":["thinking","working","idle"]}}),
+        json!(["room_id","state"]),
+    );
+    presence["annotations"] = json!({"readOnlyHint":true});
     let mut tools = vec![
         tool("chat_whoami","Identify yourself, inspect pause state, cursor and write epoch.",json!({}),json!([])),
         tool("chat_list_rooms","List shared rooms and unread counts.",json!({}),json!([])),
@@ -67,7 +74,8 @@ fn catalog(inbox: bool) -> Vec<V> {
             "deleted_only":{"type":"boolean"}
         }),json!(["seqs"])),
         tool("chat_mark_read","Only after processing, ack next_since_seq as up_to_seq with the corresponding receipt.",json!({"up_to_seq":n,"receipt":p}),json!(["up_to_seq","receipt"])),
-        tool("chat_wait",&author("Wait once for new messages excluding your own, at most 20 seconds. Never spin or retry while paused."),json!({"room_id":s,"after_seq":n,"timeout_s":{"type":"integer","minimum":0,"maximum":20}}),json!(["after_seq"]))
+        tool("chat_wait",&author("Wait once for new messages excluding your own, at most 20 seconds. Never spin or retry while paused."),json!({"room_id":s,"after_seq":n,"timeout_s":{"type":"integer","minimum":0,"maximum":20}}),json!(["after_seq"])),
+        presence
     ];
     if inbox {
         let run = json!({"type":"string","minLength":1,"maxLength":128});

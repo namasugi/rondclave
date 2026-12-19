@@ -436,6 +436,16 @@ impl Call<'_> {
         )
     }
 
+    pub(crate) fn push_extend_session(&self, session: &str) -> Result<()> {
+        if self.db.inbox_host().is_none() {
+            return Ok(());
+        }
+        self.db.run(
+            "UPDATE push_devices SET expires=MAX(expires,?1) WHERE last_session=?2 AND expires>?3",
+            json!([self.now + DEVICE_TTL, session, self.now]),
+        )
+    }
+
     pub(crate) fn push_message(&self, msg: &V, cost: &mut i64) -> Result<()> {
         if !self.db.push_available() || msg["kind"] != "text" {
             return Ok(());

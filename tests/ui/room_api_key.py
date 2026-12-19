@@ -61,7 +61,7 @@ def bridge(token, room):
                 return json.loads(p.stdout.readline())
             try:
                 tools=rpc("tools/list")["result"]["tools"]
-                assert {t["name"] for t in tools}=={"chat_whoami","chat_read","chat_wait","chat_reactions","chat_participants","chat_attachment"}
+                assert {t["name"] for t in tools}=={"chat_whoami","chat_read","chat_wait","chat_reactions","chat_participants","chat_attachment","chat_presence"}
                 got=rpc("tools/call",{"name":"chat_whoami","arguments":{}})
                 assert json.loads(got["result"]["content"][0]["text"])["room_id"]==room
                 assert "error" in rpc("tools/call",{"name":"chat_read_updates","arguments":{}})

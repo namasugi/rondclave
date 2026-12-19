@@ -268,6 +268,15 @@ fn run(bytes: &[u8]) -> Result<Reply> {
                 }
                 json!(subs.iter().map(|sub| ctx.publish_browser(sub,&change,owner_only)).collect::<Vec<_>>())
             }
+            Some("browser-presence-acl") => {
+                let subs: Vec<live::BrowserSubscriber> =
+                    serde_json::from_value(req["subscribers"].clone()).map_err(|_| INVALID)?;
+                if subs.len() > 32 {
+                    return Err(INVALID);
+                }
+                let room = text(&req, "room", 64)?;
+                json!(ctx.authorize_presence(&subs, room, owner_only))
+            }
             Some("publish") => {
                 let change: live::Change =
                     serde::Deserialize::deserialize(&req["change"]).map_err(|_| INVALID)?;
@@ -464,6 +473,10 @@ struct WireReply<'a> {
     wake: bool,
     human_push: bool,
     change: &'a Option<live::Change>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_refresh_ttl: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    presence: &'a Option<live::PresenceEvent>,
 }
 #[no_mangle]
 pub unsafe extern "C" fn invoke(ptr: *mut u8, len: usize) -> u64 {
@@ -479,6 +492,8 @@ pub unsafe extern "C" fn invoke(ptr: *mut u8, len: usize) -> u64 {
         wake: reply.wake,
         human_push: reply.human_push,
         change: &reply.change,
+        session_refresh_ttl: reply.session_refresh_ttl,
+        presence: &reply.presence,
     };
     pack(serde_json::to_vec(&wire).unwrap_or_else(|_| b"{\"status\":500,\"data\":{\"error\":{\"code\":\"DB_ERROR\",\"message\":\"Storage failure\"}},\"commit\":false,\"wake\":false,\"human_push\":false,\"change\":null}".to_vec()))
 }

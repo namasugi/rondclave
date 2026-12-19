@@ -3,30 +3,226 @@
 //! ACL just before formatting a frame, not when a ref enters the queue.
 use super::{native, reject, Hub, Reply, Request, Shared};
 use rondclave::{
-    live::{BrowserDelivery, BrowserDelta, BrowserSubscriber, Change},
+    live::{BrowserDelivery, BrowserDelta, BrowserSubscriber, Change, PresenceEvent},
     DB,
 };
 use serde_json::{json, Value};
 use std::{
+    collections::{HashMap, VecDeque},
     io::{self, Read, Write},
     sync::{
         atomic::{AtomicU8, AtomicUsize, Ordering},
-        mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+const MAX_PRESENCE_PER_ROOM: usize = 16;
+const PRESENCE_DEDUP_MS: i64 = 1500;
+
+#[derive(Clone)]
+struct PresenceEntry {
+    id: String,
+    role: String,
+    display_name: String,
+    handle: String,
+    agent_type: Option<String>,
+    state: String,
+    expires_ms: i64,
+    updated_ms: i64,
+}
+
+#[derive(Default)]
+struct PeerMailbox {
+    changes: VecDeque<Change>,
+    presence: Option<Value>,
+}
+
+fn next_mailbox_item(mailbox: &mut PeerMailbox) -> (Option<Change>, Option<Value>) {
+    let change = mailbox.changes.pop_front();
+    let presence = if change.is_none() {
+        mailbox.presence.take()
+    } else {
+        None
+    };
+    (change, presence)
+}
+
+struct PeerNotify {
+    mailbox: Mutex<PeerMailbox>,
+    cvar: Condvar,
+}
 
 struct Peer {
     id: usize,
     subscriber: Arc<BrowserSubscriber>,
     fence: Arc<AtomicU8>,
-    events: SyncSender<Change>,
+    notify: Arc<PeerNotify>,
+    presence: bool,
+}
+
+#[derive(Default)]
+struct StreamState {
+    peers: Vec<Peer>,
+    presence: HashMap<String, Vec<PresenceEntry>>,
+    last_broadcast: HashMap<(String, String, String), i64>,
 }
 
 #[derive(Clone, Default)]
-pub struct BrowserStreams(Arc<Mutex<Vec<Peer>>>);
+pub struct BrowserStreams(Arc<Mutex<StreamState>>);
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn prune_presence(state: &mut StreamState, now: i64) {
+    state.presence.retain(|_, entries| {
+        entries.retain(|e| e.expires_ms > now);
+        !entries.is_empty()
+    });
+    state
+        .last_broadcast
+        .retain(|_, ts| now - *ts < PRESENCE_DEDUP_MS * 4);
+}
+
+fn build_presence_frame(entries: &[PresenceEntry], room: &str, viewer: &str, now: i64) -> Value {
+    let items: Vec<Value> = entries
+        .iter()
+        .filter(|e| e.expires_ms > now && e.id != viewer)
+        .map(|e| {
+            let mut obj = json!({
+                "id": e.id,
+                "role": e.role,
+                "display_name": e.display_name,
+                "handle": e.handle,
+                "state": e.state,
+                "ttl_ms": (e.expires_ms - now).max(1),
+            });
+            if let Some(ref at) = e.agent_type {
+                obj["agent_type"] = json!(at);
+            }
+            obj
+        })
+        .collect();
+    json!({"type": "presence", "room": room, "items": items})
+}
+
+fn apply_presence_event(state: &mut StreamState, ev: &PresenceEvent, now: i64) -> Vec<String> {
+    prune_presence(state, now);
+    match ev {
+        PresenceEvent::Set {
+            room_id,
+            actor_id,
+            role,
+            display_name,
+            handle,
+            agent_type,
+            state: pstate,
+            ttl_ms,
+        } => {
+            let key = (room_id.clone(), actor_id.clone(), pstate.clone());
+            let entries = state.presence.entry(room_id.clone()).or_default();
+            let same_state = entries
+                .iter()
+                .any(|e| e.id == *actor_id && e.state == *pstate);
+            let deduped = same_state
+                && state
+                    .last_broadcast
+                    .get(&key)
+                    .is_some_and(|ts| now - *ts < PRESENCE_DEDUP_MS);
+            if let Some(existing) = entries.iter_mut().find(|e| e.id == *actor_id) {
+                existing.role.clone_from(role);
+                existing.display_name.clone_from(display_name);
+                existing.handle.clone_from(handle);
+                existing.agent_type.clone_from(agent_type);
+                existing.state.clone_from(pstate);
+                existing.expires_ms = now + *ttl_ms;
+                existing.updated_ms = now;
+            } else {
+                if entries.len() >= MAX_PRESENCE_PER_ROOM {
+                    if let Some((idx, _)) = entries
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, e)| e.updated_ms)
+                    {
+                        entries.remove(idx);
+                    }
+                }
+                entries.push(PresenceEntry {
+                    id: actor_id.clone(),
+                    role: role.clone(),
+                    display_name: display_name.clone(),
+                    handle: handle.clone(),
+                    agent_type: agent_type.clone(),
+                    state: pstate.clone(),
+                    expires_ms: now + *ttl_ms,
+                    updated_ms: now,
+                });
+            }
+            if deduped {
+                Vec::new()
+            } else {
+                state.last_broadcast.insert(key, now);
+                vec![room_id.clone()]
+            }
+        }
+        PresenceEvent::Clear { room_id, actor_id } => {
+            let mut affected = Vec::new();
+            if let Some(room) = room_id {
+                state
+                    .last_broadcast
+                    .retain(|(r, a, _), _| !(r == room && a == actor_id));
+                if let Some(entries) = state.presence.get_mut(room) {
+                    let before = entries.len();
+                    entries.retain(|e| e.id != *actor_id);
+                    if entries.len() != before {
+                        affected.push(room.clone());
+                    }
+                    if entries.is_empty() {
+                        state.presence.remove(room);
+                    }
+                }
+            } else {
+                state.last_broadcast.retain(|(_, a, _), _| a != actor_id);
+                state.presence.retain(|room, entries| {
+                    let before = entries.len();
+                    entries.retain(|e| e.id != *actor_id);
+                    if entries.len() != before {
+                        affected.push(room.clone());
+                    }
+                    !entries.is_empty()
+                });
+            }
+            affected
+        }
+        PresenceEvent::ClearRoom { room_id } => {
+            state.last_broadcast.retain(|(r, _, _), _| r != room_id);
+            if state.presence.remove(room_id).is_some() {
+                vec![room_id.clone()]
+            } else {
+                Vec::new()
+            }
+        }
+        PresenceEvent::ClearAgents => {
+            let mut affected = Vec::new();
+            state.presence.retain(|room, entries| {
+                let before = entries.len();
+                entries.retain(|e| e.role != "agent");
+                if entries.len() != before {
+                    affected.push(room.clone());
+                }
+                !entries.is_empty()
+            });
+            for room in &affected {
+                state.last_broadcast.retain(|(r, _, _), _| r != room);
+            }
+            affected
+        }
+    }
+}
 
 struct Writer<W: Write> {
     wire: W,
@@ -39,9 +235,9 @@ impl<W: Write> Writer<W> {
     }
     fn frame(&mut self, kind: &str, sub: &BrowserSubscriber, value: Value) -> io::Result<()> {
         self.cursor += 1;
-        let mut frame=json!({"type":kind,"cursor":self.cursor,"room":sub.room,"value":value});
-        if matches!(kind,"snapshot"|"delta") {
-            frame["release"]=serde_json::from_str(crate::web_release()).expect("build release");
+        let mut frame = json!({"type":kind,"cursor":self.cursor,"room":sub.room,"value":value});
+        if matches!(kind, "snapshot" | "delta") {
+            frame["release"] = serde_json::from_str(crate::web_release()).expect("build release");
         }
         self.chunk(&format!("data: {frame}\n\n"))
     }
@@ -65,14 +261,26 @@ fn reserve(fence: &AtomicU8) -> Option<WritePermit<'_>> {
     Some(WritePermit(fence))
 }
 
-fn serve(
-    req: Request,
+struct ServeArgs {
     state: Arc<Shared>,
-    rx: Receiver<Change>,
+    streams: BrowserStreams,
+    notify: Arc<PeerNotify>,
     fence: Arc<AtomicU8>,
     sub: Arc<BrowserSubscriber>,
     watch: Option<Value>,
-) -> io::Result<()> {
+    presence_opted_in: bool,
+}
+
+fn serve(req: Request, args: ServeArgs) -> io::Result<()> {
+    let ServeArgs {
+        state,
+        streams,
+        notify,
+        fence,
+        sub,
+        watch,
+        presence_opted_in,
+    } = args;
     let snapshot = (|| {
         let h = state.hub.lock().map_err(|_| DB)?;
         let snapshot =
@@ -98,8 +306,33 @@ fn serve(
     wire.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")?;
     wire.frame("snapshot", &sub, snapshot)?;
     drop(permit);
+    if presence_opted_in {
+        if let Some(ref room) = sub.room {
+            if let Some(initial) = streams.initial_presence_frame(room, &sub.viewer) {
+                wire.chunk(&format!("data: {initial}\n\n"))?;
+            }
+        }
+    }
     loop {
-        let input = rx.recv_timeout(Duration::from_secs(15));
+        let (change, presence, timed_out) = {
+            let Ok(mut guard) = notify.mailbox.lock() else {
+                break;
+            };
+            let mut timed_out = false;
+            if guard.changes.is_empty()
+                && guard.presence.is_none()
+                && fence.load(Ordering::Acquire) == 0
+            {
+                let (next, res) = match notify.cvar.wait_timeout(guard, Duration::from_secs(15)) {
+                    Ok(pair) => pair,
+                    Err(_) => break,
+                };
+                guard = next;
+                timed_out = res.timed_out();
+            }
+            let (change, presence) = next_mailbox_item(&mut guard);
+            (change, presence, timed_out)
+        };
         let state_bits = fence.load(Ordering::Acquire);
         if state_bits != 0 {
             if state_bits & SESSION != 0 {
@@ -109,55 +342,64 @@ fn serve(
             }
             break;
         }
-        match input {
-            Ok(change) => {
-                let frame = (|| {
-                    // A commit and its fence share this mutex with projection
-                    // and reservation. Never do network I/O under the mutex.
-                    // One frame already admitted before the commit may finish.
-                    let h = state.hub.lock().ok()?;
-                    let frame = h
-                        .observer(native::now().ok()?)
-                        .publish_browser(&sub, &change, false);
-                    let permit = if matches!(frame, BrowserDelta::Delta(_)) {
-                        Some(reserve(&fence)?)
-                    } else {
-                        None
-                    };
-                    Some((frame, permit))
-                })();
-                match frame {
-                    Some((BrowserDelta::Delta(payload), Some(_permit))) => {
-                        wire.frame("delta", &sub, payload)?
-                    }
-                    Some((BrowserDelta::Skip, _)) => {}
-                    Some((BrowserDelta::Overflow, _)) => {
-                        wire.frame("overflow", &sub, Value::Null)?;
-                        break;
-                    }
-                    Some((BrowserDelta::Close, _)) => {
+        if let Some(change) = change {
+            let frame = (|| {
+                // A commit and its fence share this mutex with projection
+                // and reservation. Never do network I/O under the mutex.
+                // One frame already admitted before the commit may finish.
+                let h = state.hub.lock().ok()?;
+                let frame = h
+                    .observer(native::now().ok()?)
+                    .publish_browser(&sub, &change, false);
+                let permit = if matches!(frame, BrowserDelta::Delta(_)) {
+                    Some(reserve(&fence)?)
+                } else {
+                    None
+                };
+                Some((frame, permit))
+            })();
+            match frame {
+                Some((BrowserDelta::Delta(payload), Some(_permit))) => {
+                    wire.frame("delta", &sub, payload)?
+                }
+                Some((BrowserDelta::Skip, _)) => {}
+                Some((BrowserDelta::Overflow, _)) => {
+                    wire.frame("overflow", &sub, Value::Null)?;
+                    break;
+                }
+                Some((BrowserDelta::Close, _)) => {
+                    wire.frame("session", &sub, Value::Null)?;
+                    break;
+                }
+                _ => {
+                    let bits = fence.load(Ordering::Acquire);
+                    if bits & SESSION != 0 {
                         wire.frame("session", &sub, Value::Null)?;
-                        break;
+                    } else if bits & OVERFLOW == 0 {
+                        wire.frame("reset", &sub, Value::Null)?;
                     }
-                    _ => {
-                        let bits = fence.load(Ordering::Acquire);
-                        if bits & SESSION != 0 {
-                            wire.frame("session", &sub, Value::Null)?;
-                        } else if bits & OVERFLOW == 0 {
-                            wire.frame("reset", &sub, Value::Null)?;
-                        }
-                        break;
-                    }
+                    break;
                 }
             }
-            Err(RecvTimeoutError::Timeout) => wire.chunk("data: rclv-delta-pong/v3\n\n")?,
-            Err(RecvTimeoutError::Disconnected) => break,
+        } else if let Some(frame) = presence {
+            wire.chunk(&format!("data: {frame}\n\n"))?;
+        } else if timed_out {
+            wire.chunk("data: rclv-delta-pong/v3\n\n")?;
         }
     }
     wire.chunk("")
 }
 
 impl BrowserStreams {
+    fn initial_presence_frame(&self, room: &str, viewer: &str) -> Option<Value> {
+        let now = now_ms();
+        let mut st = self.0.lock().ok()?;
+        prune_presence(&mut st, now);
+        let entries = st.presence.get(room)?;
+        let frame = build_presence_frame(entries, room, viewer, now);
+        (!frame["items"].as_array()?.is_empty()).then_some(frame)
+    }
+
     pub fn open(&self, mut req: Request, state: &Arc<Shared>, token: &str) {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -174,22 +416,28 @@ impl BrowserStreams {
         if !fields.contains_key("room")
             || fields
                 .keys()
-                .any(|k| !matches!(k.as_str(), "room" | "watch"))
+                .any(|k| !matches!(k.as_str(), "room" | "watch" | "presence"))
             || (!input["room"].is_null() && !input["room"].is_string())
             || input.get("watch").is_some_and(|w| !w.is_object())
+            || input.get("presence").is_some_and(|p| !p.is_boolean())
         {
             return reject(req, 400, "INVALID_INPUT");
         }
-        let (tx, rx) = sync_channel(32);
+        let presence_opted_in = input["presence"] == true;
+        let notify = Arc::new(PeerNotify {
+            mailbox: Mutex::new(PeerMailbox::default()),
+            cvar: Condvar::new(),
+        });
         let fence = Arc::new(AtomicU8::new(0));
         let register = || {
             let hub = state.hub.lock().map_err(|_| DB)?;
             let sub = hub
                 .observer(native::now()?)
                 .subscribe_browser_fetch(token, input["room"].as_str())?;
-            let mut peers = self.0.lock().map_err(|_| DB)?;
-            if peers.len() >= 32
-                || peers
+            let mut st = self.0.lock().map_err(|_| DB)?;
+            if st.peers.len() >= 32
+                || st
+                    .peers
                     .iter()
                     .filter(|s| s.subscriber.viewer == sub.viewer)
                     .count()
@@ -204,11 +452,12 @@ impl BrowserStreams {
                 ));
             }
             let sub = Arc::new(sub);
-            peers.push(Peer {
+            st.peers.push(Peer {
                 id,
                 subscriber: sub.clone(),
                 fence: fence.clone(),
-                events: tx,
+                notify: notify.clone(),
+                presence: presence_opted_in,
             });
             Ok(sub)
         };
@@ -221,7 +470,18 @@ impl BrowserStreams {
         let watch = input.get("watch").cloned();
         if thread::Builder::new()
             .spawn(move || {
-                let _ = serve(req, state, rx, fence, sub, watch);
+                let _ = serve(
+                    req,
+                    ServeArgs {
+                        state,
+                        streams: streams.clone(),
+                        notify,
+                        fence,
+                        sub,
+                        watch,
+                        presence_opted_in,
+                    },
+                );
                 streams.remove(id);
             })
             .is_err()
@@ -231,8 +491,8 @@ impl BrowserStreams {
     }
 
     fn remove(&self, id: usize) {
-        if let Ok(mut peers) = self.0.lock() {
-            peers.retain(|p| p.id != id);
+        if let Ok(mut st) = self.0.lock() {
+            st.peers.retain(|p| p.id != id);
         }
     }
 
@@ -240,7 +500,7 @@ impl BrowserStreams {
         let Some(change) = reply.change.as_ref() else {
             return;
         };
-        let (Ok(now), Ok(mut peers)) = (native::now(), self.0.lock()) else {
+        let (Ok(now), Ok(mut st)) = (native::now(), self.0.lock()) else {
             return;
         };
         let parts = if let Change::Group(parts) = change {
@@ -251,30 +511,81 @@ impl BrowserStreams {
         let observer = hub.observer(now);
         // Only already authorized metadata crosses this queue; the writer
         // rechecks before each delivery and discards everything on overflow.
-        peers.retain(|p| {
+        st.peers.retain(|p| {
             parts.iter().all(|change| {
                 match observer.browser_delivery(&p.subscriber, change, false) {
-                    BrowserDelivery::Skip => return true,
+                    BrowserDelivery::Skip => true,
                     BrowserDelivery::Close => {
                         p.fence.fetch_or(SESSION, Ordering::Release);
+                        let _g = p.notify.mailbox.lock();
+                        p.notify.cvar.notify_one();
                         false
                     }
                     BrowserDelivery::Reset => {
                         p.fence.fetch_or(RESET, Ordering::Release);
+                        let _g = p.notify.mailbox.lock();
+                        p.notify.cvar.notify_one();
                         false
                     }
-                    BrowserDelivery::Refresh => match p.events.try_send(change.clone()) {
-                        Ok(()) => true,
-                        Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                    BrowserDelivery::Refresh => {
+                        let Ok(mut box_) = p.notify.mailbox.lock() else {
+                            return false;
+                        };
+                        if box_.changes.len() >= 32 {
                             p.fence.fetch_or(OVERFLOW, Ordering::Release);
+                            p.notify.cvar.notify_one();
                             false
+                        } else {
+                            box_.changes.push_back(change.clone());
+                            p.notify.cvar.notify_one();
+                            true
                         }
-                    },
+                    }
                 }
             })
         });
-        // Removing wakes the reader (sender is dropped) even if its queue
-        // is empty. A terminal marker wins over an already queued change.
+    }
+
+    pub fn publish_presence(&self, hub: &Hub, reply: &Reply) {
+        if std::env::var("RCLV_BROWSER_DELTA").as_deref() != Ok("1") {
+            return;
+        }
+        let Some(ev) = reply.presence.as_ref() else {
+            return;
+        };
+        let now = now_ms();
+        let (Ok(unix_now), Ok(mut st)) = (native::now(), self.0.lock()) else {
+            return;
+        };
+        let rooms = apply_presence_event(&mut st, ev, now);
+        if rooms.is_empty() {
+            return;
+        }
+        let observer = hub.observer(unix_now);
+        for room in rooms {
+            let matching: Vec<&Peer> = st
+                .peers
+                .iter()
+                .filter(|p| p.presence && p.subscriber.room.as_deref() == Some(room.as_str()))
+                .collect();
+            if matching.is_empty() {
+                continue;
+            }
+            let subs: Vec<BrowserSubscriber> =
+                matching.iter().map(|p| (*p.subscriber).clone()).collect();
+            let allowed = observer.authorize_presence(&subs, &room, false);
+            let entries = st.presence.get(&room).map(Vec::as_slice).unwrap_or(&[]);
+            for (p, ok) in matching.into_iter().zip(allowed) {
+                if !ok {
+                    continue;
+                }
+                let frame = build_presence_frame(entries, &room, &p.subscriber.viewer, now);
+                if let Ok(mut box_) = p.notify.mailbox.lock() {
+                    box_.presence = Some(frame);
+                    p.notify.cvar.notify_one();
+                }
+            }
+        }
     }
 }
 
@@ -294,5 +605,23 @@ mod tests {
         assert!(reserve(&fence).is_none());
         let fence = AtomicU8::new(SESSION);
         assert!(reserve(&fence).is_none());
+    }
+
+    #[test]
+    fn mailbox_preserves_presence_when_change_and_presence_arrive_together() {
+        let mut mailbox = PeerMailbox::default();
+        mailbox.changes.push_back(Change::Control);
+        mailbox.presence = Some(json!({"type": "presence", "room": "r", "items": []}));
+
+        let (change1, pres1) = next_mailbox_item(&mut mailbox);
+        assert!(matches!(change1, Some(Change::Control)));
+        assert!(pres1.is_none());
+
+        let (change2, pres2) = next_mailbox_item(&mut mailbox);
+        assert!(change2.is_none());
+        assert_eq!(
+            pres2,
+            Some(json!({"type": "presence", "room": "r", "items": []}))
+        );
     }
 }

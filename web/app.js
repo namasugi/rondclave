@@ -82,9 +82,11 @@ const authView = RondclaveUi.mountAuth($('gate'));
 const chatShell = RondclaveUi.mountChatShell($('split').querySelector('main'));
 const feedView = RondclaveUi.mountFeed($('messages'), { populate: populatePost, relabel: localizePost });
 const layersView = RondclaveUi.mountLayers({
-  notifications: $('notifications'), create: $('create-dialog'), avatar: $('avatar-menu')
+  notifications: $('notifications'), create: $('create-dialog'), avatar: $('avatar-menu'), quickSwitcher: $('quick-switcher')
 }, {
-  decide: (invite, accept, controls) => run(() => decideRequest(invite, accept, controls))
+  decide: (invite, accept, controls) => run(() => decideRequest(invite, accept, controls)),
+  selectQuickItem: item => selectQuickSwitcherItem(item),
+  closeQuickSwitcher: () => closeQuickSwitcher(true)
 });
 
 // Render stable settings DOM before binding the existing device and form controllers.
@@ -101,12 +103,18 @@ const settingsView = RondclaveUi.mountSettings($('management'), {
 const roomInfoView = RondclaveUi.mountRoomInfo($('room-info'), {
   avatar: id => portrait(id),
   edit: (trigger, id) => openRoomEditor(trigger, id),
-  reload: () => loadRoomParticipants()
+  reload: () => loadRoomParticipants(),
+  jumpPin: seq => jumpToPinnedMessage(seq),
+  unpin: (seq, trigger) => void run(() => togglePin(active, { seq }, false, trigger)),
+  loadMorePins: () => void run(() => loadRoomPins(true)),
+  reloadPins: () => void run(() => loadRoomPins(false))
 });
 
 const sidebarView = RondclaveUi.mountSidebar($('sidebar'), $('room-drawer'), {
   openRoom: (label, id) => roomDrawer.openLabel(label, id),
-  openMenu: (button, id) => roomManagement.open(id, button)
+  openMenu: (button, id) => roomManagement.open(id, button),
+  openBookmarks: () => void openBookmarks(),
+  openMentions: () => void openMentions()
 });
 
 function isOwner() { return me?.role === 'owner'; }
@@ -166,6 +174,7 @@ function uiOption(message, value) {
 }
 new MutationObserver(() => {
   for (const node of all('[data-ui-label]')) uiLabels.get(node)?.();
+  if (active) renderPresenceBar(active);
 }).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
 
 function icon(id) {
@@ -404,6 +413,13 @@ async function request(path, data, { checkSessionOnDenied = false, rekey } = {})
     } else if (path === '/api/browser_sync' && out?.person) {
       out.person.web_release = releaseFrom(res.headers.get('X-Rondclave-Release'));
       out.live_protocol = liveProtocol(res);
+    }
+    if (me && path.startsWith('/api/')) {
+      const rawTtl = res.headers.get('X-Rondclave-Session-TTL')?.trim();
+      if (rawTtl && /^[1-9]\d{0,7}$/.test(rawTtl)) {
+        const ttl = Number(rawTtl);
+        if (Number.isSafeInteger(ttl) && ttl >= 1 && ttl <= MAX_SESSION_TTL_S) scheduleSessionExpiry(ttl);
+      }
     }
     return out;
   } finally { clearTimeout(timeout); requests.delete(abort); }
@@ -791,7 +807,7 @@ function showManagement(next, toolbarSource, animateEntry = true) {
       [{ translate: returning ? '-22px 0' : '22px 0', opacity: .36 }, { translate: '0 0', opacity: 1 }], 210);
   }
   if (next === 'agents') void run(loadAgents);
-  else if (next === 'settings-security') void loadKeys();
+  else if (next === 'settings-security') { $('sessions-status').textContent = ''; void loadKeys(); void loadSessions(); }
   else if (next === 'settings-notifications') void webPush.load();
   else if (next === 'settings-archive') void roomManagement.loadArchived();
 }
@@ -800,6 +816,7 @@ function clearManagement() {
   settingsHeading.reset();
   managementPageEntry?.cancel();
   manageMotion.reset();
+  sessionConfirm?.close();
   if (!settingsView.route()) return;
   ++pageVersion;
   leaveManagementPage();
@@ -848,6 +865,7 @@ function installRoomInfo() {
       chat.dataset.turning = '';
       loadRoomParticipants();
       void webPush.loadTable();
+      void loadRoomPins();
     }
     chat.removeAttribute('data-covered');
     Object.assign(info.style, boardFace(1 - progress));
@@ -908,6 +926,14 @@ function installRoomInfo() {
     dismissSwipe();
     settle(true);
   };
+  $('room-pins-pill').onclick = () => {
+    if (!active || active.archive || document.querySelector('dialog[open]')) return;
+    closeActions();
+    closeMentions();
+    dismissSwipe();
+    if (info.hidden) settle(true);
+    $('room-pins')?.scrollIntoView({ block: 'start' });
+  };
   back.onclick = () => settle(false);
   return { reset, reveal, settle, get visible() { return !info.hidden; }, get turning() { return !!motion; } };
 }
@@ -961,6 +987,8 @@ function navigate(next, room, seq, { keepDrawer = false } = {}) {
   window.RondclaveMedia?.close();
   closeAttachmentMenu();
   closeMentions();
+  flushTypingIdle();
+  clearRoomPresence(active);
   releasePreviews(active);
   feedView.clear();
   const draft = active?.archive ? null : active?.draft;
@@ -973,8 +1001,10 @@ function navigate(next, room, seq, { keepDrawer = false } = {}) {
   $('speaker-history').hidden = true;
   roomInfo.reset();
   roomInfoView.clearRoom();
+  chatShell.setPinnedCount(0);
   $('split').dataset.page = next;
   chatShell.show(next);
+  sidebarView.setActivePage(next);
   if (!stayInDrawer && phone.matches && next !== 'welcome' && !$('create').hidden) editRoom(false);
   drawRooms();
   if (next !== 'room' && deltaEnabled) scheduleDeltaScope();
@@ -1058,7 +1088,13 @@ document.addEventListener('keydown', e => {
     e.preventDefault();
     return setSidebarSearch(false, true, false);
   }
-  if (!roomInfo.visible && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' &&
+  const key = e.key.toLowerCase();
+  if ((e.metaKey || e.ctrlKey) && ((key === 'j' && !e.shiftKey && !e.altKey) || (key === 'k' && e.shiftKey && !e.altKey)) &&
+      !document.querySelector('dialog[open]:not(#room-drawer)')) {
+    e.preventDefault();
+    return openQuickSwitcher();
+  }
+  if (!roomInfo.visible && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && key === 'k' &&
       !document.querySelector('dialog[open]:not(#room-drawer)')) {
     e.preventDefault();
     if (phone.matches && !$('room-drawer').open) $('open-drawer').click();
@@ -1073,6 +1109,7 @@ document.addEventListener('keydown', e => {
     }
     if (candidates.length) closeMentions();
     else if (swipe) dismissSwipe();
+    else if (active?.editingSeq) closeMessageEditor(true);
     else if (document.querySelector('.action-menu')) closeActions(true);
     else if (roomEdit) closeRoomEditor(true);
     else if (roomInfo.visible) roomInfo.settle(false);
@@ -1090,11 +1127,19 @@ document.addEventListener('keydown', e => {
 function endSession(message) {
   reopen = undefined;
   roomManagement.reset();
+  closeQuickSwitcher(false);
+  sessionConfirm?.close();
   closeEmojiDialog(active);
   clearInbox();
   clearManagement();
+  flushTypingIdle();
+  clearRoomPresence(active);
   stopLive();
+  clearSessionExpiry();
+  bookmarksCursor = mentionsCursor = pinsCursor = undefined;
+  chatShell.setPinnedCount(0);
   deltaEnabled = false;
+  presenceSupported = false;
   hintTransport = undefined;
   passkeyRekey = undefined;
   screenKey = '';
@@ -1185,9 +1230,11 @@ function leaveScreen() {
   reopen = target;
 }
 document.addEventListener('visibilitychange', () => {
+  if (document.hidden) flushTypingIdle();
   if (document.hidden && (lockEnabled || changingLock) && (me || screenKey)) leaveScreen();
 }, true);
 window.addEventListener('pagehide', () => {
+  flushTypingIdle();
   if (lockEnabled || changingLock) {
     leaveScreen();
     reopen?.forgetText();
@@ -3542,46 +3589,118 @@ function whoReacted(reaction) {
   return reaction.users.map(user => (active?.names?.get(user.id) || user.display_name) + ' (@' +
     (active?.handles?.get(user.id) || publicID(user)) + ')').join('、');
 }
+const coarsePointer = matchMedia('(pointer: coarse)');
+function canPin(room) { return canWrite(room); }
+function editable(view, msg) {
+  return !view?.archive && canWrite(view.room) && msg?.kind === 'text' && msg.author?.id === me.id && !msg.deleted;
+}
+function parseTimestamp(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return new Date(value * 1000);
+  if (typeof value === 'string' && value) {
+    const d = new Date(value);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  return null;
+}
+
 function actionMenu(view, msg, trigger) {
   const wasOpen = trigger.getAttribute('aria-expanded') === 'true';
   closeActions();
-  if (wasOpen || view !== active) return;
+  if (wasOpen || view !== active || msg.kind === 'deleted') return;
   const source = trigger.getBoundingClientRect();
   trigger.setAttribute('aria-expanded', 'true');
   view.following = false;
   const menu = el('div', 'action-menu');
   menu.id = 'actions-' + msg.seq;
-  const picker = el('div', 'emoji-picker');
-  const recent = window.RondclaveEmoji?.recent(me.id) || [];
-  const shortcuts = new Set([...recent, '👍', '❤️', '😂', '🎉', '👀', '🙏', '🔥']);
-  for (const emoji of [...shortcuts].slice(0, 7)) {
-    const choice = button(emoji, 'plain emoji', () => react(view, msg, emoji, undefined, choice));
-    choice.dataset.emoji = emoji;
-    choice.setAttribute('aria-label', t("message.reactWith", { emoji }));
-    picker.append(choice);
-  }
-  const more = button('', 'plain emoji-more', () => {
-    if (!window.RondclaveEmoji) return notice(t("emoji.reloadHint"));
-    if (active !== view || view.emojiDialog || view.reacting.has(msg.seq)) return;
-    const dialog = window.RondclaveEmoji.open({
-      trigger: more, pressed: myEmoji(msg), sheetMotion,
-      choose: (glyph, closing, source) => react(view, view.entries.get(msg.seq), glyph, closing, source),
-      dismiss: () => { view.emojiDialog = null; }
+  const list = el('div', 'action-menu-list');
+  if (canWrite(view.room)) {
+    const picker = el('div', 'emoji-picker');
+    picker.setAttribute('role', 'toolbar');
+    const recent = window.RondclaveEmoji?.recent(me.id) || [];
+    const shortcuts = new Set([...recent, '👍', '❤️', '😂', '🎉', '👀', '🙏', '🔥']);
+    for (const [idx, emoji] of [...shortcuts].slice(0, 7).entries()) {
+      const choice = button(emoji, 'plain emoji', () => react(view, msg, emoji, undefined, choice));
+      choice.dataset.emoji = emoji;
+      choice.tabIndex = idx === 0 ? 0 : -1;
+      choice.setAttribute('aria-label', t("message.reactWith", { emoji }));
+      picker.append(choice);
+    }
+    const more = button('', 'plain emoji-more', () => {
+      if (!window.RondclaveEmoji) return notice(t("emoji.reloadHint"));
+      if (active !== view || view.emojiDialog || view.reacting.has(msg.seq)) return;
+      const dialog = window.RondclaveEmoji.open({
+        trigger: more, pressed: myEmoji(msg), sheetMotion,
+        choose: (glyph, closing, source) => react(view, view.entries.get(msg.seq), glyph, closing, source),
+        dismiss: () => { view.emojiDialog = null; }
+      });
+      view.emojiDialog = { seq: msg.seq, ...dialog };
     });
-    view.emojiDialog = { seq: msg.seq, ...dialog };
-  });
-  more.replaceChildren(icon('more-icon'));
-  more.setAttribute('aria-label', t("message.moreEmoji"));
-  more.setAttribute('aria-haspopup', 'dialog');
-  picker.append(more);
-  const reply = button(t("message.reply"), 'mini reply-action', () => startReference(view, msg, false));
-  reply.prepend(icon('reply-icon'));
-  const quote = button(t("message.quote"), 'mini quote-action', () => startReference(view, msg, true));
-  quote.prepend(icon('cite-icon'));
-  menu.append(picker, reply, quote, el('div', 'react-who'));
-  if (deletable(view, msg)) quote.after(deleteAction(view, msg));
+    more.replaceChildren(icon('more-icon'));
+    more.tabIndex = -1;
+    more.setAttribute('aria-label', t("message.moreEmoji"));
+    more.setAttribute('aria-haspopup', 'dialog');
+    picker.append(more);
+    const setPickerTab = target => {
+      for (const item of picker.children) item.tabIndex = item === target ? 0 : -1;
+    };
+    picker.addEventListener('focusin', e => {
+      const item = e.target.closest('button');
+      if (item && item.parentElement === picker) setPickerTab(item);
+    });
+    picker.addEventListener('keydown', e => {
+      const items = [...picker.children];
+      const at = items.indexOf(document.activeElement);
+      if (at < 0) return;
+      const rtl = getComputedStyle(picker).direction === 'rtl';
+      let next = -1;
+      if (e.key === 'ArrowRight') next = (at + (rtl ? -1 : 1) + items.length) % items.length;
+      else if (e.key === 'ArrowLeft') next = (at + (rtl ? 1 : -1) + items.length) % items.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = items.length - 1;
+      if (next < 0) return;
+      e.preventDefault();
+      setPickerTab(items[next]);
+      items[next].focus({ preventScroll: true });
+    });
+    menu.append(picker);
+    const reply = button(t("message.reply"), 'mini reply-action', () => startReference(view, msg, false));
+    reply.prepend(icon('reply-icon'));
+    const quote = button(t("message.quote"), 'mini quote-action', () => startReference(view, msg, true));
+    quote.prepend(icon('cite-icon'));
+    list.append(reply, quote);
+  }
+  if (editable(view, msg) && view.editingSeq !== msg.seq) {
+    const edit = button(t("message.edit"), 'mini edit-action', () => openMessageEditor(view, msg));
+    edit.prepend(icon('rename-icon'));
+    list.append(edit);
+  }
+  if (!view.archive && msg.kind === 'text') {
+    const saved = !!view.bookmarkSeqs?.has(msg.seq);
+    const bm = button(t(saved ? "message.unbookmark" : "message.bookmark"), 'mini bookmark-action',
+      () => void run(() => toggleBookmark(view, msg, bm)));
+    bm.setAttribute('aria-pressed', String(saved));
+    bm.prepend(icon('bookmark-icon'));
+    list.append(bm);
+  }
+  if (canPin(view.room) && msg.kind === 'text') {
+    const pinned = !!view.pinSeqs?.has(msg.seq);
+    const pin = button(t(pinned ? "message.unpin" : "message.pin"), 'mini pin-action',
+      () => void run(() => togglePin(view, msg, !pinned, pin)));
+    pin.setAttribute('aria-pressed', String(pinned));
+    pin.prepend(icon('pin-icon'));
+    list.append(pin);
+  }
+  if (!view.archive && msg.kind !== 'deleted') {
+    const unread = button(t("message.markUnreadHere"), 'mini unread-action',
+      () => void run(() => markUnreadFromHere(view, msg, unread)));
+    unread.prepend(icon('unread-icon'));
+    list.append(unread);
+  }
+  if (deletable(view, msg)) list.append(deleteAction(view, msg));
+  menu.append(list);
+  if (canWrite(view.room)) menu.append(el('div', 'react-who'));
   trigger.closest('article').append(menu);
-  updateReactions(view, msg);
+  if (canWrite(view.room)) updateReactions(view, msg);
   menu.scrollIntoView({ block: 'nearest' });
   window.RondclaveSurface?.open(menu, source, 185);
 }
@@ -3921,7 +4040,7 @@ document.addEventListener('pointerdown', e => {
   // Decide gesture eligibility at the actual contact point, not that button.
   const point = document.elementFromPoint(e.clientX, e.clientY);
   const row = deleteSwipeRow(point);
-  if (!row || point.closest('button,a,pre,.md-table-wrap,.action-menu')) return;
+  if (!row || row.classList.contains('editing') || point.closest('button,a,pre,.md-table-wrap,.action-menu,textarea,input')) return;
   swipe = { row, id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp };
 });
 document.addEventListener('pointermove', e => {
@@ -4407,6 +4526,9 @@ if ('GestureEvent' in window && navigator.maxTouchPoints) {
 }
 
 function renderDeleted(article) {
+  const seq = Number(article.id.slice(4));
+  if (active?.editingSeq === seq) active.editingSeq = undefined;
+  article.classList.remove('editing');
   const meta = article.querySelector('.meta');
   const mention = meta.querySelector('.author-mention');
   if (mention) mention.replaceWith(mention.firstElementChild);
@@ -4426,10 +4548,20 @@ function applyDeletions(seqs) {
       [...thumbCache.values()].some(file => seqs.has(file.seq)) ||
       [...fullFileCache.values()].some(file => seqs.has(file.seq))) dropCache();
   const view = active;
+  if (view) {
+    let pinChanged = false;
+    for (const seq of seqs) {
+      view.bookmarkSeqs?.delete(seq);
+      if (view.pinSeqs?.delete(seq)) pinChanged = true;
+    }
+    if (pinChanged && roomInfo.visible) void loadRoomPins();
+  }
   const results = $('results');
   const previous = results.childElementCount;
   for (const hit of [...results.children]) if (seqs.has(Number(hit.dataset.seq))) hit.remove();
   if (previous !== results.childElementCount) searchCount(results.childElementCount, results.hasAttribute('data-more'));
+  for (const hit of [...$('bookmarks-list').children]) if (seqs.has(Number(hit.dataset.seq))) hit.remove();
+  for (const hit of [...$('mentions-list').children]) if (seqs.has(Number(hit.dataset.seq))) hit.remove();
   for (const draft of drafts.values()) {
     if (!seqs.has((draft.reply || draft.quote)?.seq)) continue;
     draft.reply = draft.quote = null;
@@ -4471,9 +4603,10 @@ function applyDeletions(seqs) {
       release(record.url);
       view.thumbnails.delete(file.id);
     }
-    Object.assign(msg, { kind: 'deleted', body: '', reply_to: null, quote_of: null,
+    Object.assign(msg, { kind: 'deleted', body: '', edited_at: null, reply_to: null, quote_of: null,
       reference: null, mentions: [], reactions: [], attachments: [] });
     view.receipts.delete(seq);
+    view.aiReceipts?.delete(seq);
     renderDeleted(row);
     changed = true;
     if (focused) {
@@ -4503,6 +4636,218 @@ function preview(msg) {
 function receiptLabel(count) {
   return Number.isSafeInteger(count) && count > 0 ? t("message.readCount", { count: number(count) }) : '';
 }
+function applyAiReadMark(node, total, aiCount) {
+  if (!node) return;
+  const show = Number.isSafeInteger(aiCount) && aiCount > 0 && Number.isSafeInteger(total) && total > 0;
+  node.hidden = !show;
+  if (show) {
+    const label = aiCount > 1 ? quantity("message.aiReadCount", aiCount) : t("message.aiRead");
+    node.setAttribute('aria-label', label);
+    node.title = label;
+  } else {
+    node.removeAttribute('aria-label');
+    node.removeAttribute('title');
+  }
+}
+
+function updateBubbleFooter(view, msg, root = $('msg-' + msg.seq)) {
+  if (!root || msg.kind === 'deleted') return;
+  const bubble = root.querySelector('.bubble');
+  if (!bubble) return;
+  let footer = bubble.querySelector('.bubble-footer');
+  if (!footer) {
+    footer = el('div', 'bubble-footer');
+    bubble.append(footer);
+  }
+  footer.replaceChildren();
+  const pinned = !view.archive && !!view.pinSeqs?.has(msg.seq);
+  const bookmarked = !view.archive && !!view.bookmarkSeqs?.has(msg.seq);
+  if (pinned || bookmarked) {
+    const badges = el('span', 'post-badges');
+    if (pinned) {
+      const badge = el('span', 'post-badge');
+      badge.dataset.badge = 'pin';
+      badge.title = t("message.pinnedBadge");
+      badge.setAttribute('aria-label', badge.title);
+      badge.append(icon('pin-icon'));
+      badges.append(badge);
+    }
+    if (bookmarked) {
+      const badge = el('span', 'post-badge');
+      badge.dataset.badge = 'bookmark';
+      badge.title = t("message.bookmarkedBadge");
+      badge.setAttribute('aria-label', badge.title);
+      badge.append(icon('bookmark-icon'));
+      badges.append(badge);
+    }
+    footer.append(badges);
+  }
+  const editedDate = parseTimestamp(msg.edited_at);
+  if (editedDate) {
+    const markEl = el('span', 'edited-mark', t("message.edited"));
+    markEl.title = t("message.editedAt", { date: fullDate.format(editedDate) });
+    footer.append(markEl);
+  }
+}
+
+function updateAllBubbleFooters(view) {
+  if (active !== view || !view.loaded) return;
+  for (const msg of view.entries.values()) updateBubbleFooter(view, msg);
+}
+
+function patchMessageInPlace(view, msg) {
+  if (active !== view || msg.kind === 'deleted') return;
+  const row = $('msg-' + msg.seq);
+  const bubble = row?.querySelector('.bubble');
+  if (!bubble) return;
+  if (view.editingSeq === msg.seq) return;
+  for (const node of [...bubble.querySelectorAll(':scope > .mentions, :scope > .text')]) node.remove();
+  const frag = textWithMentions(msg);
+  const quote = bubble.querySelector(':scope > .quote');
+  const attachmentsEl = bubble.querySelector(':scope > .attachments');
+  const footer = bubble.querySelector(':scope > .bubble-footer');
+  const anchor = attachmentsEl || footer || null;
+  if (quote && !anchor) quote.after(frag);
+  else bubble.insertBefore(frag, anchor);
+  updateBubbleFooter(view, msg, row);
+  for (const other of view.entries.values()) {
+    if (other.reference?.seq === msg.seq) {
+      other.reference.body = msg.body;
+      const q = $('msg-' + other.seq)?.querySelector('.quote');
+      if (q) q.textContent = referenceLabel(view, other);
+    }
+  }
+}
+
+function closeMessageEditor(restoreFocus = false) {
+  const view = active;
+  if (!view?.editingSeq) return;
+  const seq = view.editingSeq;
+  view.editingSeq = undefined;
+  const row = $('msg-' + seq);
+  if (!row) return;
+  row.classList.remove('editing');
+  row.querySelector('.message-editor')?.remove();
+  for (const elNode of row.querySelectorAll('.bubble > .text, .bubble > .mentions')) elNode.hidden = false;
+  if (restoreFocus) {
+    const more = row.querySelector('.more');
+    (more?.getClientRects().length ? more : $('feed')).focus({ preventScroll: true });
+  }
+}
+
+function openMessageEditor(view, msg) {
+  if (active !== view || !editable(view, msg)) return;
+  closeActions();
+  if (view.editingSeq) closeMessageEditor(false);
+  const row = $('msg-' + msg.seq);
+  const bubble = row?.querySelector('.bubble');
+  if (!bubble) return;
+  const textEl = bubble.querySelector(':scope > .text');
+  const measuredHeight = textEl ? textEl.offsetHeight : 45;
+  view.editingSeq = msg.seq;
+  row.classList.add('editing');
+  for (const elNode of row.querySelectorAll('.bubble > .text, .bubble > .mentions')) elNode.hidden = true;
+  const form = el('form', 'message-editor');
+  const input = el('textarea', 'edit-input');
+  input.rows = 2;
+  input.maxLength = 8000;
+  input.value = msg.body;
+  input.style.minHeight = Math.max(45, measuredHeight) + 'px';
+  input.setAttribute('aria-label', t("message.editInput"));
+  const errorEl = el('p', 'edit-error danger');
+  errorEl.setAttribute('role', 'alert');
+  const footer = el('div', 'edit-footer row');
+  const counter = el('span', 'edit-counter');
+  const pair = el('div', 'ink-action-pair');
+  const cancelBtn = el('button', 'ink-action edit-cancel');
+  cancelBtn.type = 'button';
+  setFormInk(cancelBtn, () => t("common.cancel"), 'cancel');
+  const saveBtn = el('button', 'ink-action primary edit-save');
+  saveBtn.type = 'submit';
+  setFormInk(saveBtn, () => t("common.save"), 'confirm');
+  pair.append(cancelBtn, saveBtn);
+  footer.append(counter, pair);
+  form.append(input, errorEl, footer);
+
+  let busy = false;
+  const hasExtra = !!(msg.quote_of || msg.attachments?.length);
+  const syncEditor = () => {
+    const raw = input.value;
+    const len = Array.from(raw).length;
+    const empty = !hasExtra && !raw.trim();
+    const tooLong = len > 8000;
+    counter.textContent = len >= 7000 ? t("message.editCount", { count: number(len) }) : '';
+    counter.classList.toggle('danger', tooLong);
+    saveBtn.disabled = busy || raw === msg.body || empty || tooLong;
+  };
+  cancelBtn.onclick = () => closeMessageEditor(true);
+  input.addEventListener('input', () => {
+    errorEl.textContent = '';
+    syncEditor();
+  });
+  input.addEventListener('keydown', e => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      return closeMessageEditor(true);
+    }
+    if (e.key === 'Enter' && ((!e.shiftKey && !coarsePointer.matches) || e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      if (!saveBtn.disabled) form.requestSubmit();
+    }
+  });
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (busy || active !== view || view.editingSeq !== msg.seq) return;
+    const raw = input.value;
+    const len = Array.from(raw).length;
+    if (!hasExtra && !raw.trim()) {
+      errorEl.textContent = t("message.editEmpty");
+      return;
+    }
+    if (len > 8000) {
+      errorEl.textContent = t("message.editTooLong");
+      return;
+    }
+    if (raw === msg.body) return closeMessageEditor(true);
+    busy = true;
+    input.disabled = cancelBtn.disabled = true;
+    syncEditor();
+    errorEl.textContent = '';
+    const session = sessionVersion;
+    try {
+      const updated = await api('chat_edit', { seq: msg.seq, body: raw, viewer: viewer() });
+      if (session !== sessionVersion || active !== view) return;
+      Object.assign(msg, {
+        body: updated.body,
+        edited_at: updated.edited_at ?? msg.edited_at,
+        mentions: updated.mentions ?? msg.mentions,
+      });
+      dropCache();
+      view.editingSeq = undefined;
+      row.classList.remove('editing');
+      form.remove();
+      patchMessageInPlace(view, msg);
+      const more = row.querySelector('.more');
+      (more?.getClientRects().length ? more : $('feed')).focus({ preventScroll: true });
+    } catch (err) {
+      if (session !== sessionVersion || active !== view) return;
+      errorEl.textContent = explain(err);
+      busy = false;
+      input.disabled = cancelBtn.disabled = false;
+      syncEditor();
+      input.focus({ preventScroll: true });
+    }
+  };
+
+  const anchor = bubble.querySelector(':scope > .attachments') || bubble.querySelector(':scope > .bubble-footer') || null;
+  bubble.insertBefore(form, anchor);
+  syncEditor();
+  input.focus({ preventScroll: true });
+  input.setSelectionRange(input.value.length, input.value.length);
+  form.scrollIntoView({ block: 'nearest' });
+}
 
 function localizePost(article, msg, view) {
   const date = article.querySelector('time[datetime]');
@@ -4527,6 +4872,8 @@ function localizePost(article, msg, view) {
   if (quote) quote.textContent = referenceLabel(view, msg);
   const receipt = article.querySelector('.read-count');
   if (receipt) receipt.textContent = receiptLabel(view.receipts.get(msg.seq));
+  applyAiReadMark(article.querySelector('.ai-read-mark'), view.receipts.get(msg.seq) || 0, view.aiReceipts?.get(msg.seq) || 0);
+  updateBubbleFooter(view, msg, article);
 }
 
 function populatePost(article, msg, view) {
@@ -4552,7 +4899,7 @@ function populatePost(article, msg, view) {
   // The action hitbox belongs to the bubble, not to the (often wider)
   // author or reaction row. Keep its distance identical in a visual run.
   const contents = el('div', 'bubble-line');
-  if (canWrite(view.room)) {
+  if (!view.archive) {
     const more = button('', 'more', () => actionMenu(view, msg, more));
     const actionsLabel = t(removable ? "message.actionsWithDeleteLabel" : "message.actionsLabel", { number: msg.seq });
     more.setAttribute('aria-label', actionsLabel);
@@ -4566,7 +4913,17 @@ function populatePost(article, msg, view) {
   }
   if (own && msg.kind === 'text') {
     const stamp = el('div', 'delivery');
-    if (!view.archive) stamp.append(el('span', 'read-count', receiptLabel(view.receipts.get(msg.seq))));
+    if (!view.archive) {
+      const readLine = el('span', 'read-line');
+      const aiMark = el('span', 'ai-read-mark');
+      aiMark.setAttribute('role', 'img');
+      aiMark.append(icon('ai-read-icon'));
+      const total = view.receipts.get(msg.seq) || 0;
+      const aiTotal = view.aiReceipts?.get(msg.seq) || 0;
+      applyAiReadMark(aiMark, total, aiTotal);
+      readLine.append(aiMark, el('span', 'read-count', receiptLabel(total)));
+      stamp.append(readLine);
+    }
     stamp.append(date);
     contents.append(stamp);
   }
@@ -4581,8 +4938,10 @@ function populatePost(article, msg, view) {
   }
   bubble.append(textWithMentions(msg));
   if (msg.attachments?.length) bubble.append(attachments(view, msg.attachments, msg.seq));
+  bubble.append(el('div', 'bubble-footer'));
   contents.prepend(bubble);
   entry.append(contents);
+  updateBubbleFooter(view, msg, article);
   if (!view.archive) {
     entry.append(el('div', 'reactions'));
     updateReactions(view, msg, article);
@@ -4699,7 +5058,7 @@ async function syncReads(view) {
   if (!seqs.length) return;
   view.reading = true;
   try {
-    const { counts } = await api('chat_seen', { room_id: view.id, cache: viewer(), seqs });
+    const { counts, ai_counts } = await api('chat_seen', { room_id: view.id, cache: viewer(), seqs, include_ai: true });
     if (active !== view) return;
     // Keep only this room's bounded display window, never the page cache.
     // A null entry is a peer we already acknowledged, not a reader's ID.
@@ -4707,11 +5066,17 @@ async function syncReads(view) {
       const msg = view.entries.get(seq);
       if (msg?.kind !== 'text') continue;
       if (msg.author.id !== me.id) { view.receipts.set(seq, null); continue; }
-      const label = $('msg-' + seq)?.querySelector('.read-count');
-      const n = counts[seq];
-      const text = receiptLabel(n);
-      view.receipts.set(seq, Number.isSafeInteger(n) && n > 0 ? n : 0);
+      const row = $('msg-' + seq);
+      const label = row?.querySelector('.read-count');
+      const n = counts?.[seq];
+      const aiN = ai_counts?.[seq];
+      const total = Number.isSafeInteger(n) && n > 0 ? n : 0;
+      const aiTotal = Number.isSafeInteger(aiN) && aiN > 0 ? aiN : 0;
+      const text = receiptLabel(total);
+      view.receipts.set(seq, total);
+      view.aiReceipts?.set(seq, aiTotal);
       if (label && label.textContent !== text) label.textContent = text;
+      applyAiReadMark(row?.querySelector('.ai-read-mark'), total, aiTotal);
     }
   } catch {
     // Supplemental: retry only on the next visibility, layout or live check.
@@ -4728,7 +5093,7 @@ async function syncReads(view) {
 // 50 items are opened. For a gap, the owner can explicitly acknowledge it.
 async function mark(view, explicit = false) {
   if (!view || view.archive || active !== view || document.hidden || roomInfo.visible || inbox.open || management.open || createDialog.open || $('room-drawer').open || !view.loaded || !view.last ||
-      view.historical || view.marking || view.marked >= view.last) return;
+      view.historical || view.marking || (!explicit && view.manualUnread) || view.marked >= view.last) return;
   const room = rooms.find(r => r.id === view.id);
   // Do not mix a newer message page with an older unread count, or vice versa.
   if (!room || room.last_seq !== view.last) {
@@ -4745,8 +5110,19 @@ async function mark(view, explicit = false) {
   try {
     await api('owner_mark', { room_id: view.id, up_to_seq: last });
     view.marked = last;
+    if (explicit) {
+      view.manualUnread = false;
+      if (view.unreadFirstSeq) {
+        view.unreadFirstSeq = undefined;
+        if (active === view) renderWindow(view, [...view.entries.values()]);
+      }
+    }
     const current = rooms.find(r => r.id === view.id);
-    if (current && current.last_seq <= last) { current.unread = 0; drawRooms(); }
+    if (current && current.last_seq <= last) {
+      current.unread = 0;
+      current.read_seq = Math.max(current.read_seq ?? 0, last);
+      drawRooms();
+    }
     if (active === view) $('read-all').hidden = true;
   } finally { view.marking = false; }
 }
@@ -4843,6 +5219,11 @@ function renderWindow(view, items) {
   for (const seq of view.receipts.keys()) {
     if (view.entries.get(seq)?.kind !== 'text') view.receipts.delete(seq);
   }
+  if (view.aiReceipts) {
+    for (const seq of view.aiReceipts.keys()) {
+      if (view.entries.get(seq)?.kind !== 'text') view.aiReceipts.delete(seq);
+    }
+  }
   scheduleReads();
   const chosen = view.emojiDialog && view.entries.get(view.emojiDialog.seq);
   if (!chosen || chosen.kind === 'deleted') closeEmojiDialog(view);
@@ -4856,6 +5237,24 @@ function renderWindow(view, items) {
   const visible = [];
   const speakers = new Map();
   const deleted = new Set();
+  if (!view.archive && view.unreadHint && items.length) {
+    const hint = view.unreadHint;
+    view.unreadHint = undefined;
+    if (hint.mode === 'after_seq') {
+      const hit = items.find(m => m.seq > hint.seq && m.author.id !== me.id && m.kind !== 'deleted');
+      if (hit) view.unreadFirstSeq = hit.seq;
+    } else if (hint.mode === 'tail_count' && hint.count > 0) {
+      let seen = 0, firstUnread;
+      for (let i = items.length - 1; i >= 0 && seen < hint.count; i--) {
+        const m = items[i];
+        if (m.author.id !== me.id && m.kind !== 'deleted') {
+          firstUnread = m.seq;
+          ++seen;
+        }
+      }
+      if (firstUnread) view.unreadFirstSeq = firstUnread;
+    }
+  }
   let day;
   for (const msg of items) {
     if (msg.kind === 'deleted') deleted.add(msg.seq);
@@ -4867,6 +5266,9 @@ function renderWindow(view, items) {
       const dateRow = prevDates.get(dayKey) || { key: 'date-' + dayKey, kind: 'date', date };
       nextDates.set(dayKey, dateRow);
       visible.push(dateRow);
+    }
+    if (!view.archive && view.unreadFirstSeq === msg.seq) {
+      visible.push({ key: 'unread-divider', kind: 'unread' });
     }
     const own = msg.author.id === me.id;
     const visibleAuthor = msg.kind === 'text';
@@ -4902,6 +5304,7 @@ function updateRoomMeta(room) {
     title.replaceChildren(el('span', 'room-title-label', room.name));
   }
   $('description').textContent = room.topic;
+  chatShell.setPinnedCount(room.archived ? 0 : (room.pinned_count ?? 0));
   roomInfoView.setRoom({
     name: room.name,
     topic: room.topic,
@@ -4947,6 +5350,93 @@ async function readRoomPage(view, range = {}, limit = 50) {
   }
 }
 
+async function loadRoomBookmarkIds(view) {
+  if (!view || view.archive || active !== view) return;
+  try {
+    const res = await api('chat_bookmarks', { room_id: view.id, ids_only: true });
+    if (active !== view || !Array.isArray(res?.seqs)) return;
+    view.bookmarkSeqs = new Set(res.seqs);
+    updateAllBubbleFooters(view);
+  } catch { /* Supplemental during rolling deploy. */ }
+}
+
+async function loadRoomPinIds(view) {
+  if (!view || view.archive || active !== view) return;
+  if (!(view.room?.pinned_count > 0)) {
+    view.pinSeqs = new Set();
+    updateAllBubbleFooters(view);
+    return;
+  }
+  try {
+    const res = await api('chat_pinned_messages', { room_id: view.id, limit: 50 });
+    if (active !== view || !Array.isArray(res?.messages)) return;
+    view.pinSeqs = new Set(res.messages.map(m => m.seq));
+    updateAllBubbleFooters(view);
+  } catch { /* Supplemental during rolling deploy. */ }
+}
+
+async function toggleBookmark(view, msg, trigger) {
+  if (!view || view.archive || active !== view || msg.kind !== 'text') return;
+  const next = !view.bookmarkSeqs?.has(msg.seq);
+  const res = await api('chat_bookmark', { seq: msg.seq, bookmarked: next });
+  if (active !== view) return;
+  if (res?.bookmarked) view.bookmarkSeqs.add(msg.seq);
+  else view.bookmarkSeqs.delete(msg.seq);
+  updateBubbleFooter(view, msg);
+  if (trigger?.isConnected) {
+    trigger.setAttribute('aria-pressed', String(!!res?.bookmarked));
+    closeActions(true);
+  }
+}
+
+async function togglePin(view, msg, next, trigger) {
+  if (!view || view.archive || active !== view || !canPin(view.room)) return;
+  const wasPinned = !!view.pinSeqs?.has(msg.seq);
+  const res = await api('chat_pin_message', { room_id: view.id, seq: msg.seq, pinned: next });
+  if (active !== view) return;
+  const pinned = !!res?.pinned;
+  if (pinned) view.pinSeqs.add(msg.seq);
+  else view.pinSeqs.delete(msg.seq);
+  const entry = view.entries.get(msg.seq) || msg;
+  updateBubbleFooter(view, entry);
+  const delta = pinned === wasPinned ? 0 : pinned ? 1 : -1;
+  const nextCount = Math.max(0, (view.room.pinned_count ?? 0) + delta);
+  view.room.pinned_count = nextCount;
+  chatShell.setPinnedCount(nextCount);
+  if (roomInfo.visible) await loadRoomPins(false);
+  if (trigger?.closest('.action-menu')) closeActions(true);
+}
+
+async function markUnreadFromHere(view, msg, trigger) {
+  if (!view || view.archive || active !== view || msg.kind === 'deleted') return;
+  const feed = $('feed'), top = feed.getBoundingClientRect().top;
+  const anchor = [...all('#messages article')].find(row => row.getBoundingClientRect().bottom > top);
+  const anchorTop = anchor?.getBoundingClientRect().top;
+  await api('owner_mark', { room_id: view.id, unread_from_seq: msg.seq });
+  if (active !== view) return;
+  view.manualUnread = true;
+  view.unreadFirstSeq = msg.seq;
+  view.marked = Math.min(view.marked, msg.seq - 1);
+  const room = rooms.find(r => r.id === view.id);
+  if (room) {
+    room.read_seq = msg.seq - 1;
+    let count = 0;
+    for (const m of view.entries.values()) {
+      if (m.seq >= msg.seq && m.author.id !== me.id && m.kind !== 'deleted') ++count;
+    }
+    if (count > 0 || room.unread === 0) room.unread = count;
+    drawRooms();
+  }
+  if (view.loaded) {
+    renderWindow(view, [...view.entries.values()]);
+    if (anchor && anchorTop != null && $(anchor.id)) {
+      feed.scrollTop += $(anchor.id).getBoundingClientRect().top - anchorTop;
+    }
+  }
+  if (trigger?.isConnected) closeActions(true);
+  notice(t("message.markedUnread"));
+}
+
 async function openRoom(room, seq, options) {
   const archive = options?.archive;
   if (room.archived && (!archive || archive.room !== room.id || archive.version !== room.room_version ||
@@ -4954,8 +5444,16 @@ async function openRoom(room, seq, options) {
   navigate('room', room, seq, options);
   const cleanDraft = { body: '', files: [] };
   if (!archive && !drafts.has(room.id)) drafts.set(room.id, cleanDraft);
+  let unreadHint;
+  if (!archive && !seq && (room.unread ?? 0) > 0) {
+    unreadHint = Number.isSafeInteger(room.read_seq)
+      ? { mode: 'after_seq', seq: room.read_seq }
+      : { mode: 'tail_count', count: room.unread };
+  }
   const view = active = {
     room, id: room.id, archive, draft: archive ? cleanDraft : drafts.get(room.id), entries: new Map(), receipts: new Map(),
+    aiReceipts: new Map(), presence: new Map(),
+    bookmarkSeqs: new Set(), pinSeqs: new Set(), unreadHint,
     thumbnails: new Map(), loadingThumbs: 0, previewVersion: 0,
     reacting: new Set(), deleting: new Set(), reactionVersion: 0,
     historical: !!seq, following: !seq, target: seq, loading: true, loaded: false, last: 0, marked: 0
@@ -4965,7 +5463,11 @@ async function openRoom(room, seq, options) {
   updateRoomMeta(room);
   revealRoomTitle();
   $('room-info').scrollTop = 0;
-  if (!archive && !deltaEnabled) loadRoomParticipants();
+  if (!archive) {
+    if (!deltaEnabled) loadRoomParticipants();
+    void loadRoomBookmarkIds(view);
+    if ((room.pinned_count ?? 0) > 0) void loadRoomPinIds(view);
+  }
   $('archive-return').hidden = !archive;
   $('open-drawer').hidden = !!archive;
   $('peek-mobile').hidden = !!archive;
@@ -5109,8 +5611,8 @@ function updateComposer() {
 let composing = false;
 $('body').oncompositionstart = () => { composing = true; closeAttachmentMenu(); closeMentions(); };
 $('body').oncompositionend = () => { composing = false; updateComposer(); void suggest(); };
-$('body').onblur = () => { composing = false; };
-$('body').oninput = () => { closeAttachmentMenu(); updateComposer(); void suggest(); };
+$('body').onblur = () => { composing = false; flushTypingIdle(); };
+$('body').oninput = () => { closeAttachmentMenu(); updateComposer(); pulseTyping(); void suggest(); };
 $('body').onkeydown = e => {
   if (composing || e.isComposing || e.keyCode === 229) return;
   if (candidates.length && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
@@ -5150,6 +5652,7 @@ $('composer').onsubmit = e => {
   const d = view.draft;
   clearNotice();
   closeMentions();
+  flushTypingIdle();
   const session = sessionVersion;
   const retrying = !!d.attempt;
   let staging;
@@ -5216,6 +5719,8 @@ $('composer').onsubmit = e => {
       d.authorMentions = null;
       d.reply = d.quote = d.attempt = null;
       discardFiles(d);
+      view.manualUnread = false;
+      view.unreadFirstSeq = undefined;
       if (active?.id === view.id) {
         $('body').value = '';
         drawFiles(d);
@@ -5288,6 +5793,222 @@ $('find').onsubmit = event => {
   }, event.submitter);
 };
 
+let pinsCursor, pinsVersion = 0;
+async function loadRoomPins(append = false) {
+  const view = active;
+  if (!view || view.archive || !me) return;
+  const version = ++pinsVersion;
+  if (!append) {
+    pinsCursor = undefined;
+    if (view.room?.pinned_count === 0 && !view.pinSeqs?.size) {
+      view.pinnedItems = [];
+      roomInfoView.setPins([], 0, false, canPin(view.room), 'idle');
+      return;
+    }
+    roomInfoView.setPins(undefined, view.room?.pinned_count ?? 0, false, canPin(view.room), 'loading');
+  }
+  try {
+    const args = { room_id: view.id, limit: 50 };
+    if (append && pinsCursor) Object.assign(args, pinsCursor);
+    const res = await api('chat_pinned_messages', args);
+    if (version !== pinsVersion || active !== view) return;
+    const msgs = Array.isArray(res?.messages) ? res.messages : [];
+    const mapped = msgs.map(m => ({
+      seq: m.seq,
+      authorName: view.names?.get(m.author.id) || m.author.display_name,
+      createdAt: m.created_at,
+      preview: (m.body || '').replace(/\s+/g, ' ').trim() ||
+        m.attachments?.[0]?.name || (m.quote_of || m.reply_to ? t("message.quotedPost") : t("message.numbered", { number: m.seq }))
+    }));
+    const prev = append ? (view.pinnedItems || []) : [];
+    const combined = append ? prev.concat(mapped) : mapped;
+    view.pinnedItems = combined;
+    view.pinSeqs = new Set(combined.map(p => p.seq));
+    updateAllBubbleFooters(view);
+    pinsCursor = res?.has_more && res.next_before_pinned_at != null && res.next_before_seq != null
+      ? { before_pinned_at: res.next_before_pinned_at, before_seq: res.next_before_seq }
+      : undefined;
+    const count = view.room?.pinned_count ?? combined.length;
+    roomInfoView.setPins(combined, count, !!res?.has_more, canPin(view.room), 'idle');
+  } catch {
+    if (version === pinsVersion && active === view) {
+      roomInfoView.setPins(undefined, view.room?.pinned_count ?? 0, false, canPin(view.room), 'error');
+    }
+  }
+}
+
+function jumpToPinnedMessage(seq) {
+  const view = active;
+  if (!view || view.archive) return;
+  roomInfo.settle(false);
+  if ($('msg-' + seq)) focusPost(seq);
+  else void openRoom(view.room, seq);
+}
+
+let bookmarksCursor, bookmarksVersion = 0;
+function openBookmarks() {
+  if (!me) return;
+  navigate('bookmarks');
+  return loadBookmarks(false);
+}
+async function loadBookmarks(append = false) {
+  if (!me || chatShell.page() !== 'bookmarks') return;
+  const version = ++bookmarksVersion;
+  const listEl = $('bookmarks-list'), statusEl = $('bookmarks-status'), moreBtn = $('bookmarks-more');
+  if (!append) {
+    bookmarksCursor = undefined;
+    statusEl.textContent = t("common.loading");
+    listEl.replaceChildren();
+    moreBtn.hidden = true;
+  }
+  try {
+    const args = { limit: 50 };
+    if (append && bookmarksCursor) Object.assign(args, bookmarksCursor);
+    const res = await api('chat_bookmarks', args);
+    if (version !== bookmarksVersion || chatShell.page() !== 'bookmarks') return;
+    const msgs = Array.isArray(res?.messages) ? res.messages : [];
+    const rows = msgs.map(m => {
+      const row = el('div', 'saved-row');
+      row.dataset.seq = m.seq;
+      const room = rooms.find(r => r.id === m.room_id);
+      const roomLabel = m.room_name || room?.name || m.room_id;
+      const snippet = (m.body || '').replace(/\s+/g, ' ').trim() ||
+        m.attachments?.[0]?.name || t("message.numbered", { number: m.seq });
+      const hit = button('', 'saved-hit', () => {
+        const targetRoom = rooms.find(r => r.id === m.room_id);
+        if (targetRoom) void openRoom(targetRoom, m.seq);
+        else notice(t("room.refreshToLoad"));
+      });
+      hit.dataset.seq = m.seq;
+      const head = el('div', 'hit-head');
+      head.append(el('span', 'hit-room', roomLabel), el('span', '', '@' + publicID(m.author)), el('time', '', stamp.format(new Date(m.created_at))));
+      const body = el('div', 'hit-body', snippet);
+      hit.append(head, body);
+      const removeBtn = button('', 'plain saved-remove', async () => {
+        await api('chat_bookmark', { seq: m.seq, bookmarked: false });
+        if (chatShell.page() !== 'bookmarks') return;
+        const nextRow = row.nextElementSibling || row.previousElementSibling;
+        row.remove();
+        if (!listEl.childElementCount) {
+          statusEl.textContent = t("bookmarks.empty");
+          $('bookmarks').querySelector('h1')?.focus({ preventScroll: true });
+        } else {
+          statusEl.textContent = quantity("bookmarks.count", listEl.childElementCount);
+          (nextRow?.querySelector('.saved-hit') || nextRow?.querySelector('.saved-remove'))?.focus({ preventScroll: true });
+        }
+      });
+      removeBtn.setAttribute('aria-label', t("bookmarks.removeNamed", { text: snippet }));
+      removeBtn.append(icon('close-icon'));
+      row.append(hit, removeBtn);
+      return row;
+    });
+    if (append) listEl.append(...rows);
+    else listEl.replaceChildren(...rows);
+    bookmarksCursor = res?.has_more && res.next_before_created_at != null && res.next_before_seq != null
+      ? { before_created_at: res.next_before_created_at, before_seq: res.next_before_seq }
+      : undefined;
+    moreBtn.hidden = !bookmarksCursor;
+    statusEl.textContent = listEl.childElementCount ? quantity("bookmarks.count", listEl.childElementCount) : t("bookmarks.empty");
+  } catch {
+    if (version === bookmarksVersion && chatShell.page() === 'bookmarks') {
+      statusEl.textContent = t("bookmarks.unavailable");
+    }
+  }
+}
+$('bookmarks-refresh').onclick = () => run(() => loadBookmarks(false), $('bookmarks-refresh'));
+$('bookmarks-more').onclick = () => run(() => loadBookmarks(true), $('bookmarks-more'));
+
+let mentionsCursor, mentionsVersion = 0;
+function openMentions() {
+  if (!me) return;
+  navigate('mentions');
+  return loadMentions(false);
+}
+async function loadMentions(append = false) {
+  if (!me || chatShell.page() !== 'mentions') return;
+  const version = ++mentionsVersion;
+  const listEl = $('mentions-list'), statusEl = $('mentions-status'), moreBtn = $('mentions-more');
+  if (!append) {
+    mentionsCursor = undefined;
+    statusEl.textContent = t("common.loading");
+    listEl.replaceChildren();
+    moreBtn.hidden = true;
+  }
+  try {
+    const args = { limit: 50 };
+    if (append && mentionsCursor) Object.assign(args, mentionsCursor);
+    const res = await api('chat_mentions', args);
+    if (version !== mentionsVersion || chatShell.page() !== 'mentions') return;
+    const msgs = Array.isArray(res?.messages) ? res.messages : [];
+    const rows = msgs.map(m => {
+      const room = rooms.find(r => r.id === m.room_id);
+      const roomLabel = m.room_name || room?.name || m.room_id;
+      const snippet = (m.body || '').replace(/\s+/g, ' ').trim() ||
+        m.attachments?.[0]?.name || t("message.numbered", { number: m.seq });
+      const hit = button('', 'mention-hit', () => {
+        const targetRoom = rooms.find(r => r.id === m.room_id);
+        if (targetRoom) void openRoom(targetRoom, m.seq);
+        else notice(t("room.refreshToLoad"));
+      });
+      hit.dataset.seq = m.seq;
+      const head = el('div', 'hit-head');
+      head.append(el('span', 'hit-room', roomLabel), el('span', '', m.author.display_name + ' (@' + publicID(m.author) + ')'), el('time', '', stamp.format(new Date(m.created_at))));
+      const body = el('div', 'hit-body', snippet);
+      hit.append(head, body);
+      return hit;
+    });
+    if (append) listEl.append(...rows);
+    else listEl.replaceChildren(...rows);
+    mentionsCursor = res?.has_more && res.next_before_seq != null
+      ? { before_seq: res.next_before_seq }
+      : undefined;
+    moreBtn.hidden = !mentionsCursor;
+    statusEl.textContent = listEl.childElementCount ? quantity("mentions.count", listEl.childElementCount) : t("mentions.empty");
+  } catch {
+    if (version === mentionsVersion && chatShell.page() === 'mentions') {
+      statusEl.textContent = t("mentions.unavailable");
+    }
+  }
+}
+$('mentions-refresh').onclick = () => run(() => loadMentions(false), $('mentions-refresh'));
+$('mentions-more').onclick = () => run(() => loadMentions(true), $('mentions-more'));
+
+let qsPreviousFocus;
+const quickSwitcherDialog = $('quick-switcher');
+bindLayer(quickSwitcherDialog, () => closeQuickSwitcher(true));
+function openQuickSwitcher() {
+  if (!me || document.querySelector('dialog[open]:not(#room-drawer)')) return;
+  const fromDrawer = $('room-drawer').open;
+  qsPreviousFocus = fromDrawer ? $('open-drawer') : document.activeElement;
+  if (fromDrawer) roomDrawer.close();
+  layersView.resetQuickSwitcher(roomOrder.display(rooms));
+  quickSwitcherDialog.showModal();
+  $('quick-switcher-input')?.focus({ preventScroll: true });
+}
+function closeQuickSwitcher(restoreFocus = true) {
+  if (quickSwitcherDialog.open) quickSwitcherDialog.close();
+  if (restoreFocus) {
+    const target = qsPreviousFocus?.isConnected && qsPreviousFocus.getClientRects().length
+      ? qsPreviousFocus : (phone.matches ? $('open-drawer') : null);
+    target?.focus({ preventScroll: true });
+  }
+  qsPreviousFocus = undefined;
+}
+function selectQuickSwitcherItem(item) {
+  closeQuickSwitcher(false);
+  if (item.kind === 'room') {
+    const room = rooms.find(r => r.id === item.room.id);
+    if (room) void openRoom(room);
+  } else if (item.kind === 'view') {
+    if (item.view === 'bookmarks') void openBookmarks();
+    else void openMentions();
+  } else if (item.kind === 'search') {
+    navigate('search');
+    $('query').value = item.query;
+    $('find').requestSubmit();
+  }
+}
+
 // The account and participant controls share session invalidation with chat.
 window.addEventListener('storage', event => {
   if (event.key !== lockPreference && event.key !== null) return;
@@ -5358,7 +6079,7 @@ async function loadKeys() {
           const result = await api('remove_passkey', { id: key.id });
           if (result?.ok !== true) throw new Error('remove');
           settingsView.keyStatus(() => t("security.passkeyRemoved"));
-          await loadKeys();
+          await Promise.all([loadKeys(), loadSessions()]);
         }));
       }
       return row;
@@ -5373,6 +6094,113 @@ async function loadKeys() {
 }
 function timeLabel(seconds) {
   return stamp.format(new Date(seconds * 1000));
+}
+
+const sessionConfirm = deletionConfirmation('session-confirm', t("security.revokeTitle"));
+let sessionConfirmPending, sessionVersionSeq = 0;
+function closeSessionConfirm(restoreTarget) {
+  sessionConfirmPending = undefined;
+  sessionConfirm.close();
+  if (restoreTarget?.isConnected) restoreTarget.focus({ preventScroll: true });
+}
+bindLayer(sessionConfirm.dialog, () => {
+  const restore = sessionConfirmPending?.trigger;
+  sessionConfirm.dismiss(() => closeSessionConfirm(restore));
+});
+
+function openSessionConfirm({ bulk, session, label, count, trigger }) {
+  if (sessionConfirm.dialog.open) return;
+  const source = trigger?.getBoundingClientRect();
+  const titleEl = $('session-confirm-title');
+  if (titleEl) titleEl.textContent = t(bulk ? "security.revokeOthersTitle" : "security.revokeTitle");
+  sessionConfirmPending = { bulk, session, trigger };
+  const cancelBtn = button(t("common.cancel"), 'quiet', () => {
+    const restore = sessionConfirmPending?.trigger;
+    sessionConfirm.dismiss(() => closeSessionConfirm(restore));
+  });
+  const confirmBtn = button(t(bulk ? "security.signOutOthers" : "security.signOutDevice"), 'delete-commit', async () => {
+    if (!sessionConfirmPending || sessionConfirm.closing) return;
+    const req = sessionConfirmPending;
+    const rowIndex = req.trigger?.closest('.session-row')
+      ? [...all('#session-list .revoke-session')].indexOf(req.trigger) : -1;
+    closeSessionConfirm();
+    try {
+      if (req.bulk) {
+        const res = await api('revoke_other_sessions', {});
+        if (res?.ok !== true) throw new Error('revoke');
+        $('sessions-status').textContent = t("security.othersRevoked");
+      } else {
+        const res = await api('revoke_session', { id: req.session.id });
+        if (res?.ok !== true) throw new Error('revoke');
+        $('sessions-status').textContent = t("security.sessionRevoked");
+      }
+      await loadSessions(true);
+      const buttons = [...all('#session-list .revoke-session')];
+      const nextFocus = !req.bulk && buttons.length
+        ? buttons[Math.min(Math.max(0, rowIndex), buttons.length - 1)]
+        : (!$('sessions-revoke-others').hidden ? $('sessions-revoke-others') : $('sessions-heading'));
+      if (nextFocus) {
+        if (nextFocus === $('sessions-heading')) nextFocus.tabIndex = -1;
+        nextFocus.focus({ preventScroll: true });
+      }
+    } catch (e) {
+      $('sessions-status').textContent = explain(e);
+    }
+  });
+  sessionConfirm.panel.replaceChildren(cancelBtn, confirmBtn);
+  const promptText = bulk
+    ? t("security.revokeOthersConfirm", { count: number(count) })
+    : t("security.revokeConfirm", { name: label });
+  sessionConfirm.show(promptText, t("security.revokeWarning"), cancelBtn, source);
+}
+
+async function loadSessions(keepStatus = false) {
+  if (settingsView.route() !== 'settings-security' || !me) return;
+  const version = ++sessionVersionSeq;
+  try {
+    const res = await api('my_sessions', {});
+    if (version !== sessionVersionSeq || settingsView.route() !== 'settings-security') return;
+    if (!keepStatus) $('sessions-status').textContent = '';
+    const list = Array.isArray(res?.sessions) ? res.sessions : [];
+    const nodes = list.map(s => {
+      const row = el('div', 'access-row session-row');
+      row.setAttribute('role', 'listitem');
+      row.dataset.sessionId = s.id;
+      if (s.current) row.dataset.current = '';
+      const details = el('div');
+      const passkeyLabel = s.passkey_id ? '…' + s.passkey_id.slice(-6) : t("security.sessionUnknownKey");
+      const titleLine = el('div', 'session-title');
+      titleLine.append(el('strong', '', passkeyLabel));
+      if (s.current) titleLine.append(el('span', 'session-badge', t("security.thisDevice")));
+      const metaParts = [
+        t("security.sessionCreated", { date: timeLabel(s.created_at) }),
+        t("security.sessionExpires", { date: timeLabel(s.expires) }),
+        s.screen_locked && t("security.sessionLocked"),
+        s.push_active && t("security.sessionPush")
+      ].filter(Boolean);
+      details.append(titleLine, el('p', '', metaParts.join(' · ')));
+      row.append(details);
+      if (!s.current) {
+        const revokeBtn = button(t("security.signOutDevice"), 'mini danger revoke-session', () =>
+          openSessionConfirm({ bulk: false, session: s, label: passkeyLabel, trigger: revokeBtn }));
+        revokeBtn.setAttribute('aria-label', t("security.revokeSessionNamed", { name: passkeyLabel }));
+        row.append(revokeBtn);
+      }
+      return row;
+    });
+    $('session-list').replaceChildren(...nodes);
+    const others = list.filter(s => !s.current);
+    const bulkBtn = $('sessions-revoke-others');
+    bulkBtn.hidden = !others.length;
+    bulkBtn.onclick = () => openSessionConfirm({ bulk: true, count: others.length, trigger: bulkBtn });
+  } catch (error) {
+    if (error.code === 'PASSKEY_SAVING') return;
+    if (version === sessionVersionSeq && settingsView.route() === 'settings-security') {
+      $('session-list').replaceChildren();
+      $('sessions-revoke-others').hidden = true;
+      $('sessions-status').textContent = t("security.sessionsUnavailable");
+    }
+  }
 }
 
 const permissionLabels = {
@@ -7738,13 +8566,27 @@ function syncWatch(view) {
   return { watch, overflow:forHidden.slice(included.length), profileOverflow:!full&&subjects.length>300,
     view, reactionVersion:view?.reactionVersion, rosterGeneration, pageVersion };
 }
-function syncReceiptCounts(view, counts) {
-  for (const [seq,n] of Object.entries(counts ?? {})) {
-    const msg = view.entries.get(Number(seq));
-    if (msg?.author.id !== me?.id || msg.kind !== 'text' || !Number.isSafeInteger(n) || n < 0) continue;
-    const label = $('msg-' + seq)?.querySelector('.read-count');
-    view.receipts.set(Number(seq), n);
-    if (label) { const text = receiptLabel(n); if (label.textContent !== text) label.textContent = text; }
+function syncReceiptCounts(view, counts, aiCounts) {
+  const seqs = new Set([...Object.keys(counts ?? {}), ...Object.keys(aiCounts ?? {})]);
+  for (const seqStr of seqs) {
+    const seq = Number(seqStr);
+    const msg = view.entries.get(seq);
+    if (msg?.author.id !== me?.id || msg.kind !== 'text') continue;
+    const row = $('msg-' + seq);
+    if (counts && Object.hasOwn(counts, seqStr)) {
+      const n = counts[seqStr];
+      if (Number.isSafeInteger(n) && n >= 0) {
+        view.receipts.set(seq, n);
+        const label = row?.querySelector('.read-count');
+        const text = receiptLabel(n);
+        if (label && label.textContent !== text) label.textContent = text;
+      }
+    }
+    if (aiCounts && Object.hasOwn(aiCounts, seqStr)) {
+      const aiN = aiCounts[seqStr];
+      if (Number.isSafeInteger(aiN) && aiN >= 0) view.aiReceipts?.set(seq, aiN);
+    }
+    applyAiReadMark(row?.querySelector('.ai-read-mark'), view.receipts.get(seq) || 0, view.aiReceipts?.get(seq) || 0);
   }
 }
 async function applySyncWatch(data, snapshot) {
@@ -7771,7 +8613,31 @@ async function applySyncWatch(data, snapshot) {
         applyRevision = false;
       }
       if (active !== view) return;
-      syncReceiptCounts(view, pane.receipts);
+      syncReceiptCounts(view, pane.receipts, pane.ai_receipts);
+      if (pane.edits && typeof pane.edits === 'object') {
+        let needsEditRefresh = false;
+        for (const [seqStr, editedAt] of Object.entries(pane.edits)) {
+          const seq = Number(seqStr);
+          const entry = view.entries.get(seq);
+          if (entry && entry.kind === 'text' && entry.edited_at !== editedAt) {
+            needsEditRefresh = true;
+            break;
+          }
+          if (!entry) {
+            for (const m of view.entries.values()) {
+              if (m.reference && !m.reference.deleted && m.reference.seq === seq) {
+                needsEditRefresh = true;
+                break;
+              }
+            }
+            if (needsEditRefresh) break;
+          }
+        }
+        if (needsEditRefresh) {
+          dropCache();
+          view.needsEditRefresh = true;
+        }
+      }
       if (rosterGeneration !== snapshot.rosterGeneration) applyRevision = false;
       else if (pane.roster_overflow || snapshot.profileOverflow) {
         if (!deltaEnabled) void participants(true, view.id).catch(() => {});
@@ -7881,7 +8747,7 @@ async function refreshView() {
   roomManagement.refreshSearch();
   if (inbox.open) await loadInbox();
   else if (settingsView.route() === 'agents') await loadAgents();
-  else if (settingsView.route() === 'settings-security') await loadKeys();
+  else if (settingsView.route() === 'settings-security') { await loadKeys(); await loadSessions(); }
   else if (settingsView.route() === 'settings-archive') await roomManagement.loadArchived();
   if (version !== syncVersion || !me) return;
   const view = active;
@@ -7898,8 +8764,13 @@ async function refreshView() {
   if (canWrite(room) !== canWrite(view.room) || (!view.loaded && !view.loading)) {
     return openRoom(room, view.target, { keepDrawer:true });
   }
-  if (room.name !== view.room.name || room.topic !== view.room.topic) updateRoomMeta(room);
+  const pinChanged = (room.pinned_count ?? 0) !== (view.room.pinned_count ?? 0);
+  if (room.name !== view.room.name || room.topic !== view.room.topic || pinChanged) updateRoomMeta(room);
   view.room = room;
+  if (pinChanged) {
+    void loadRoomPinIds(view);
+    if (roomInfo.visible) void loadRoomPins();
+  }
   // Update already-loaded sidecars even when no new sequence is created.
   if (legacy) {
     void participants(true).catch(() => {});
@@ -7908,6 +8779,11 @@ async function refreshView() {
     await applySyncWatch(result.watch, snapshot);
   }
   if (active !== view) return;
+  if (view.needsEditRefresh && !view.pending && view.loaded) {
+    view.needsEditRefresh = false;
+    await refreshEditedWindow(view);
+    if (active !== view) return;
+  }
   if (room.last_seq > view.last) await moveWindow(view, false, true);
   scheduleReads();
   await mark(view);
@@ -7984,6 +8860,7 @@ function connectLive() {
   if (cloud) current.onclose = lost;
 }
 function resumeLive() {
+  if (!document.hidden && me && deltaExpiryDeadline) armSessionExpiry(sessionVersion);
   if (deltaEnabled) return resumeDelta();
   stopLive();
   if (!visible()) return;
@@ -8003,21 +8880,191 @@ window.addEventListener('offline', () => {
 // Versioned data stream. No HTTP fallback from a healthy peer or from
 // focus/visibility changes; data fetch is only for real connection setup.
 // The legacy transport remains separate during mixed-version rollout.
-let deltaPeer, deltaRetry, deltaExpiry, deltaFailures = 0, deltaAttempt = 0, deltaScopeTimer;
+let presenceSupported = false, typingRoomId = null, typingSentAt = 0, typingIdleTimer = null;
+const TYPING_PULSE_MS = 3000;
+const TYPING_IDLE_MS = 4500;
+
+function sendPresenceState(roomId, state) {
+  if (!roomId || !me) return;
+  void api('chat_presence', { room_id: roomId, state }).catch(() => {});
+}
+
+function flushTypingIdle() {
+  clearTimeout(typingIdleTimer);
+  typingIdleTimer = null;
+  if (!typingRoomId) return;
+  const roomId = typingRoomId;
+  typingRoomId = null;
+  typingSentAt = 0;
+  if (me && deltaEnabled && presenceSupported) sendPresenceState(roomId, 'idle');
+}
+
+function pulseTyping() {
+  if (!me || !active || active.archive || !canWrite(active.room) || !deltaEnabled ||
+      !presenceSupported || document.visibilityState !== 'visible') return;
+  if (!$('body').value.trim()) return flushTypingIdle();
+  const now = Date.now();
+  if (typingRoomId !== active.id || now - typingSentAt >= TYPING_PULSE_MS) {
+    if (typingRoomId && typingRoomId !== active.id) sendPresenceState(typingRoomId, 'idle');
+    typingRoomId = active.id;
+    typingSentAt = now;
+    sendPresenceState(active.id, 'typing');
+  }
+  clearTimeout(typingIdleTimer);
+  typingIdleTimer = setTimeout(flushTypingIdle, TYPING_IDLE_MS);
+}
+
+function clearRoomPresence(view = active) {
+  if (view) {
+    clearTimeout(view.presenceTimer);
+    view.presenceTimer = null;
+    view.presence?.clear();
+  }
+  const bar = $('presence-bar');
+  if (bar) {
+    bar.hidden = true;
+    bar.replaceChildren();
+  }
+}
+
+function schedulePresenceCleanup(view) {
+  if (!view) return;
+  clearTimeout(view.presenceTimer);
+  view.presenceTimer = null;
+  if (!view.presence?.size) return;
+  const now = Date.now();
+  let soonest = Infinity;
+  for (const [id, entry] of view.presence) {
+    if (entry.expiresAt <= now) view.presence.delete(id);
+    else if (entry.expiresAt < soonest) soonest = entry.expiresAt;
+  }
+  if (soonest < Infinity) {
+    view.presenceTimer = setTimeout(() => {
+      if (active !== view) return;
+      schedulePresenceCleanup(view);
+      renderPresenceBar(view);
+    }, Math.max(0, soonest - now));
+  }
+}
+
+function presenceItemNode(kind, state, text) {
+  const item = el('span', 'presence-item');
+  item.dataset.kind = kind;
+  if (state) item.dataset.state = state;
+  const glyph = icon(kind === 'ai' ? 'ai-thinking-icon' : 'typing-icon');
+  glyph.setAttribute('class', 'icon presence-icon');
+  item.append(glyph, el('span', 'presence-text', text));
+  return item;
+}
+
+function renderPresenceBar(view) {
+  const bar = $('presence-bar');
+  if (!bar) return;
+  if (!view || active !== view || view.archive || !view.presence?.size) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  const nameOf = entry => view.names?.get(entry.id) || entry.name || entry.id;
+  const ais = [], humans = [];
+  for (const entry of view.presence.values()) {
+    if (entry.kind === 'ai') ais.push(entry);
+    else humans.push(entry);
+  }
+  ais.sort((a, b) => b.updatedAt - a.updatedAt);
+  humans.sort((a, b) => b.updatedAt - a.updatedAt);
+  const parts = [];
+  if (ais.length === 1) {
+    const text = t(ais[0].state === 'working' ? "presence.aiWorking" : "presence.aiThinking", { name: nameOf(ais[0]) });
+    parts.push(presenceItemNode('ai', ais[0].state, text));
+  } else if (ais.length === 2) {
+    const allThinking = ais.every(a => a.state === 'thinking');
+    const text = t(allThinking ? "presence.aiTwoThinking" : "presence.aiTwoWorking", { a: nameOf(ais[0]), b: nameOf(ais[1]) });
+    parts.push(presenceItemNode('ai', allThinking ? 'thinking' : 'working', text));
+  } else if (ais.length >= 3) {
+    const text = t("presence.aiMany", { a: nameOf(ais[0]), count: number(ais.length - 1) });
+    parts.push(presenceItemNode('ai', 'working', text));
+  }
+  if (humans.length) {
+    if (parts.length) {
+      const sep = el('span', 'presence-sep', '·');
+      sep.setAttribute('aria-hidden', 'true');
+      parts.push(sep);
+    }
+    if (humans.length === 1) {
+      parts.push(presenceItemNode('human', 'typing', t("presence.typing", { name: nameOf(humans[0]) })));
+    } else if (humans.length === 2) {
+      parts.push(presenceItemNode('human', 'typing', t("presence.typingTwo", { a: nameOf(humans[0]), b: nameOf(humans[1]) })));
+    } else {
+      parts.push(presenceItemNode('human', 'typing', t("presence.typingMany", { a: nameOf(humans[0]), count: number(humans.length - 1) })));
+    }
+  }
+  bar.replaceChildren(...parts);
+  bar.hidden = !parts.length;
+}
+
+function applyPresenceFrame(frame) {
+  const view = active;
+  if (!view || view.archive || frame.room !== view.id || !Array.isArray(frame.items)) return;
+  const now = Date.now();
+  const prev = view.presence || new Map();
+  const next = new Map();
+  for (const item of frame.items) {
+    if (!item || typeof item.id !== 'string' || item.id === me?.id) continue;
+    const ttl = Math.min(Math.max(0, Number(item.ttl_ms) || 0), 60000);
+    if (!ttl) continue;
+    const old = prev.get(item.id);
+    next.set(item.id, {
+      id: item.id,
+      kind: item.role === 'agent' ? 'ai' : 'human',
+      state: item.state || (item.role === 'agent' ? 'thinking' : 'typing'),
+      name: item.display_name || item.handle || item.id,
+      expiresAt: now + ttl,
+      updatedAt: old && old.state === item.state ? old.updatedAt : now,
+    });
+  }
+  view.presence = next;
+  schedulePresenceCleanup(view);
+  renderPresenceBar(view);
+}
+
+let deltaPeer, deltaRetry, deltaExpiry, deltaExpiryDeadline = 0, deltaFailures = 0, deltaAttempt = 0, deltaScopeTimer;
 let deltaQuotaTimer, scopeClockRefresh = false, overflowFallback = false, overflowRoom;
 const MAX_PENDING_DELTAS = 48;
 const DELTA_HEARTBEAT_MS = 45000;
 const DELTA_TIMEOUT_MS = 12000;
+const MAX_TIMEOUT_MS = 2147483647;
+const MAX_SESSION_TTL_S = 90 * 86400 + 3600;
 const DELTA_ADMISSION = /^rcd3_[a-f0-9]{108}$/;
 const deltaRoom = () => active?.archive ? null : active?.id ?? null;
 
-function storeDeltaExpiry(first) {
+function clearSessionExpiry() {
   clearTimeout(deltaExpiry);
-  if (!Number.isSafeInteger(first?.session_ttl_s) || first.session_ttl_s < 1 || first.session_ttl_s > 43200) return;
-  const session = sessionVersion;
-  deltaExpiry = setTimeout(() => {
-    if (me && sessionVersion === session) endSession(() => t("auth.sessionExpired"));
-  }, first.session_ttl_s * 1000);
+  deltaExpiry = null;
+  deltaExpiryDeadline = 0;
+}
+
+function armSessionExpiry(session) {
+  clearTimeout(deltaExpiry);
+  deltaExpiry = null;
+  if (!me || !deltaExpiryDeadline || sessionVersion !== session) return;
+  const remaining = deltaExpiryDeadline - Date.now();
+  if (remaining <= 0) {
+    deltaExpiryDeadline = 0;
+    endSession(() => t("auth.sessionExpired"));
+    return;
+  }
+  deltaExpiry = setTimeout(() => armSessionExpiry(session), Math.min(remaining, MAX_TIMEOUT_MS));
+}
+
+function scheduleSessionExpiry(ttlSeconds) {
+  if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > MAX_SESSION_TTL_S) return;
+  deltaExpiryDeadline = Date.now() + ttlSeconds * 1000;
+  armSessionExpiry(sessionVersion);
+}
+
+function storeDeltaExpiry(first) {
+  scheduleSessionExpiry(first?.session_ttl_s);
 }
 
 function stopDelta(reset = false) {
@@ -8037,7 +9084,8 @@ function stopDelta(reset = false) {
     peer.abort?.abort();
   }
   if (reset) {
-    clearTimeout(deltaExpiry);
+    clearSessionExpiry();
+    clearRoomPresence(active);
     clearTimeout(deltaQuotaTimer);
     scopeClockRefresh = false;
     overflowFallback = false;
@@ -8067,6 +9115,7 @@ function retryDelta(delay) {
       // The response was fully authenticated for this same account. A
       // deliberate, scoped size limit is not a broken connection to retry.
       hintTransport = hintFor(init.live_protocol) ?? hintTransport;
+      presenceSupported = init.presence_supported === true;
       appUpdate.observe(init.person.web_release);
       if (!canStream(init) || init.rooms_overflow === true || overflowFallback)
         return downgradeDelta(init.person,attempt);
@@ -8121,6 +9170,7 @@ async function downgradeDelta(person,attempt) {
   const desired=overflowRoom ?? deltaRoom();
   stopDelta(true);
   deltaEnabled=false;
+  presenceSupported=false;
   // Enter only after a successful same-principal full-auth response, not
   // because a socket was slow. Clear every v3 retained value before an
   // old-worker round trip; stop the v3 retry loop permanently for this load.
@@ -8170,18 +9220,44 @@ function acceptDeltaRooms(updates,replace=false) {
     roomOrder.prune(current);
     if (removed.length) discardAccess(removed);
   } else rooms = current;
-  if (!$('rooms').childElementCount || JSON.stringify(previous)!==JSON.stringify(current)) drawRooms();
+  if (!$('rooms').childElementCount || JSON.stringify(previous)!==JSON.stringify(current)) {
+    drawRooms();
+    if (quickSwitcherDialog.open) layersView.setQuickSwitcherRooms(roomOrder.display(rooms));
+  }
   const live = active && !active.archive && current.find(room => room.id===active.id);
   if (live) {
-    if (live.name!==active.room.name || live.topic!==active.room.topic) updateRoomMeta(live);
+    const pinChanged = (live.pinned_count ?? 0) !== (active.room.pinned_count ?? 0);
+    if (live.name!==active.room.name || live.topic!==active.room.topic || pinChanged) updateRoomMeta(live);
     const changed = canWrite(live)!==canWrite(active.room);
     active.room = live;
+    if (pinChanged) {
+      void loadRoomPinIds(active);
+      if (roomInfo.visible) void loadRoomPins();
+    }
     if (changed) {
       $('composer').hidden=!canWrite(live);
       chatShell.setAccess(canWrite(live) ? 'writer' : 'reader');
       updateComposer();
     }
   }
+}
+
+async function refreshEditedWindow(view) {
+  if (!view || view !== active || view.archive || !view.loaded || view.pending) return;
+  try {
+    const res = await readRoomPage(view, { before_seq: view.last ? view.last + 1 : undefined });
+    if (!res || active !== view) return;
+    validatePage(res, view.id, 0, view.last ? view.last + 1 : Infinity);
+    for (const msg of res.messages) {
+      const prior = view.entries.get(msg.seq);
+      if (!prior || msg.kind === 'deleted') continue;
+      if (prior.body !== msg.body || prior.edited_at !== msg.edited_at ||
+          JSON.stringify(prior.mentions) !== JSON.stringify(msg.mentions)) {
+        Object.assign(prior, msg);
+        patchMessageInPlace(view, prior);
+      }
+    }
+  } catch { /* Retry on next sync if needed. */ }
 }
 
 function acceptDeltaMessage(view,msg) {
@@ -8193,12 +9269,25 @@ function acceptDeltaMessage(view,msg) {
     if (!prior && msg.seq>view.last) syncLatest(view);
     return;
   }
+  if (msg.kind === 'text' && msg.author?.id && view.presence?.delete(msg.author.id)) {
+    schedulePresenceCleanup(view);
+    renderPresenceBar(view);
+  }
   if (prior) {
     if (JSON.stringify(prior)===JSON.stringify(msg)) return;
     const old = {...prior,reactions:msg.reactions};
     if (JSON.stringify(old)===JSON.stringify(msg)) {
       prior.reactions=msg.reactions;
       updateReactions(view,prior);
+      return;
+    }
+    if (msg.kind === 'text' && (prior.body !== msg.body || prior.edited_at !== msg.edited_at ||
+        JSON.stringify(prior.mentions) !== JSON.stringify(msg.mentions))) {
+      const reactionsChanged = JSON.stringify(prior.reactions) !== JSON.stringify(msg.reactions);
+      Object.assign(prior, msg);
+      dropCache();
+      patchMessageInPlace(view, prior);
+      if (reactionsChanged) updateReactions(view, prior);
       return;
     }
   } else if (msg.seq<=view.last) return;
@@ -8272,10 +9361,15 @@ async function applyDeltaFrame(peer,frame) {
     notice(t("room.archiveClosed"));
   }
   if (Number.isSafeInteger(v.deleted_seq)) applyDeletions(new Set([v.deleted_seq]));
+  if (v.sessions && settingsView.route() === 'settings-security') void loadSessions();
   const view=active;
   if (!view || view.archive || frame.room!==view.id) return;
   if (v.watch && peer.watch?.view===view) await applySyncWatch(v.watch,peer.watch);
   if (peer!==deltaPeer || active!==view) return;
+  if (view.needsEditRefresh && !view.pending && view.loaded) {
+    view.needsEditRefresh = false;
+    void refreshEditedWindow(view);
+  }
   if (v.page && !view.historical && !view.newer && !replyAlignment && (!view.loaded || atBottom())) {
     validatePage(v.page,view.id);
     const latest=v.page.messages.at(-1)?.seq ?? 0;
@@ -8303,7 +9397,7 @@ async function applyDeltaFrame(peer,frame) {
     syncDisplayNames(view,v.profiles,v.profiles.map(p=>p.id));
   }
   if (v.message) acceptDeltaMessage(view,v.message);
-  if (v.receipts) syncReceiptCounts(view,v.receipts);
+  if (v.receipts || v.ai_receipts) syncReceiptCounts(view,v.receipts,v.ai_receipts);
   if (frame.type==='scope' || frame.type==='snapshot') {
     peer.scoped=frame.room;
     scheduleDeltaScope();
@@ -8335,6 +9429,10 @@ function receiveDelta(peer,raw) {
   if (raw==='rclv-delta-pong/v3') { peer.resumeProof=peer.awaitingPong=false; scheduleDeltaHealth(peer); flushDelta(peer); return; }
   let frame;
   try { frame=JSON.parse(raw); } catch { return loseDelta(peer); }
+  if (frame?.type === 'presence') {
+    if (peer.presence) applyPresenceFrame(frame);
+    return;
+  }
   if (!frame || !['snapshot','scope','delta','reset','session','overflow'].includes(frame.type) ||
       !(frame.room===null || (typeof frame.room==='string' && /^[a-f0-9]{32}$/.test(frame.room))) ||
       frame.cursor!==peer.cursor+1 || (peer.cursor===0 && !['snapshot','overflow'].includes(frame.type)))
@@ -8387,7 +9485,7 @@ function scheduleDeltaHealth(peer,probe=false) {
 }
 
 function newDeltaPeer() {
-  return { cursor:0,frames:[],scoped:null,last:Date.now(),next:0 };
+  return { cursor:0,frames:[],scoped:null,last:Date.now(),next:0,presence:presenceSupported };
 }
 
 function launchDelta(init) {
@@ -8426,8 +9524,10 @@ async function launchNativeDelta(room) {
   const headers={'Content-Type':'application/json'};
   if (screenKey) headers['X-Rondclave-Screen']=screenKey;
   try {
+    const body = {room,watch:peer.watch?.watch};
+    if (peer.presence) body.presence = true;
     const res=await fetch('/events/live',{method:'POST',credentials:'same-origin',headers,cache:'no-store',
-      redirect:'error',signal:abort.signal,body:JSON.stringify({room,watch:peer.watch?.watch})});
+      redirect:'error',signal:abort.signal,body:JSON.stringify(body)});
     if (peer!==deltaPeer) return;
     if (res.status===401) return loseDelta(peer,{session:true});
     if (res.status===413) return loseDelta(peer,{purge:true,overflow:true});
@@ -8478,7 +9578,9 @@ function sendDeltaScope(peer,room,view) {
   peer.request={id:request,room,view};
   peer.watch=room ? syncWatch(view) : null;
   try {
-    peer.socket.send(JSON.stringify({type:'scope',request,room,watch:peer.watch?.watch}));
+    const msg = {type:'scope',request,room,watch:peer.watch?.watch};
+    if (peer.presence) msg.presence = true;
+    peer.socket.send(JSON.stringify(msg));
     clearTimeout(peer.scopeAck);
     peer.scopeAck=setTimeout(()=>{
       if (peer===deltaPeer && peer.request?.id===request) loseDelta(peer);
@@ -8521,6 +9623,7 @@ async function start() {
     if (!['owner', 'member'].includes(person?.role) || !person.id) throw new Error('session');
     me = person;
     hintTransport=hintFor(first?.live_protocol) ?? person.hint_transport;
+    presenceSupported=first?.presence_supported === true;
     deltaEnabled=canStream(first) && first.rooms_overflow!==true;
     if (first && deltaEnabled) {storeDeltaExpiry(first);scheduleQuotaWitness(person);}
     void webPush.reconcile();

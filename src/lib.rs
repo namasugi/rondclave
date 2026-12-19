@@ -7,6 +7,7 @@ use subtle::ConstantTimeEq;
 mod access;
 mod browser_sync;
 mod ceremony;
+pub use ceremony::{SESSION_REFRESH_AFTER, SESSION_TTL};
 mod chat;
 mod features;
 mod images;
@@ -319,6 +320,10 @@ pub struct Reply {
     human_push: bool,
     /// Private browser invalidation scope. Never part of the response body.
     pub change: Option<live::Change>,
+    /// Transport hint set when a sliding session refresh extended expiry.
+    pub session_refresh_ttl: Option<i64>,
+    /// Private ephemeral presence update. Never part of the response body.
+    pub presence: Option<live::PresenceEvent>,
 }
 impl Reply {
     fn ok(data: V) -> Self {
@@ -328,6 +333,8 @@ impl Reply {
             wake: false,
             human_push: false,
             change: None,
+            session_refresh_ttl: None,
+            presence: None,
         }
     }
     pub fn error(f: Fault) -> Self {
@@ -337,6 +344,8 @@ impl Reply {
             wake: false,
             human_push: false,
             change: None,
+            session_refresh_ttl: None,
+            presence: None,
         }
     }
 }
@@ -357,6 +366,7 @@ impl Call<'_> {
     pub fn execute(&self, auth: Auth, op: &str, a: &V) -> Result<Reply> {
         self.validate_input(a)?;
         let mut presence_due = false;
+        let mut session_refreshed = false;
         let (id, session) = match auth {
             Auth::Sso {
                 bucket,
@@ -395,7 +405,7 @@ impl Call<'_> {
                 let viewer = match op {
                     "chat_read" | "chat_attachment" => a.get("cache"),
                     "chat_seen" => Some(a.get("cache").ok_or(INVALID)?),
-                    "chat_send" => a.get("viewer"),
+                    "chat_send" | "chat_edit" => a.get("viewer"),
                     "chat_list_rooms" if a.get("viewer").is_some() => {
                         let scope = &a["viewer"];
                         rooms::fields(a, &["viewer"])?;
@@ -413,7 +423,7 @@ impl Call<'_> {
                     }
                     _ => None,
                 };
-                let (id, key) = self.session(tok, false, viewer)?;
+                let (id, key, expires) = self.session_with_expiry(tok, false, viewer)?;
                 if matches!(auth, Auth::OwnerSession(_)) && id != OWNER {
                     return Err(FORBIDDEN);
                 }
@@ -424,6 +434,17 @@ impl Call<'_> {
                     reply.change = Some(live::Change::Sessions);
                     reply.wake = true;
                     return Ok(reply);
+                }
+                let storage_full = self.db.capacity().is_some_and(|(used, max)| used >= max);
+                let refresh_threshold =
+                    self.now + ceremony::SESSION_TTL - ceremony::SESSION_REFRESH_AFTER;
+                if op != "logout" && !storage_full && expires <= refresh_threshold {
+                    self.db.run(
+                        "UPDATE browser_sessions SET expires=?1 WHERE hash=?2 AND expires<=?3",
+                        json!([self.now + ceremony::SESSION_TTL, key, refresh_threshold]),
+                    )?;
+                    self.push_extend_session(&key)?;
+                    session_refreshed = true;
                 }
                 (id, Some(key))
             }
@@ -443,7 +464,7 @@ impl Call<'_> {
                 (id, None)
             }
         };
-        self.execute_as(
+        let mut reply = self.execute_as(
             Actor {
                 id,
                 session,
@@ -454,7 +475,11 @@ impl Call<'_> {
             },
             op,
             a,
-        )
+        )?;
+        if session_refreshed && reply.status == 200 {
+            reply.session_refresh_ttl = Some(ceremony::SESSION_TTL);
+        }
+        Ok(reply)
     }
 
     fn execute_as(&self, actor: Actor, op: &str, a: &V) -> Result<Reply> {
@@ -470,6 +495,7 @@ impl Call<'_> {
         let state = self.state()?;
         let mut cost = 0;
         let mut room_change = None;
+        let mut presence = None;
         let out = match op {
             "chat_whoami" => self.account_state(&id, agent, management_allowed, &state, true, session.as_deref())?,
             "browser_sync" => self.browser_sync(&id, session.as_deref().ok_or(FORBIDDEN)?, a, &state)?,
@@ -508,13 +534,19 @@ impl Call<'_> {
             "chat_upload" => self.upload(&id,session.as_deref().ok_or(FORBIDDEN)?,a,&state,&mut cost)?,
             "chat_cancel_upload" => self.cancel_upload(&id,session.as_deref().ok_or(FORBIDDEN)?,a,&mut cost)?,
             "chat_send" => self.send_after_floor(&id,session.as_deref(),a,&state,&mut cost,send_floor)?,
+            "chat_edit" => self.edit(&id,session.is_some(),a,&state,&mut cost)?,
+            "chat_presence" => {
+                let (data, ev) = self.presence(&id, agent, a, &state)?;
+                presence = ev;
+                data
+            }
             "chat_delete" => self.delete(&id,a,&state,&mut cost)?,
             "chat_mark_read" if agent => self.mark(&id,a,&mut cost)?,
             op if op.starts_with("inbox_") && self.db.inbox_host().is_some() => {
                 if !agent {
                     return Err(FORBIDDEN);
                 }
-                let page = self.inbox(&id,op,a,&state,&mut cost)?;
+                let page = self.inbox(&id,op,a,&state,&mut cost,&mut presence)?;
                 if op == "inbox_page" {
                     room_change = self.page_reads(&id,&page,&state,&mut cost)?;
                 }
@@ -525,7 +557,19 @@ impl Call<'_> {
             "my_profile" if session.is_some() => self.set_my_profile(&id,a,&state,&mut cost)?,
             "my_profile" => return Err(FORBIDDEN),
             "owner_mark" if !agent => self.owner_mark(&id,a)?,
+            "chat_bookmark" if !agent => self.bookmark(&id,a,&state,&mut cost)?,
+            "chat_bookmarks" if !agent => self.bookmarks(&id,a)?,
+            "chat_pin_message" if !agent => self.pin_message(&id,a,&state,&mut cost)?,
+            "chat_pinned_messages" if !agent => self.pinned_messages(&id,a)?,
+            "chat_mentions" if !agent => self.mentions(&id,a)?,
             "chat_search" if !agent => self.search(&id,a)?,
+            "my_sessions" if session.is_some() =>
+                self.my_sessions(&id,session.as_deref().ok_or(UNAUTH)?,a)?,
+            "revoke_session" if session.is_some() =>
+                self.revoke_session(&id,session.as_deref().ok_or(UNAUTH)?,a)?,
+            "revoke_other_sessions" if session.is_some() =>
+                self.revoke_other_sessions(&id,session.as_deref().ok_or(UNAUTH)?,a)?,
+            "my_sessions" | "revoke_session" | "revoke_other_sessions" => return Err(FORBIDDEN),
             "my_passkeys" | "remove_passkey" | "logout" if session.is_some() =>
                 self.key_action(&id,session.as_deref().ok_or(UNAUTH)?,op,a)?,
             _ if management_allowed && management::OPS.contains(&op) => {
@@ -573,6 +617,51 @@ impl Call<'_> {
         }
         let quota_changed = cost > 0 && self.guard > 0 && self.meter(cost + 1)?;
         let mut reply = Reply::ok(out);
+        if quota_changed {
+            presence = Some(live::PresenceEvent::ClearAgents);
+        } else if presence.is_none() {
+            presence = match op {
+                "chat_send" if cost > 0 => Some(live::PresenceEvent::Clear {
+                    room_id: Some(text(a, "room_id", 64)?.into()),
+                    actor_id: id.clone(),
+                }),
+                "admin_revoke" => Some(live::PresenceEvent::Clear {
+                    room_id: None,
+                    actor_id: text(a, "id", 48)?.into(),
+                }),
+                "admin_member" if a["permission"] == "none" => Some(live::PresenceEvent::Clear {
+                    room_id: None,
+                    actor_id: text(a, "id", 48)?.into(),
+                }),
+                "admin_grant" if a["permission"] == "none" => Some(live::PresenceEvent::Clear {
+                    room_id: Some(text(a, "room_id", 64)?.into()),
+                    actor_id: text(a, "id", 48)?.into(),
+                }),
+                "manage_agent_room_access" if a["permission"] == "none" && cost > 0 => {
+                    Some(live::PresenceEvent::Clear {
+                        room_id: Some(text(a, "room_id", 64)?.into()),
+                        actor_id: text(a, "id", 48)?.into(),
+                    })
+                }
+                "admin_archive_room" | "manage_archive_room"
+                    if a["archived"] == true && cost > 0 =>
+                {
+                    Some(live::PresenceEvent::ClearRoom {
+                        room_id: text(a, "room_id", 64)?.into(),
+                    })
+                }
+                "admin_delete_room" if cost > 0 => Some(live::PresenceEvent::ClearRoom {
+                    room_id: text(a, "room_id", 64)?.into(),
+                }),
+                "admin_control"
+                    if a["paused"] == true && reply.data["epoch"] != state["epoch"] =>
+                {
+                    Some(live::PresenceEvent::ClearAgents)
+                }
+                _ => None,
+            };
+        }
+        reply.presence = presence;
         use live::Change;
         reply.change = match op {
             "admin_control" if reply.data["epoch"] != state["epoch"] => Some(Change::Control),
@@ -580,9 +669,10 @@ impl Call<'_> {
             "inbox_finish" if cost > 0 && !reply.data["reply_seq"].is_null() => {
                 Some(Change::Message(number(&reply.data["reply_seq"])?))
             }
-            "chat_send" | "chat_delete" if cost > 0 => {
+            "chat_send" | "chat_delete" | "chat_edit" if cost > 0 => {
                 Some(Change::Message(number(&reply.data["seq"])?))
             }
+            "chat_pin_message" if cost > 0 => Some(Change::Room(text(a, "room_id", 64)?.into())),
             "chat_react" if cost > 0 => Some(Change::Message(number(&a["seq"])?)),
             "chat_create_room" if cost > 0 => {
                 Some(Change::Room(text(&reply.data, "id", 64)?.into()))
@@ -616,7 +706,7 @@ impl Call<'_> {
             | "admin_revoke"
             | "admin_add"
             | "admin_rotate" => Some(Change::Owner),
-            "logout" | "remove_passkey" => Some(Change::Sessions),
+            "logout" | "remove_passkey" | "revoke_session" | "revoke_other_sessions" => Some(Change::Sessions),
             _ => None,
         };
         reply.human_push = self.db.push_available()
@@ -637,6 +727,8 @@ impl Call<'_> {
                 | "admin_rotate"
                 | "logout"
                 | "remove_passkey"
+                | "revoke_session"
+                | "revoke_other_sessions"
                 | "admin_member"
                 | "admin_grant"
                 | "admin_decide_management" => true,

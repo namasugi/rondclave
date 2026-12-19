@@ -62,7 +62,7 @@ fn room_tools(writable: bool) -> &'static [V] {
             }
             if matches!(
                 tool["name"].as_str(),
-                Some("chat_read" | "chat_wait" | "chat_participants" | "chat_send")
+                Some("chat_read" | "chat_wait" | "chat_participants" | "chat_send" | "chat_presence")
             ) {
                 let name = tool["name"].as_str().unwrap_or_default();
                 tool["description"] = json!(format!(
@@ -383,5 +383,17 @@ mod tests {
             Some("UNAUTHORIZED")
         );
         assert_eq!(db.0.get(), 1);
+    }
+
+    #[test]
+    fn room_tools_exposes_chat_presence_with_optional_room_id() {
+        for writable in [false, true] {
+            let tool = room_tools(writable)
+                .iter()
+                .find(|t| t["name"] == "chat_presence")
+                .expect("chat_presence in room_tools");
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            assert_eq!(tool["inputSchema"]["required"], json!(["state"]));
+        }
     }
 }

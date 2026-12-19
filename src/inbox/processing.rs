@@ -110,7 +110,15 @@ impl Call<'_> {
         Ok(())
     }
 
-    pub(crate) fn inbox(&self, id: &str, op: &str, a: &V, state: &V, cost: &mut i64) -> Result<V> {
+    pub(crate) fn inbox(
+        &self,
+        id: &str,
+        op: &str,
+        a: &V,
+        state: &V,
+        cost: &mut i64,
+        presence: &mut Option<live::PresenceEvent>,
+    ) -> Result<V> {
         let epoch = &state["epoch"];
         let host = self.db.inbox_host().ok_or(DB)?;
         let now = host.now_ms;
@@ -118,7 +126,18 @@ impl Call<'_> {
             self.check_write(id, &json!({"epoch":epoch}), state)?;
         }
         match op {
-            "inbox_claim" => self.claim(id, a, epoch, now, ClaimMode::Direct, cost),
+            "inbox_claim" => {
+                let res = self.claim(id, a, epoch, now, ClaimMode::Direct, cost)?;
+                if res["status"] == "claimed" {
+                    *presence = Some(self.set_presence_event(
+                        id,
+                        text(&res, "room_id", 64)?,
+                        "thinking",
+                        45_000,
+                    )?);
+                }
+                Ok(res)
+            }
             "inbox_wait" | "inbox_close" => {
                 let run = text(a, "run_id", 128)?;
                 let watch = text(a, "watch_id", 64)?;
@@ -142,6 +161,10 @@ impl Call<'_> {
                         )?;
                         *cost += 2;
                     }
+                    *presence = Some(live::PresenceEvent::Clear {
+                        room_id: Some(room.into()),
+                        actor_id: id.into(),
+                    });
                     return Ok(json!({"status":"closed"}));
                 }
                 let timeout = bounded(a, "timeout_s", 20, 20)? * 1000;
@@ -161,6 +184,12 @@ impl Call<'_> {
                     cost,
                 )?;
                 if result["status"] == "claimed" {
+                    *presence = Some(self.set_presence_event(
+                        id,
+                        text(&result, "room_id", 64)?,
+                        "thinking",
+                        45_000,
+                    )?);
                     return Ok(result);
                 }
                 // Proof of waiting expires independently of the sliding conversation
@@ -208,9 +237,20 @@ impl Call<'_> {
                         )?;
                         *cost += 1;
                     }
+                    *presence = Some(self.set_presence_event(
+                        id,
+                        text(&row, "room_id", 64)?,
+                        "thinking",
+                        45_000,
+                    )?);
                     return Ok(page);
                 }
-                self.inbox_finish(&row, a, state, now, cost)
+                let finished = self.inbox_finish(&row, a, state, now, cost)?;
+                *presence = Some(live::PresenceEvent::Clear {
+                    room_id: Some(text(&row, "room_id", 64)?.into()),
+                    actor_id: id.into(),
+                });
+                Ok(finished)
             }
             _ => Err(NOT_FOUND),
         }

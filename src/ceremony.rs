@@ -15,6 +15,8 @@ pub(super) struct Context<'a> {
     pub owner_only: bool,
 }
 
+pub const SESSION_TTL: i64 = 90 * 86_400;
+pub const SESSION_REFRESH_AFTER: i64 = 86_400;
 const RECENT: i64 = 300;
 // Both steps are stored as session-bound additions. An older server sees a
 // subject that cannot match a session hash, so a rollback rejects unfinished
@@ -131,12 +133,22 @@ impl Call<'_> {
         recent: bool,
         viewer: Option<&V>,
     ) -> Result<(String, String)> {
+        let (id, key, _) = self.session_with_expiry(token, recent, viewer)?;
+        Ok((id, key))
+    }
+
+    pub(super) fn session_with_expiry(
+        &self,
+        token: &str,
+        recent: bool,
+        viewer: Option<&V>,
+    ) -> Result<(String, String, i64)> {
         if !matches!(token.len(), 64 | 128) || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(UNAUTH);
         }
         let key = self.session_key(token);
-        let id = self.verify_session(&key, recent, viewer)?;
-        Ok((id, key))
+        let (id, expires) = self.verify_session(&key, recent, viewer)?;
+        Ok((id, key, expires))
     }
 
     pub(super) fn hint_session(&self, cookie: &str) -> Result<(String, String)> {
@@ -201,12 +213,12 @@ impl Call<'_> {
     }
 
     pub(super) fn session_by_key(&self, key: &str, recent: bool) -> Result<String> {
-        self.verify_session(key, recent, None)
+        Ok(self.verify_session(key, recent, None)?.0)
     }
 
-    fn verify_session(&self, key: &str, recent: bool, viewer: Option<&V>) -> Result<String> {
+    fn verify_session(&self, key: &str, recent: bool, viewer: Option<&V>) -> Result<(String, i64)> {
         let row=self.db.query(
-            "SELECT h.id,h.role,h.generation,s.created_at FROM browser_sessions s JOIN passkeys p ON p.id=s.passkey_id
+            "SELECT h.id,h.role,h.generation,s.created_at,s.expires FROM browser_sessions s JOIN passkeys p ON p.id=s.passkey_id
              JOIN membership h ON h.id=p.identity_id JOIN identities i ON i.id=h.id
              WHERE s.hash=? AND s.expires>? AND h.role IN ('member','owner') AND i.disabled=0",
             json!([key,self.now]))?.into_iter().next().ok_or(UNAUTH)?;
@@ -223,7 +235,100 @@ impl Call<'_> {
         if recent && number(&row["created_at"])? + RECENT <= self.now {
             return Err(REAUTH);
         }
-        Ok(row["id"].as_str().ok_or(DB)?.into())
+        Ok((
+            row["id"].as_str().ok_or(DB)?.into(),
+            number(&row["expires"])?,
+        ))
+    }
+
+    fn session_handle(&self, actor: &str, session_hash: &str) -> String {
+        sign(
+            self.owner_hash,
+            json!(["rclv.session.id.v1", actor, session_hash]),
+        )
+    }
+
+    pub(super) fn my_sessions(&self, id: &str, session: &str, a: &V) -> Result<V> {
+        rooms::fields(a, &[])?;
+        let push_col = if self.db.inbox_host().is_some() {
+            "EXISTS(SELECT 1 FROM push_devices d WHERE d.last_session=s.hash AND d.expires>?3) AS push_active"
+        } else {
+            "0 AS push_active"
+        };
+        let sql = format!(
+            "SELECT s.hash,s.passkey_id,s.created_at,s.expires,
+                    p.created_at AS passkey_created_at,p.last_used_at AS passkey_last_used_at,
+                    (s.hash=?1) AS current,
+                    EXISTS(SELECT 1 FROM browser_stream_keys k WHERE k.session_key=s.hash) AS screen_locked,
+                    {push_col}
+             FROM browser_sessions s
+             JOIN passkeys p ON p.id=s.passkey_id
+             WHERE p.identity_id=?2 AND s.expires>?3
+             ORDER BY current DESC,s.created_at DESC,s.hash"
+        );
+        let rows = self.db.query(&sql, json!([session, id, self.now]))?;
+        let mut sessions = Vec::with_capacity(rows.len());
+        for row in rows {
+            let row_hash = text(&row, "hash", 64)?;
+            sessions.push(json!({
+                "id": self.session_handle(id, row_hash),
+                "passkey_id": row["passkey_id"],
+                "passkey_created_at": row["passkey_created_at"],
+                "passkey_last_used_at": row["passkey_last_used_at"],
+                "created_at": row["created_at"],
+                "expires": row["expires"],
+                "current": row["current"] == 1,
+                "screen_locked": row["screen_locked"] == 1,
+                "push_active": row["push_active"] == 1,
+            }));
+        }
+        Ok(json!({"sessions": sessions}))
+    }
+
+    pub(super) fn revoke_session(&self, id: &str, session: &str, a: &V) -> Result<V> {
+        rooms::fields(a, &["id"])?;
+        let target_id = a["id"].as_str().ok_or(INVALID)?;
+        if target_id.len() != 64
+            || !target_id
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(INVALID);
+        }
+        let rows = self.db.query(
+            "SELECT s.hash FROM browser_sessions s
+             JOIN passkeys p ON p.id=s.passkey_id
+             WHERE p.identity_id=?1 AND s.expires>?2",
+            json!([id, self.now]),
+        )?;
+        let mut matched: Option<String> = None;
+        for row in rows {
+            let row_hash = text(&row, "hash", 64)?;
+            if eq(&self.session_handle(id, row_hash), target_id) {
+                matched = Some(row_hash.to_owned());
+                break;
+            }
+        }
+        let row_hash = matched.ok_or(NOT_FOUND)?;
+        if eq(&row_hash, session) {
+            return Err(CONFLICT);
+        }
+        self.push_revoke_session(&row_hash)?;
+        self.db
+            .run("DELETE FROM browser_sessions WHERE hash=?", json!([row_hash]))?;
+        Ok(json!({"ok": true}))
+    }
+
+    pub(super) fn revoke_other_sessions(&self, id: &str, session: &str, a: &V) -> Result<V> {
+        rooms::fields(a, &[])?;
+        self.push_revoke_other_sessions(id, session)?;
+        let removed = self.db.query(
+            "DELETE FROM browser_sessions
+             WHERE hash<>?1 AND passkey_id IN (SELECT id FROM passkeys WHERE identity_id=?2)
+             RETURNING 1 AS removed",
+            json!([session, id]),
+        )?;
+        Ok(json!({"ok": true, "revoked": removed.len()}))
     }
 
     pub(super) fn key_action(&self, id: &str, session: &str, op: &str, a: &V) -> Result<V> {
@@ -762,7 +867,7 @@ impl Call<'_> {
         )?;
         self.db.run(
             "INSERT INTO browser_sessions(hash,passkey_id,created_at,expires) VALUES(?,?,?,?)",
-            json!([self.session_key(&token), id, self.now, self.now + 43200]),
+            json!([self.session_key(&token), id, self.now, self.now + SESSION_TTL]),
         )?;
         let protected = lock || (mode == "add" && c.session.is_some_and(|s| s.len() == 128));
         if protected {

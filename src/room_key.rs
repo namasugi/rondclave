@@ -22,6 +22,7 @@ pub(super) fn scoped_command(op: &str, write: bool) -> bool {
             | "chat_participants"
             | "chat_attachment"
             | "chat_reactions"
+            | "chat_presence"
     ) || (write && matches!(op, "chat_send" | "chat_react" | "chat_delete"))
 }
 
@@ -80,7 +81,7 @@ impl Call<'_> {
         let mut input = input.clone();
         if matches!(
             op,
-            "chat_read" | "chat_wait" | "chat_participants" | "chat_send"
+            "chat_read" | "chat_wait" | "chat_participants" | "chat_send" | "chat_presence"
         ) {
             if let Some(requested) = input.as_object_mut().ok_or(INVALID)?.remove("room_id") {
                 if requested != scope.room {

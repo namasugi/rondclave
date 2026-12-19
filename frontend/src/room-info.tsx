@@ -1,6 +1,6 @@
 import { createSignal, flush, For, Show } from "solid-js";
 import { render } from "@solidjs/web";
-import { dateTime, locale, quantity, t, type MessageKey } from "./i18n";
+import { dateTime, locale, number, quantity, t, type MessageKey } from "./i18n";
 
 import { agentTypeGlyph, agentTypeLabel } from "./agent-type";
 
@@ -26,10 +26,21 @@ interface RoomMeta {
   inviteEnabled: boolean;
 }
 
+interface PinnedMessage {
+  seq: number;
+  authorName: string;
+  createdAt: string;
+  preview: string;
+}
+
 interface RoomInfoActions {
   avatar(id: string): HTMLElement;
   edit(button: HTMLButtonElement, id: string): void;
   reload(): void;
+  jumpPin(seq: number): void;
+  unpin(seq: number, trigger: HTMLButtonElement): void;
+  loadMorePins(): void;
+  reloadPins(): void;
 }
 
 type RosterState = "idle" | "loading" | "error";
@@ -90,12 +101,19 @@ function RoomInfo(props: RoomInfoActions & {
   people(): readonly Participant[] | undefined;
   viewerId(): string | undefined;
   rosterState(): RosterState;
+  pins(): readonly PinnedMessage[] | undefined;
+  pinsState(): RosterState;
+  pinsCount(): number;
+  pinsHasMore(): boolean;
+  canPin(): boolean;
 }) {
   const createdOn = () => {
     const createdAt = props.room()?.createdAt;
     return createdAt == null ? "" : dateTime({ year: "numeric", month: "numeric", day: "numeric" })
       .format(new Date(createdAt * 1000));
   };
+  const pinDate = (iso: string) => dateTime({ month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })
+    .format(new Date(iso));
   const dateLabel = () => t("room.createdOn", { date: "{date}" }).split("{date}");
   const messageLabel = () => t("room.messagesCount", { count: "{count}" }).split("{count}");
   return (
@@ -168,6 +186,38 @@ function RoomInfo(props: RoomInfoActions & {
             <div id="speakers"></div>
           </details>
         </section>
+        <section id="room-pins" aria-labelledby="pins-heading"
+          hidden={props.pinsState() === "idle" && !props.pins()?.length && props.pinsCount() === 0}>
+          <div class="row speaker-head">
+            <h2 id="pins-heading"><Glyph name="pin-icon" />{t("pins.title")}</h2>
+            <span id="pins-count">{props.pinsCount() > 0 ? number(props.pinsCount()) : ""}</span>
+          </div>
+          <p id="pins-status" role="status">
+            <Show when={props.pinsState() === "loading"}>{t("common.loading")}</Show>
+            <Show when={props.pinsState() === "error"}>{t("pins.unavailable")}<button type="button" class="mini" onClick={props.reloadPins}>{t("common.retry")}</button></Show>
+            <Show when={props.pinsState() === "idle" && props.pins()?.length === 0}>{t("pins.empty")}</Show>
+          </p>
+          <ul id="room-pin-list" aria-labelledby="pins-heading" role="list">
+            <For each={props.pins()} keyed={pin => pin.seq}>
+              {pin => (
+                <li class="pin-item">
+                  <button type="button" class="pin-jump" onClick={() => props.jumpPin(pin().seq)}>
+                    <span class="pin-meta"><strong>{pin().authorName}</strong><span>{pinDate(pin().createdAt)}</span></span>
+                    <span class="pin-preview">{pin().preview}</span>
+                  </button>
+                  <Show when={props.canPin()}>
+                    <button type="button" class="plain pin-remove"
+                      aria-label={t("pins.unpinNamed", { text: pin().preview })}
+                      onClick={e => props.unpin(pin().seq, e.currentTarget)}>
+                      <Glyph name="close-icon" />
+                    </button>
+                  </Show>
+                </li>
+              )}
+            </For>
+          </ul>
+          <button id="pins-more" type="button" class="mini" hidden={!props.pinsHasMore()} onClick={props.loadMorePins}>{t("pins.more")}</button>
+        </section>
       </div>
     </>
   );
@@ -179,8 +229,14 @@ export function mountRoomInfo(host: HTMLElement, actions: RoomInfoActions) {
   const [people, updatePeople] = createSignal<readonly Participant[]>();
   const [viewerId, updateViewerId] = createSignal<string>();
   const [rosterState, updateRosterState] = createSignal<RosterState>("idle");
+  const [pins, updatePins] = createSignal<readonly PinnedMessage[]>();
+  const [pinsState, updatePinsState] = createSignal<RosterState>("idle");
+  const [pinsCount, updatePinsCount] = createSignal(0);
+  const [pinsHasMore, updatePinsHasMore] = createSignal(false);
+  const [canPin, updateCanPin] = createSignal(false);
   const dispose = render(() =>
-    <RoomInfo {...actions} room={room} author={author} people={people} viewerId={viewerId} rosterState={rosterState} />, host);
+    <RoomInfo {...actions} room={room} author={author} people={people} viewerId={viewerId} rosterState={rosterState}
+      pins={pins} pinsState={pinsState} pinsCount={pinsCount} pinsHasMore={pinsHasMore} canPin={canPin} />, host);
   return {
     setRoom(meta: RoomMeta, author: string) {
       flush(() => {
@@ -196,6 +252,15 @@ export function mountRoomInfo(host: HTMLElement, actions: RoomInfoActions) {
         updateRosterState(state);
       });
     },
+    setPins(next?: readonly PinnedMessage[], count = next?.length ?? 0, hasMore = false, editable = false, state: RosterState = "idle") {
+      flush(() => {
+        updatePins(next);
+        updatePinsCount(Math.max(0, count));
+        updatePinsHasMore(hasMore);
+        updateCanPin(editable);
+        updatePinsState(state);
+      });
+    },
     clearRoom() {
       flush(() => {
         updateRoom(undefined);
@@ -203,6 +268,11 @@ export function mountRoomInfo(host: HTMLElement, actions: RoomInfoActions) {
         updatePeople(undefined);
         updateViewerId(undefined);
         updateRosterState("idle");
+        updatePins(undefined);
+        updatePinsState("idle");
+        updatePinsCount(0);
+        updatePinsHasMore(false);
+        updateCanPin(false);
       });
     },
     dispose,

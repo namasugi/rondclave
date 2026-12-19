@@ -67,6 +67,18 @@ pub fn open(path: &Path) -> Result<Connection> {
             .map_err(storage_error)?;
     }
     tx.execute_batch(SCHEMA).map_err(storage_error)?;
+    let has_edited_at = tx
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name='edited_at'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(storage_error)?
+        > 0;
+    if !has_edited_at {
+        tx.execute_batch("ALTER TABLE messages ADD COLUMN edited_at INTEGER")
+            .map_err(storage_error)?;
+    }
     tx.commit().map_err(storage_error)?;
     Ok(conn)
 }
@@ -141,6 +153,7 @@ impl Hub {
             | "chat_attachment"
             | "chat_participants"
             | "chat_reactions"
+            | "chat_presence"
             | "manage_overview"
             | "manage_room_agents"
             | "manage_archived_rooms"

@@ -98,6 +98,8 @@ impl Call<'_> {
         self.db
             .run("DELETE FROM room_pins WHERE viewer=?", json!([id]))?;
         self.db
+            .run("DELETE FROM message_bookmarks WHERE viewer=?", json!([id]))?;
+        self.db
             .run("DELETE FROM member_read WHERE id=?", json!([id]))
     }
 
@@ -228,6 +230,10 @@ impl Call<'_> {
                 if p == "none" {
                     self.db.run(
                         "DELETE FROM room_pins WHERE viewer=? AND room_id=?",
+                        json!([id, room]),
+                    )?;
+                    self.db.run(
+                        "DELETE FROM message_bookmarks WHERE viewer=? AND seq IN (SELECT seq FROM messages WHERE room_id=?)",
                         json!([id, room]),
                     )?;
                     self.db.run(

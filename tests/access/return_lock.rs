@@ -71,12 +71,12 @@ fn opt_in_is_scoped_to_one_session_and_does_not_extend_it() {
             Auth::Session(&second),
             "chat_whoami",
             json!({}),
-            NOW + 43200
+            NOW + SESSION_TTL
         )
         .status,
         401
     );
-    assert!(h.observer(NOW + 43200).subscribe(token, false).is_err());
+    assert!(h.observer(NOW + SESSION_TTL).subscribe(token, false).is_err());
 }
 
 #[test]

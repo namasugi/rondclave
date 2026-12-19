@@ -606,7 +606,19 @@ impl Call<'_> {
                 self.db.run("UPDATE inbox_webhook_windows SET open=0,due_ms=NULL,attempt_id=?,attempts=attempts+1 WHERE event_id=?",
                     json!([self.random,b["event_id"]]))?;
                 cost += 4;
-                json!({"event_id":b["event_id"],"attempt_id":self.random,"envelope":envelope})
+                let profile = self.presence_profile(text(&b, "agent_id", 48)?)?;
+                json!({
+                    "event_id": b["event_id"],
+                    "attempt_id": self.random,
+                    "envelope": envelope,
+                    "agent_id": b["agent_id"],
+                    "room_id": b["room_id"],
+                    "presence_profile": {
+                        "display_name": profile["display_name"],
+                        "handle": profile["handle"],
+                        "agent_type": profile["agent_type"],
+                    },
+                })
             }
             "webhook_settle" => {
                 let event = text(a, "event_id", 64)?;

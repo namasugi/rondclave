@@ -74,6 +74,7 @@ impl Call<'_> {
                 ],
                 "react" => &["epoch", "seq", "emoji", "active"],
                 "delete" => &["epoch", "seq"],
+                "presence" => &["state"],
                 _ => return Err(NOT_FOUND),
             },
         )?;
@@ -171,6 +172,10 @@ impl Call<'_> {
                 } else {
                     "chat_delete"
                 }
+            }
+            "presence" => {
+                args["room_id"] = json!(paired.room);
+                "chat_presence"
             }
             _ => return Err(NOT_FOUND),
         };

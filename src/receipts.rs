@@ -62,9 +62,17 @@ impl Call<'_> {
         state: &V,
         cost: &mut i64,
     ) -> Result<(V, Option<live::Change>)> {
+        rooms::fields(a, &["room_id", "seqs", "cache", "include_ai"])?;
+        if !a.as_object().is_some_and(|o| o.contains_key("cache")) {
+            return Err(INVALID);
+        }
+        let include_ai = match a.get("include_ai") {
+            None | Some(V::Null) => false,
+            Some(v) => v.as_bool().ok_or(INVALID)?,
+        };
         let room = text(a, "room_id", 64)?;
         let input = a["seqs"].as_array().ok_or(INVALID)?;
-        if input.is_empty() || input.len() > 150 || a.as_object().ok_or(INVALID)?.len() != 3 {
+        if input.is_empty() || input.len() > 150 {
             return Err(INVALID);
         }
         let seqs = input.iter().map(number).collect::<Result<BTreeSet<_>>>()?;
@@ -81,7 +89,12 @@ impl Call<'_> {
                     SELECT COUNT(*) FROM message_reads r
                     CROSS JOIN room_access g ON g.room_id=m.room_id AND g.viewer=r.viewer
                     WHERE r.seq=m.seq AND m.seq>g.since_seq AND r.viewer<>?1
-                ) END AS n
+                ) END AS n,
+                CASE WHEN m.author_id=?1 AND m.kind='text' THEN (
+                    SELECT COUNT(*) FROM message_reads r
+                    CROSS JOIN room_access g ON g.room_id=m.room_id AND g.viewer=r.viewer
+                    WHERE r.seq=m.seq AND m.seq>g.since_seq AND r.viewer<>?1 AND g.role='agent'
+                ) END AS ai_n
              FROM json_each(?2) j CROSS JOIN messages m ON m.seq=j.value
              WHERE m.room_id=?3 AND m.seq>?4",
             json!([id, json!(seqs).to_string(), room, grant["since_seq"]]),
@@ -90,6 +103,7 @@ impl Call<'_> {
             return Err(NOT_FOUND);
         }
         let mut counts = json!({});
+        let mut ai_counts = json!({});
         let mut peers = vec![];
         for row in rows {
             if row["kind"] != "text" {
@@ -99,11 +113,19 @@ impl Call<'_> {
             if row["n"].is_null() {
                 peers.push(seq);
             } else {
-                counts[seq.to_string()] = row["n"].clone();
+                let k = seq.to_string();
+                counts[&k] = row["n"].clone();
+                if include_ai {
+                    ai_counts[&k] = row["ai_n"].clone();
+                }
             }
         }
         let change = self.record_reads(id, &peers, state, cost)?;
-        Ok((json!({"counts":counts}), change))
+        if include_ai {
+            Ok((json!({"counts":counts,"ai_counts":ai_counts}), change))
+        } else {
+            Ok((json!({"counts":counts}), change))
+        }
     }
 
     pub(super) fn authored_visible(&self, id: &str, seqs: &[i64]) -> bool {

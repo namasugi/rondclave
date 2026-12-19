@@ -23,6 +23,28 @@ pub enum Change {
     Group(Vec<Change>),
 }
 
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum PresenceEvent {
+    Set {
+        room_id: String,
+        actor_id: String,
+        role: String,
+        display_name: String,
+        handle: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent_type: Option<String>,
+        state: String,
+        ttl_ms: i64,
+    },
+    Clear {
+        room_id: Option<String>,
+        actor_id: String,
+    },
+    ClearRoom { room_id: String },
+    ClearAgents,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Subscriber {
     pub viewer: String,

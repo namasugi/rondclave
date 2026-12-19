@@ -64,9 +64,13 @@ impl Call<'_> {
             a.permission='write' AS can_write, p.viewer IS NOT NULL AS pinned,
             COALESCE(v.version,0) AS room_version,
             COALESCE((SELECT MAX(seq) FROM messages WHERE room_id=r.id AND seq>a.since_seq),0) AS last_seq,
+            CASE a.role WHEN 'owner' THEN COALESCE(o.last_seq,0)
+            WHEN 'member' THEN COALESCE(u.last_seq,0) ELSE ?1 END AS read_seq,
             (SELECT COUNT(*) FROM messages WHERE room_id=r.id AND author_id<>a.viewer AND kind<>'deleted' AND seq>a.since_seq
              AND seq>CASE a.role WHEN 'owner' THEN COALESCE(o.last_seq,0)
-             WHEN 'member' THEN COALESCE(u.last_seq,0) ELSE ?1 END) AS unread
+             WHEN 'member' THEN COALESCE(u.last_seq,0) ELSE ?1 END) AS unread,
+            (SELECT COUNT(*) FROM room_pinned_messages pm JOIN messages m ON m.seq=pm.seq
+             WHERE pm.room_id=r.id AND pm.seq>a.since_seq AND m.kind='text') AS pinned_count
             {extra}
             FROM rooms r JOIN room_access a ON a.room_id=r.id
             LEFT JOIN owner_read o ON o.room_id=r.id
@@ -89,6 +93,11 @@ impl Call<'_> {
             r["pinned"] = json!(r["pinned"] == 1);
             r["can_manage"] = json!(id == OWNER);
             r["can_pin"] = json!(!agent);
+            if agent {
+                let obj = r.as_object_mut().ok_or(DB)?;
+                obj.remove("read_seq");
+                obj.remove("pinned_count");
+            }
         }
         Ok(V::Array(rows))
     }
@@ -155,6 +164,7 @@ impl Call<'_> {
         let (op, order) = if forward { (">", "ASC") } else { ("<", "DESC") };
         let query = format!(
             "SELECT m.seq,m.room_id,m.kind,m.created_at,m.reply_to,
+                CASE WHEN m.kind='deleted' THEN NULL ELSE m.edited_at END AS edited_at,
                 CASE WHEN m.kind='deleted' THEN '' ELSE m.body END AS body,
                 i.id AS author_id,i.handle AS author_handle,i.display_name,i.kind AS author_kind,h.role AS author_role,
                 x.quote_of,x.mentions_json,x.files_json,r.reactions_json,
@@ -330,6 +340,7 @@ impl Call<'_> {
                         "owner_read",
                         "member_read",
                         "room_pins",
+                        "room_pinned_messages",
                     ] {
                         let removed = self.db.query(
                             &format!("DELETE FROM {table} WHERE room_id=? RETURNING 1 AS removed"),
@@ -399,6 +410,9 @@ impl Call<'_> {
                 ("message_features", "seq", 1),
                 ("message_reactions", "seq", 1),
                 ("message_reads", "seq", 1),
+                ("message_bookmarks", "seq", 1),
+                ("room_pinned_messages", "seq", 1),
+                ("message_mentions", "seq", 1),
             ] {
                 let removed = self.db.query(
                     &format!("DELETE FROM {table} WHERE {col} IN ({scope}) RETURNING 1 AS removed"),
@@ -409,7 +423,7 @@ impl Call<'_> {
             // Keep opaque sequence and retry keys. In particular, deleting the
             // high-water mark must never wind back join boundaries or cursors.
             self.db.run(
-                "UPDATE messages SET body='',kind='deleted',reply_to=NULL
+                "UPDATE messages SET body='',kind='deleted',reply_to=NULL,edited_at=NULL
                 WHERE room_id=? AND seq>? AND seq<=?",
                 json!([room, after, through]),
             )?;

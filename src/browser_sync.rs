@@ -80,7 +80,8 @@ impl Call<'_> {
         };
         Ok(
             json!({"person":person,"session_ttl_s":expires-self.now,"rooms":rooms,"rooms_overflow":oversized,
-            "rooms_revision":room_revision,"watch":watched,"live_admission":self.browser_admission(session)}),
+            "rooms_revision":room_revision,"watch":watched,"live_admission":self.browser_admission(session),
+            "presence_supported":true}),
         )
     }
 
@@ -145,7 +146,7 @@ impl Call<'_> {
         }
         let available = if !tracked.is_empty() {
             self.db.query(
-                "SELECT m.seq,m.kind,m.room_id FROM json_each(?1) j CROSS JOIN messages m ON m.seq=j.value
+                "SELECT m.seq,m.kind,m.room_id,m.edited_at FROM json_each(?1) j CROSS JOIN messages m ON m.seq=j.value
                  JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq WHERE a.viewer=?2",
                 json!([json!(tracked).to_string(), id]),
             )?
@@ -160,6 +161,17 @@ impl Call<'_> {
         // Exact authorized projection only. A deleted, unknown, out-of-scope,
         // or pre-grant seq is indistinguishable, and does not poison siblings.
         output["unavailable"] = json!(tracked.difference(&present).collect::<Vec<_>>());
+        let mut edits = serde_json::Map::new();
+        for row in &available {
+            if row["kind"] == "text" {
+                if let Some(ts) = row["edited_at"].as_i64() {
+                    edits.insert(number(&row["seq"])?.to_string(), json!(iso(ts)?));
+                }
+            }
+        }
+        if !edits.is_empty() {
+            output["edits"] = V::Object(edits);
+        }
         let mut observed = BTreeSet::new();
         if let Some(room_id) = room.filter(|_| archive.is_none()) {
             if !self
@@ -178,18 +190,25 @@ impl Call<'_> {
                     }
                 }
                 output["receipts"] = json!({});
+                output["ai_receipts"] = json!({});
                 let own = receipts.intersection(&observed).collect::<Vec<_>>();
                 if !own.is_empty() {
                     let counts = self.db.query(
-                        "SELECT m.seq,(SELECT COUNT(*) FROM message_reads r
-                            CROSS JOIN room_access g ON g.room_id=m.room_id AND g.viewer=r.viewer
-                            WHERE r.seq=m.seq AND m.seq>g.since_seq AND r.viewer<>?1) AS n
+                        "SELECT m.seq,
+                            (SELECT COUNT(*) FROM message_reads r
+                                CROSS JOIN room_access g ON g.room_id=m.room_id AND g.viewer=r.viewer
+                                WHERE r.seq=m.seq AND m.seq>g.since_seq AND r.viewer<>?1) AS n,
+                            (SELECT COUNT(*) FROM message_reads r
+                                CROSS JOIN room_access g ON g.room_id=m.room_id AND g.viewer=r.viewer
+                                WHERE r.seq=m.seq AND m.seq>g.since_seq AND r.viewer<>?1 AND g.role='agent') AS ai_n
                          FROM json_each(?2) j CROSS JOIN messages m ON m.seq=j.value
                          WHERE m.author_id=?1 AND m.kind='text'",
                         json!([id, json!(own).to_string()]),
                     )?;
                     for row in counts {
-                        output["receipts"][number(&row["seq"])?.to_string()] = row["n"].clone();
+                        let k = number(&row["seq"])?.to_string();
+                        output["receipts"][&k] = row["n"].clone();
+                        output["ai_receipts"][&k] = row["ai_n"].clone();
                     }
                 }
                 if full || !users.is_empty() {

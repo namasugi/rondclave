@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS messages (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, room_id TEXT NOT NULL REFERENCES rooms(id),
   author_id TEXT NOT NULL REFERENCES identities(id), kind TEXT NOT NULL DEFAULT 'text',
   body TEXT NOT NULL, reply_to INTEGER REFERENCES messages(seq), client_msg_id TEXT NOT NULL,
-  created_at INTEGER NOT NULL, UNIQUE(author_id,client_msg_id)
+  created_at INTEGER NOT NULL, edited_at INTEGER, UNIQUE(author_id,client_msg_id)
 );
 DROP INDEX IF EXISTS messages_room_seq;
 CREATE INDEX IF NOT EXISTS messages_room_seq_meta ON messages(room_id,seq,kind,author_id);
@@ -301,3 +301,33 @@ CREATE TABLE IF NOT EXISTS remote_mcp_keys (
      OR (profile<>'room' AND room_id IS NULL AND permission IS NULL AND agent_generation IS NULL))
 );
 CREATE INDEX IF NOT EXISTS remote_mcp_keys_room ON remote_mcp_keys(room_id);
+CREATE TABLE IF NOT EXISTS message_bookmarks (
+  viewer TEXT NOT NULL REFERENCES membership(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL REFERENCES messages(seq) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(viewer,seq)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS message_bookmarks_viewer ON message_bookmarks(viewer,created_at DESC,seq DESC);
+CREATE INDEX IF NOT EXISTS message_bookmarks_seq ON message_bookmarks(seq);
+CREATE TABLE IF NOT EXISTS room_pinned_messages (
+  room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL REFERENCES messages(seq) ON DELETE CASCADE,
+  pinned_by TEXT NOT NULL REFERENCES membership(id),
+  pinned_at INTEGER NOT NULL,
+  PRIMARY KEY(room_id,seq)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS room_pinned_messages_order ON room_pinned_messages(room_id,pinned_at DESC,seq DESC);
+CREATE INDEX IF NOT EXISTS room_pinned_messages_seq ON room_pinned_messages(seq);
+CREATE TABLE IF NOT EXISTS message_mentions (
+  target_id TEXT NOT NULL REFERENCES membership(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL REFERENCES messages(seq) ON DELETE CASCADE,
+  PRIMARY KEY(target_id,seq)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS message_mentions_seq ON message_mentions(seq);
+INSERT OR IGNORE INTO message_mentions(target_id,seq)
+  SELECT j.value,f.seq FROM message_features f
+  JOIN messages m ON m.seq=f.seq AND m.kind='text'
+  JOIN json_each(f.mentions_json) j
+  JOIN membership h ON h.id=j.value
+  WHERE f.mentions_json<>'[]'
+    AND f.seq>COALESCE((SELECT MAX(seq) FROM message_mentions),0);

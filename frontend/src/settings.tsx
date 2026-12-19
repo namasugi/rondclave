@@ -504,6 +504,12 @@ function Settings(props: SettingsActions & {
               </button>
               <p id="key-status" role="status">{props.keyStatus()?.()}</p>
             </section>
+            <section class="card" id="sessions" aria-labelledby="sessions-heading">
+              <h2 id="sessions-heading">{t("security.sessions")}</h2>
+              <div id="session-list" role="list"></div>
+              <button id="sessions-revoke-others" type="button" class="quiet danger" hidden>{t("security.signOutOthers")}</button>
+              <p id="sessions-status" role="status"></p>
+            </section>
           </div>
         </section>
         <section id="settings-archive" class="pane settings-subpage" hidden={props.route() !== "settings-archive"}>
