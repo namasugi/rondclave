@@ -148,7 +148,7 @@ impl Store for MeteredStore<'_> {
     }
     fn query(&self, sql: &str, args: V) -> Result<Vec<V>> {
         let rows = self.db.query(sql, args)?;
-        if sql.starts_with("SELECT m.seq") {
+        if sql.starts_with("SELECT m.seq") || sql.starts_with("SELECT b.seq") {
             self.largest_batch
                 .set(self.largest_batch.get().max(rows.len()));
         }
@@ -819,6 +819,60 @@ fn caps_byte_budget_rollback_since_seq_masking_and_delete_room_cleanup() {
     );
     assert_eq!(bm_over.status, 400);
     assert_eq!(bm_over.data["error"]["code"], "TOO_LONG");
+
+    // L4: ids_only over 500 bookmarks chunks SQL queries to <= 16 rows each and returns all 500 seqs.
+    {
+        let store = MeteredStore {
+            db: &h.conn,
+            used: 1,
+            max: 1_000_000,
+            largest_batch: Cell::new(0),
+        };
+        let c = Call {
+            db: &store,
+            now: NOW,
+            random: &native::random().unwrap(),
+            owner_hash: &h.owner_hash,
+            guard: 0,
+        };
+        let ids_500 = c
+            .execute(Auth::Session(&m_session), "chat_bookmarks", &json!({"ids_only": true}))
+            .unwrap()
+            .data;
+        assert_eq!(ids_500["seqs"].as_array().unwrap().len(), 500);
+        assert_eq!(store.largest_batch.get(), 16);
+    }
+
+    // L5 + L2: rollback-era tombstoned pin does NOT count toward the 50-pin cap,
+    // and chat_pin_message returns authoritative caller-scoped `pinned_count`.
+    h.conn
+        .execute(
+            "UPDATE messages SET kind='deleted', body='' WHERE seq=?",
+            [seqs[0]],
+        )
+        .unwrap();
+    let pin_after_tombstone = ok(
+        &mut h,
+        owner_auth,
+        "chat_pin_message",
+        json!({"room_id": r1, "seq": seqs[50], "pinned": true}),
+        NOW,
+    );
+    assert_eq!(
+        pin_after_tombstone,
+        json!({"room_id": r1, "seq": seqs[50], "pinned": true, "pinned_count": 50})
+    );
+    let unpin_resp = ok(
+        &mut h,
+        owner_auth,
+        "chat_pin_message",
+        json!({"room_id": r1, "seq": seqs[50], "pinned": false}),
+        NOW,
+    );
+    assert_eq!(
+        unpin_resp,
+        json!({"room_id": r1, "seq": seqs[50], "pinned": false, "pinned_count": 49})
+    );
 
     // Mentions ACL & since_seq reference masking in r2.
     let pre_seq = send_msg(&mut h, owner_auth, &r2, "pre", "r2-pre")["seq"]

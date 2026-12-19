@@ -66,7 +66,7 @@ struct Peer {
 struct StreamState {
     peers: Vec<Peer>,
     presence: HashMap<String, Vec<PresenceEntry>>,
-    last_broadcast: HashMap<(String, String, String), i64>,
+    last_broadcast: HashMap<(String, String), i64>,
 }
 
 #[derive(Clone, Default)]
@@ -123,16 +123,12 @@ fn apply_presence_event(state: &mut StreamState, ev: &PresenceEvent, now: i64) -
             state: pstate,
             ttl_ms,
         } => {
-            let key = (room_id.clone(), actor_id.clone(), pstate.clone());
+            let key = (room_id.clone(), actor_id.clone());
             let entries = state.presence.entry(room_id.clone()).or_default();
-            let same_state = entries
-                .iter()
-                .any(|e| e.id == *actor_id && e.state == *pstate);
-            let deduped = same_state
-                && state
-                    .last_broadcast
-                    .get(&key)
-                    .is_some_and(|ts| now - *ts < PRESENCE_DEDUP_MS);
+            let deduped = state
+                .last_broadcast
+                .get(&key)
+                .is_some_and(|ts| now - *ts < PRESENCE_DEDUP_MS);
             if let Some(existing) = entries.iter_mut().find(|e| e.id == *actor_id) {
                 existing.role.clone_from(role);
                 existing.display_name.clone_from(display_name);
@@ -174,7 +170,7 @@ fn apply_presence_event(state: &mut StreamState, ev: &PresenceEvent, now: i64) -
             if let Some(room) = room_id {
                 state
                     .last_broadcast
-                    .retain(|(r, a, _), _| !(r == room && a == actor_id));
+                    .remove(&(room.clone(), actor_id.clone()));
                 if let Some(entries) = state.presence.get_mut(room) {
                     let before = entries.len();
                     entries.retain(|e| e.id != *actor_id);
@@ -186,7 +182,7 @@ fn apply_presence_event(state: &mut StreamState, ev: &PresenceEvent, now: i64) -
                     }
                 }
             } else {
-                state.last_broadcast.retain(|(_, a, _), _| a != actor_id);
+                state.last_broadcast.retain(|(_, a), _| a != actor_id);
                 state.presence.retain(|room, entries| {
                     let before = entries.len();
                     entries.retain(|e| e.id != *actor_id);
@@ -199,7 +195,7 @@ fn apply_presence_event(state: &mut StreamState, ev: &PresenceEvent, now: i64) -
             affected
         }
         PresenceEvent::ClearRoom { room_id } => {
-            state.last_broadcast.retain(|(r, _, _), _| r != room_id);
+            state.last_broadcast.retain(|(r, _), _| r != room_id);
             if state.presence.remove(room_id).is_some() {
                 vec![room_id.clone()]
             } else {
@@ -217,7 +213,7 @@ fn apply_presence_event(state: &mut StreamState, ev: &PresenceEvent, now: i64) -
                 !entries.is_empty()
             });
             for room in &affected {
-                state.last_broadcast.retain(|(r, _, _), _| r != room);
+                state.last_broadcast.retain(|(r, _), _| r != room);
             }
             affected
         }
@@ -623,5 +619,39 @@ mod tests {
             pres2,
             Some(json!({"type": "presence", "room": "r", "items": []}))
         );
+    }
+
+    #[test]
+    fn presence_dedup_enforces_1500ms_interval_across_state_changes_but_clears_immediately() {
+        let mut state = StreamState::default();
+        let ev = |pstate: &str| PresenceEvent::Set {
+            room_id: "r1".into(),
+            actor_id: "bot".into(),
+            role: "agent".into(),
+            display_name: "Bot".into(),
+            handle: "bot".into(),
+            agent_type: Some("codex".into()),
+            state: pstate.into(),
+            ttl_ms: 45_000,
+        };
+        assert_eq!(apply_presence_event(&mut state, &ev("thinking"), 10_000), vec!["r1"]);
+        // Alternating thinking -> working within 1500ms must be deduped.
+        assert!(apply_presence_event(&mut state, &ev("working"), 10_500).is_empty());
+        assert_eq!(state.presence["r1"][0].state, "working");
+        // After >= 1500ms interval expires, Set broadcasts again.
+        assert_eq!(apply_presence_event(&mut state, &ev("working"), 11_500), vec!["r1"]);
+        // Clear within < 1500ms broadcasts immediately and resets the interval.
+        assert_eq!(
+            apply_presence_event(
+                &mut state,
+                &PresenceEvent::Clear {
+                    room_id: Some("r1".into()),
+                    actor_id: "bot".into(),
+                },
+                11_600
+            ),
+            vec!["r1"]
+        );
+        assert_eq!(apply_presence_event(&mut state, &ev("thinking"), 11_700), vec!["r1"]);
     }
 }

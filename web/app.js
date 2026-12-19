@@ -1128,6 +1128,7 @@ function endSession(message) {
   reopen = undefined;
   roomManagement.reset();
   closeQuickSwitcher(false);
+  layersView.resetQuickSwitcher([]);
   sessionConfirm?.close();
   closeEmojiDialog(active);
   clearInbox();
@@ -1137,9 +1138,14 @@ function endSession(message) {
   stopLive();
   clearSessionExpiry();
   bookmarksCursor = mentionsCursor = pinsCursor = undefined;
+  ++pinsVersion;
+  ++bookmarksVersion;
+  ++mentionsVersion;
+  ++sessionVersionSeq;
   chatShell.setPinnedCount(0);
   deltaEnabled = false;
   presenceSupported = false;
+  aiSeenSupported = false;
   hintTransport = undefined;
   passkeyRekey = undefined;
   screenKey = '';
@@ -1178,9 +1184,12 @@ function endSession(message) {
   ++keyVersion;
   for (const form of all('form')) form.reset();
   roomHint();
+  for (const id of ['bookmarks-more', 'mentions-more', 'sessions-revoke-others']) $(id).hidden = true;
   for (const id of ['title', 'description', 'results', 'identity-name', 'identity-id',
     'speakers', 'speaker-count', 'turn-segments', 'turn-count',
-    'search-info', 'roster', 'identity-role', 'usage', 'pause-info', 'draft-files', 'file-error']) $(id).replaceChildren();
+    'search-info', 'roster', 'identity-role', 'usage', 'pause-info', 'draft-files', 'file-error',
+    'bookmarks-list', 'bookmarks-status', 'mentions-list', 'mentions-status',
+    'key-list', 'session-list', 'sessions-status']) $(id).replaceChildren();
   editRoom(false);
   navigate('welcome');
   $('app').hidden = true;
@@ -4728,7 +4737,9 @@ function closeMessageEditor(restoreFocus = false) {
   if (!row) return;
   row.classList.remove('editing');
   row.querySelector('.message-editor')?.remove();
-  for (const elNode of row.querySelectorAll('.bubble > .text, .bubble > .mentions')) elNode.hidden = false;
+  const entry = view.entries.get(seq);
+  if (entry && entry.kind === 'text') patchMessageInPlace(view, entry);
+  else for (const elNode of row.querySelectorAll('.bubble > .text, .bubble > .mentions')) elNode.hidden = false;
   if (restoreFocus) {
     const more = row.querySelector('.more');
     (more?.getClientRects().length ? more : $('feed')).focus({ preventScroll: true });
@@ -4824,7 +4835,10 @@ function openMessageEditor(view, msg) {
         edited_at: updated.edited_at ?? msg.edited_at,
         mentions: updated.mentions ?? msg.mentions,
       });
-      dropCache();
+      if (msg.edited_at) {
+        view.handledEdits ??= new Map();
+        view.handledEdits.set(msg.seq, msg.edited_at);
+      }
       view.editingSeq = undefined;
       row.classList.remove('editing');
       form.remove();
@@ -5058,7 +5072,18 @@ async function syncReads(view) {
   if (!seqs.length) return;
   view.reading = true;
   try {
-    const { counts, ai_counts } = await api('chat_seen', { room_id: view.id, cache: viewer(), seqs, include_ai: true });
+    const useAi = aiSeenSupported;
+    let res;
+    try {
+      res = await api('chat_seen', useAi
+        ? { room_id: view.id, cache: viewer(), seqs, include_ai: true }
+        : { room_id: view.id, cache: viewer(), seqs });
+    } catch (err) {
+      if (!useAi || err?.code !== 'INVALID_INPUT') throw err;
+      aiSeenSupported = false;
+      res = await api('chat_seen', { room_id: view.id, cache: viewer(), seqs });
+    }
+    const { counts, ai_counts } = res;
     if (active !== view) return;
     // Keep only this room's bounded display window, never the page cache.
     // A null entry is a peer we already acknowledged, not a reader's ID.
@@ -5392,6 +5417,7 @@ async function toggleBookmark(view, msg, trigger) {
 async function togglePin(view, msg, next, trigger) {
   if (!view || view.archive || active !== view || !canPin(view.room)) return;
   const wasPinned = !!view.pinSeqs?.has(msg.seq);
+  const startCount = view.room.pinned_count;
   const res = await api('chat_pin_message', { room_id: view.id, seq: msg.seq, pinned: next });
   if (active !== view) return;
   const pinned = !!res?.pinned;
@@ -5399,9 +5425,14 @@ async function togglePin(view, msg, next, trigger) {
   else view.pinSeqs.delete(msg.seq);
   const entry = view.entries.get(msg.seq) || msg;
   updateBubbleFooter(view, entry);
-  const delta = pinned === wasPinned ? 0 : pinned ? 1 : -1;
-  const nextCount = Math.max(0, (view.room.pinned_count ?? 0) + delta);
+  const nextCount = Number.isSafeInteger(res?.pinned_count)
+    ? res.pinned_count
+    : (view.room.pinned_count === startCount
+        ? Math.max(0, (startCount ?? 0) + (pinned === wasPinned ? 0 : pinned ? 1 : -1))
+        : view.room.pinned_count);
   view.room.pinned_count = nextCount;
+  const listed = rooms.find(r => r.id === view.id);
+  if (listed) listed.pinned_count = nextCount;
   chatShell.setPinnedCount(nextCount);
   if (roomInfo.visible) await loadRoomPins(false);
   if (trigger?.closest('.action-menu')) closeActions(true);
@@ -8615,27 +8646,20 @@ async function applySyncWatch(data, snapshot) {
       if (active !== view) return;
       syncReceiptCounts(view, pane.receipts, pane.ai_receipts);
       if (pane.edits && typeof pane.edits === 'object') {
-        let needsEditRefresh = false;
+        view.handledEdits ??= new Map();
         for (const [seqStr, editedAt] of Object.entries(pane.edits)) {
           const seq = Number(seqStr);
+          if (!Number.isSafeInteger(seq) || seq < 1 || typeof editedAt !== 'string') continue;
+          if (view.handledEdits.get(seq) === editedAt) continue;
           const entry = view.entries.get(seq);
-          if (entry && entry.kind === 'text' && entry.edited_at !== editedAt) {
-            needsEditRefresh = true;
-            break;
+          const matchesLoaded = entry && entry.kind === 'text' && entry.edited_at !== editedAt;
+          const matchesQuote = !entry && [...view.entries.values()].some(
+            m => m.reference && !m.reference.deleted && m.reference.seq === seq
+          );
+          if (matchesLoaded || matchesQuote) {
+            view.pendingEdits ??= new Map();
+            view.pendingEdits.set(seq, editedAt);
           }
-          if (!entry) {
-            for (const m of view.entries.values()) {
-              if (m.reference && !m.reference.deleted && m.reference.seq === seq) {
-                needsEditRefresh = true;
-                break;
-              }
-            }
-            if (needsEditRefresh) break;
-          }
-        }
-        if (needsEditRefresh) {
-          dropCache();
-          view.needsEditRefresh = true;
         }
       }
       if (rosterGeneration !== snapshot.rosterGeneration) applyRevision = false;
@@ -8687,6 +8711,7 @@ async function refreshView() {
     const person = result.person;
     if (person?.id !== me.id || person?.role !== me.role) return endSession(() => t("auth.sessionChanged"));
     if (!Number.isSafeInteger(person.generation)) throw new Error('session');
+    if (!legacy && typeof result.presence_supported === 'boolean') aiSeenSupported = result.presence_supported;
     if (controlRead !== null && controlRead === controlVersion) {
       if (profileRead === accountVersion) displayAccount(person);
       appUpdate.observe(person.web_release);
@@ -8779,8 +8804,7 @@ async function refreshView() {
     await applySyncWatch(result.watch, snapshot);
   }
   if (active !== view) return;
-  if (view.needsEditRefresh && !view.pending && view.loaded) {
-    view.needsEditRefresh = false;
+  if (view.pendingEdits?.size && !view.pending && view.loaded) {
     await refreshEditedWindow(view);
     if (active !== view) return;
   }
@@ -8880,7 +8904,7 @@ window.addEventListener('offline', () => {
 // Versioned data stream. No HTTP fallback from a healthy peer or from
 // focus/visibility changes; data fetch is only for real connection setup.
 // The legacy transport remains separate during mixed-version rollout.
-let presenceSupported = false, typingRoomId = null, typingSentAt = 0, typingIdleTimer = null;
+let presenceSupported = false, aiSeenSupported = false, typingRoomId = null, typingSentAt = 0, typingIdleTimer = null;
 const TYPING_PULSE_MS = 3000;
 const TYPING_IDLE_MS = 4500;
 
@@ -8918,6 +8942,7 @@ function clearRoomPresence(view = active) {
   if (view) {
     clearTimeout(view.presenceTimer);
     view.presenceTimer = null;
+    view.presenceRenderKey = '';
     view.presence?.clear();
   }
   const bar = $('presence-bar');
@@ -8961,8 +8986,11 @@ function renderPresenceBar(view) {
   const bar = $('presence-bar');
   if (!bar) return;
   if (!view || active !== view || view.archive || !view.presence?.size) {
-    bar.hidden = true;
-    bar.replaceChildren();
+    if (view) view.presenceRenderKey = '';
+    if (!bar.hidden || bar.childElementCount) {
+      bar.hidden = true;
+      bar.replaceChildren();
+    }
     return;
   }
   const nameOf = entry => view.names?.get(entry.id) || entry.name || entry.id;
@@ -8999,6 +9027,9 @@ function renderPresenceBar(view) {
       parts.push(presenceItemNode('human', 'typing', t("presence.typingMany", { a: nameOf(humans[0]), count: number(humans.length - 1) })));
     }
   }
+  const renderKey = parts.map(p => (p.dataset.kind || '') + ':' + (p.dataset.state || '') + ':' + p.textContent).join('|') + '@' + locale();
+  if (renderKey === view.presenceRenderKey && bar.hidden === !parts.length) return;
+  view.presenceRenderKey = renderKey;
   bar.replaceChildren(...parts);
   bar.hidden = !parts.length;
 }
@@ -9044,6 +9075,28 @@ function clearSessionExpiry() {
   deltaExpiryDeadline = 0;
 }
 
+async function verifySessionExpired(session) {
+  if (!me || sessionVersion !== session) return;
+  try {
+    const who = await api('chat_whoami');
+    if (!me || sessionVersion !== session || who?.id !== me.id) return;
+    if (!deltaExpiryDeadline) {
+      const sync = await api('browser_sync', { scope: viewer() });
+      if (me && sessionVersion === session) storeDeltaExpiry(sync);
+    }
+  } catch (e) {
+    if (!me || sessionVersion !== session) return;
+    if (e?.status === 401) {
+      endSession(() => t("auth.sessionExpired"));
+      return;
+    }
+  }
+  if (me && sessionVersion === session && !deltaExpiryDeadline) {
+    deltaExpiryDeadline = Date.now() + 60_000;
+    armSessionExpiry(session);
+  }
+}
+
 function armSessionExpiry(session) {
   clearTimeout(deltaExpiry);
   deltaExpiry = null;
@@ -9051,7 +9104,7 @@ function armSessionExpiry(session) {
   const remaining = deltaExpiryDeadline - Date.now();
   if (remaining <= 0) {
     deltaExpiryDeadline = 0;
-    endSession(() => t("auth.sessionExpired"));
+    void verifySessionExpired(session);
     return;
   }
   deltaExpiry = setTimeout(() => armSessionExpiry(session), Math.min(remaining, MAX_TIMEOUT_MS));
@@ -9115,7 +9168,7 @@ function retryDelta(delay) {
       // The response was fully authenticated for this same account. A
       // deliberate, scoped size limit is not a broken connection to retry.
       hintTransport = hintFor(init.live_protocol) ?? hintTransport;
-      presenceSupported = init.presence_supported === true;
+      presenceSupported = aiSeenSupported = init.presence_supported === true;
       appUpdate.observe(init.person.web_release);
       if (!canStream(init) || init.rooms_overflow === true || overflowFallback)
         return downgradeDelta(init.person,attempt);
@@ -9171,6 +9224,7 @@ async function downgradeDelta(person,attempt) {
   stopDelta(true);
   deltaEnabled=false;
   presenceSupported=false;
+  aiSeenSupported=false;
   // Enter only after a successful same-principal full-auth response, not
   // because a socket was slow. Clear every v3 retained value before an
   // old-worker round trip; stop the v3 retry loop permanently for this load.
@@ -9242,22 +9296,64 @@ function acceptDeltaRooms(updates,replace=false) {
   }
 }
 
+function isOlderEdit(candidate, current) {
+  if (!current) return false;
+  if (!candidate) return true;
+  const cDate = parseTimestamp(candidate);
+  const kDate = parseTimestamp(current);
+  return !!(cDate && kDate && cDate.getTime() < kDate.getTime());
+}
+
 async function refreshEditedWindow(view) {
-  if (!view || view !== active || view.archive || !view.loaded || view.pending) return;
+  if (!view || view !== active || view.archive || !view.loaded || view.pending || !view.pendingEdits?.size) return;
+  if (view.editingRefreshBusy) return;
+  view.editingRefreshBusy = true;
+  const targets = new Map(view.pendingEdits);
+  view.pendingEdits.clear();
+  view.handledEdits ??= new Map();
   try {
-    const res = await readRoomPage(view, { before_seq: view.last ? view.last + 1 : undefined });
-    if (!res || active !== view) return;
-    validatePage(res, view.id, 0, view.last ? view.last + 1 : Infinity);
-    for (const msg of res.messages) {
-      const prior = view.entries.get(msg.seq);
-      if (!prior || msg.kind === 'deleted') continue;
-      if (prior.body !== msg.body || prior.edited_at !== msg.edited_at ||
-          JSON.stringify(prior.mentions) !== JSON.stringify(msg.mentions)) {
-        Object.assign(prior, msg);
-        patchMessageInPlace(view, prior);
+    const sorted = [...targets.keys()].sort((a, b) => b - a);
+    const covered = new Set();
+    for (const targetSeq of sorted) {
+      if (covered.has(targetSeq) || active !== view) continue;
+      const res = await readRoomPage(view, { before_seq: targetSeq + 1 });
+      if (!res || active !== view) return;
+      validatePage(res, view.id, 0, targetSeq + 1);
+      for (const msg of res.messages) {
+        covered.add(msg.seq);
+        const prior = view.entries.get(msg.seq);
+        if (prior && msg.kind !== 'deleted' && !isOlderEdit(msg.edited_at, prior.edited_at)) {
+          if (prior.body !== msg.body || prior.edited_at !== msg.edited_at ||
+              JSON.stringify(prior.mentions) !== JSON.stringify(msg.mentions)) {
+            Object.assign(prior, msg);
+            patchMessageInPlace(view, prior);
+          }
+        }
+        if (msg.kind === 'text' && !isOlderEdit(msg.edited_at, view.handledEdits.get(msg.seq))) {
+          for (const other of view.entries.values()) {
+            if (other.reference && !other.reference.deleted && other.reference.seq === msg.seq) {
+              if (other.reference.body !== msg.body) {
+                other.reference.body = msg.body;
+                const q = $('msg-' + other.seq)?.querySelector('.quote');
+                if (q) q.textContent = referenceLabel(view, other);
+              }
+            }
+          }
+        }
       }
+      if (!res.messages.length) break;
     }
-  } catch { /* Retry on next sync if needed. */ }
+    for (const [seq, editedAt] of targets) {
+      if (!isOlderEdit(editedAt, view.handledEdits.get(seq))) view.handledEdits.set(seq, editedAt);
+    }
+  } catch {
+    for (const [seq, editedAt] of targets) {
+      if (!view.handledEdits.has(seq)) view.pendingEdits.set(seq, editedAt);
+    }
+  } finally {
+    view.editingRefreshBusy = false;
+    if (active === view && view.pendingEdits?.size) void refreshEditedWindow(view);
+  }
 }
 
 function acceptDeltaMessage(view,msg) {
@@ -9269,7 +9365,7 @@ function acceptDeltaMessage(view,msg) {
     if (!prior && msg.seq>view.last) syncLatest(view);
     return;
   }
-  if (msg.kind === 'text' && msg.author?.id && view.presence?.delete(msg.author.id)) {
+  if (!prior && msg.seq > view.last && msg.kind === 'text' && msg.author?.id && view.presence?.delete(msg.author.id)) {
     schedulePresenceCleanup(view);
     renderPresenceBar(view);
   }
@@ -9285,7 +9381,10 @@ function acceptDeltaMessage(view,msg) {
         JSON.stringify(prior.mentions) !== JSON.stringify(msg.mentions))) {
       const reactionsChanged = JSON.stringify(prior.reactions) !== JSON.stringify(msg.reactions);
       Object.assign(prior, msg);
-      dropCache();
+      if (prior.edited_at) {
+        view.handledEdits ??= new Map();
+        view.handledEdits.set(prior.seq, prior.edited_at);
+      }
       patchMessageInPlace(view, prior);
       if (reactionsChanged) updateReactions(view, prior);
       return;
@@ -9366,8 +9465,7 @@ async function applyDeltaFrame(peer,frame) {
   if (!view || view.archive || frame.room!==view.id) return;
   if (v.watch && peer.watch?.view===view) await applySyncWatch(v.watch,peer.watch);
   if (peer!==deltaPeer || active!==view) return;
-  if (view.needsEditRefresh && !view.pending && view.loaded) {
-    view.needsEditRefresh = false;
+  if (view.pendingEdits?.size && !view.pending && view.loaded) {
     void refreshEditedWindow(view);
   }
   if (v.page && !view.historical && !view.newer && !replyAlignment && (!view.loaded || atBottom())) {
@@ -9623,7 +9721,7 @@ async function start() {
     if (!['owner', 'member'].includes(person?.role) || !person.id) throw new Error('session');
     me = person;
     hintTransport=hintFor(first?.live_protocol) ?? person.hint_transport;
-    presenceSupported=first?.presence_supported === true;
+    presenceSupported=aiSeenSupported=first?.presence_supported === true;
     deltaEnabled=canStream(first) && first.rooms_overflow!==true;
     if (first && deltaEnabled) {storeDeltaExpiry(first);scheduleQuotaWitness(person);}
     void webPush.reconcile();

@@ -8,7 +8,7 @@ const from = app.indexOf('const MAX_TIMEOUT_MS =');
 const to = app.indexOf('function stopDelta(', from);
 assert.ok(from >= 0 && to > from);
 
-function createHarness() {
+function createHarness({ onWhoami, onBrowserSync } = {}) {
   let now = 1_700_000_000_000;
   let nextId = 1;
   const timers = new Map();
@@ -19,8 +19,21 @@ function createHarness() {
     sessionVersion: 1,
     deltaExpiry: null,
     deltaExpiryDeadline: 0,
+    viewer: () => ({ id: 'owner', role: 'owner', generation: 1 }),
     t: key => key,
     endSession: () => { ended++; },
+    api: async path => {
+      if (path === 'chat_whoami') {
+        if (onWhoami) return onWhoami();
+        const err = new Error('expired');
+        err.status = 401;
+        throw err;
+      }
+      if (path === 'browser_sync') {
+        return onBrowserSync ? onBrowserSync() : { session_ttl_s: 7776000 };
+      }
+      return {};
+    },
     Date: { now: () => now },
     Math,
     Number,
@@ -43,7 +56,7 @@ function createHarness() {
   };
 }
 
-test('scheduleSessionExpiry chunks 90-day TTL at <= 2147483647ms without immediate logout', () => {
+test('scheduleSessionExpiry chunks 90-day TTL at <= 2147483647ms without immediate logout', async () => {
   const h = createHarness();
   h.sandbox.scheduleSessionExpiry(90 * 86400);
   assert.equal(h.ended, 0);
@@ -59,9 +72,44 @@ test('scheduleSessionExpiry chunks 90-day TTL at <= 2147483647ms without immedia
     h.advance(entry.ms);
     entry.fn();
   }
+  await new Promise(resolve => setImmediate(resolve));
   assert.ok(chunks.length >= 4, `expected 4 chunks for 90d, got ${chunks.length}`);
   assert.equal(chunks.reduce((a, b) => a + b, 0), 90 * 86400 * 1000);
   assert.equal(h.ended, 1);
+});
+
+test('deadline expiry confirms session via chat_whoami and re-arms if refreshed elsewhere', async () => {
+  const h = createHarness({
+    onWhoami: () => ({ id: 'owner' }),
+    onBrowserSync: () => ({ session_ttl_s: 7776000 }),
+  });
+  h.sandbox.scheduleSessionExpiry(60);
+  const [id, entry] = [...h.timers.entries()][0];
+  h.timers.delete(id);
+  h.advance(60_000);
+  entry.fn();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.ended, 0);
+  assert.equal(h.timers.size, 1);
+});
+
+test('deadline expiry re-arms 60s retry on transient non-401 failure', async () => {
+  const h = createHarness({
+    onWhoami: () => {
+      const err = new Error('offline');
+      err.status = 503;
+      throw err;
+    },
+  });
+  h.sandbox.scheduleSessionExpiry(60);
+  const [id, entry] = [...h.timers.entries()][0];
+  h.timers.delete(id);
+  h.advance(60_000);
+  entry.fn();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.ended, 0);
+  assert.equal(h.timers.size, 1);
+  assert.equal([...h.timers.values()][0].ms, 60_000);
 });
 
 test('clearSessionExpiry cancels pending timeout and out-of-range TTLs are ignored', () => {

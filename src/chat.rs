@@ -836,16 +836,29 @@ impl Call<'_> {
             {
                 return Err(INVALID);
             }
-            let rows = self.db.query(
-                "SELECT b.seq FROM message_bookmarks b
-                 JOIN messages m ON m.seq=b.seq
-                 JOIN room_access a ON a.viewer=?1 AND a.room_id=m.room_id AND m.seq>a.since_seq
-                 WHERE b.viewer=?1 AND m.kind='text' AND (?2 IS NULL OR m.room_id=?2)
-                 ORDER BY b.created_at DESC, b.seq DESC LIMIT 500",
-                json!([id, room]),
+            let page = keyset_page(
+                None,
+                MAX_BOOKMARKS_PER_USER,
+                |c, count| {
+                    let (ts, seq) = c.unzip();
+                    self.db.query(
+                        "SELECT b.seq, b.created_at AS bookmarked_at
+                         FROM message_bookmarks b
+                         JOIN messages m ON m.seq=b.seq
+                         JOIN room_access a ON a.viewer=?1 AND a.room_id=m.room_id AND m.seq>a.since_seq
+                         WHERE b.viewer=?1 AND m.kind='text' AND (?2 IS NULL OR m.room_id=?2)
+                           AND (?3 IS NULL OR b.created_at<?3 OR (b.created_at=?3 AND b.seq<?4))
+                         ORDER BY b.created_at DESC, b.seq DESC LIMIT ?5",
+                        json!([id, room, ts, seq, count]),
+                    )
+                },
+                |row| {
+                    let ts = number(&row["bookmarked_at"])?;
+                    let seq = number(&row["seq"])?;
+                    Ok((ts, seq, json!(seq)))
+                },
             )?;
-            let seqs: Vec<V> = rows.into_iter().map(|r| r["seq"].clone()).collect();
-            return Ok(json!({"seqs": seqs}));
+            return Ok(json!({"seqs": page.items}));
         }
         let cursor = keyset_cursor(a, "before_created_at", "before_seq")?;
         let max = limit(a, 50, 100)?;
@@ -911,7 +924,10 @@ impl Call<'_> {
                 self.check_write(id, a, state)?;
                 let count = number(
                     &self.db.one(
-                        "SELECT COUNT(*) AS n FROM room_pinned_messages WHERE room_id=?",
+                        "SELECT COUNT(*) AS n
+                         FROM room_pinned_messages pm
+                         JOIN messages m ON m.seq=pm.seq
+                         WHERE pm.room_id=? AND m.kind='text'",
                         json!([room]),
                     )?["n"],
                 )?;
@@ -930,7 +946,22 @@ impl Call<'_> {
             }
             *cost = 2;
         }
-        Ok(json!({"room_id": room, "seq": seq, "pinned": pinned}))
+        let pinned_count = number(
+            &self.db.one(
+                "SELECT COUNT(*) AS n
+                 FROM room_pinned_messages pm
+                 JOIN messages m ON m.seq=pm.seq
+                 JOIN room_access a ON a.room_id=pm.room_id AND pm.seq>a.since_seq
+                 WHERE a.viewer=?1 AND pm.room_id=?2 AND m.kind='text'",
+                json!([id, room]),
+            )?["n"],
+        )?;
+        Ok(json!({
+            "room_id": room,
+            "seq": seq,
+            "pinned": pinned,
+            "pinned_count": pinned_count,
+        }))
     }
     pub(super) fn pinned_messages(&self, id: &str, a: &V) -> Result<V> {
         rooms::fields(a, &["room_id", "before_pinned_at", "before_seq", "limit"])?;

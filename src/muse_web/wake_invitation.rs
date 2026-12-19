@@ -207,6 +207,12 @@ impl Call<'_> {
         let mut reply = Reply::ok(json!({"invited":false}));
         reply.wake = true;
         reply.change = Some(live::Change::Access(p.agent.into()));
+        if row["grant_owned"] == 1 {
+            reply.presence = Some(live::PresenceEvent::Clear {
+                room_id: Some(room.into()),
+                actor_id: p.agent.into(),
+            });
+        }
         Ok(reply)
     }
 

@@ -954,3 +954,337 @@ fn ai_read_receipts_across_chat_seen_browser_sync_and_live_delta_and_acl_revocat
     let _ = hex(&hmac_sha256(b"k", b"v"));
     let _ = params![1];
 }
+
+#[test]
+fn webhook_settle_verifies_access_archive_ops_and_newer_reply_inside_transaction() {
+    let mut h = hub();
+    h.conn.execute_batch(INBOX_SCHEMA).unwrap();
+    let owner_session = setup_owner(&mut h);
+    let owner_auth = Auth::Session(&owner_session);
+    ok(
+        &mut h,
+        owner_auth,
+        "admin_add",
+        json!({"id": "hookbot", "display_name": "Hook Bot", "agent_type": "codex"}),
+        NOW,
+    );
+    let bot_tok = h
+        .at(
+            Auth::LocalAdmin,
+            "admin_rotate",
+            &json!({"id": "hookbot"}),
+            NOW,
+        )
+        .unwrap()
+        .data["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bot_auth = Auth::Agent(&bot_tok);
+
+    let room = create_room(&mut h, "WebhookRoom", true);
+    ok(
+        &mut h,
+        owner_auth,
+        "admin_grant",
+        json!({"room_id": room, "id": "hookbot", "permission": "write"}),
+        NOW,
+    );
+
+    let owner_hash = h.owner_hash.clone();
+    let dispatch = |conn: &Connection, op: &str, args: V, ts: i64| -> Reply {
+        let tx = conn.unchecked_transaction().unwrap();
+        let store = HostedFull {
+            db: &tx,
+            used: 1,
+            max: 1_000_000,
+            now_ms: ts * 1000,
+        };
+        let c = Call {
+            db: &store,
+            now: ts,
+            random: &native::random().unwrap(),
+            owner_hash: &owner_hash,
+            guard: 0,
+        };
+        let r = c.inbox_dispatch(op, &args).unwrap();
+        tx.commit().unwrap();
+        r
+    };
+
+    // Configure poll inbox + verified webhook receiver + approve room.
+    {
+        let tx = h.conn.unchecked_transaction().unwrap();
+        let store = HostedFull {
+            db: &tx,
+            used: 1,
+            max: 1_000_000,
+            now_ms: NOW * 1000,
+        };
+        let c = Call {
+            db: &store,
+            now: NOW,
+            random: &native::random().unwrap(),
+            owner_hash: &h.owner_hash,
+            guard: 0,
+        };
+        c.execute(
+            owner_auth,
+            "admin_inbox",
+            &json!({"id": "hookbot", "rooms": [room], "enabled": true, "mode": "poll", "max_per_minute": 20}),
+        )
+        .unwrap();
+        let reg = c
+            .execute(
+                owner_auth,
+                "admin_webhook",
+                &json!({
+                    "id": "hookbot",
+                    "action": "set",
+                    "receiver_url": "https://hooks.rondclave.org/v1/cb",
+                    "expected": null,
+                    "agent_kind": "codex"
+                }),
+            )
+            .unwrap()
+            .data;
+        tx.execute(
+            "UPDATE inbox_webhooks SET verified=1 WHERE agent_id='hookbot'",
+            [],
+        )
+        .unwrap();
+        let info = c
+            .execute(
+                owner_auth,
+                "admin_webhook",
+                &json!({"id": "hookbot", "action": "get"}),
+            )
+            .unwrap()
+            .data;
+        c.execute(
+            owner_auth,
+            "admin_webhook",
+            &json!({
+                "id": "hookbot",
+                "action": "enable",
+                "expected": reg["generation"],
+                "expected_scope": info["scope"],
+                "rooms": [room]
+            }),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    let enqueue_and_take = |conn: &Connection, cid: &str, ts: i64| -> (V, i64) {
+        let tx = conn.unchecked_transaction().unwrap();
+        let store = HostedFull {
+            db: &tx,
+            used: 1,
+            max: 1_000_000,
+            now_ms: ts * 1000,
+        };
+        let c = Call {
+            db: &store,
+            now: ts,
+            random: &native::random().unwrap(),
+            owner_hash: &owner_hash,
+            guard: 0,
+        };
+        let seq = c
+            .execute(
+                owner_auth,
+                "chat_send",
+                &json!({"room_id": room, "body": format!("{cid} @hookbot"), "mentions": ["hookbot"], "client_msg_id": cid}),
+            )
+            .unwrap()
+            .data["seq"]
+            .as_i64()
+            .unwrap();
+        let taken = c.inbox_dispatch("webhook_take", &json!({})).unwrap().data;
+        tx.commit().unwrap();
+        assert!(taken["event_id"].is_string(), "{taken:?}");
+        (taken, seq)
+    };
+
+    // 1. Valid 204 working -> emits PresenceEvent::Set { state: "working", .. }
+    let (t1, _) = enqueue_and_take(&h.conn, "w1", NOW + 1);
+    let r1 = dispatch(
+        &h.conn,
+        "webhook_settle",
+        json!({
+            "event_id": t1["event_id"],
+            "attempt_id": t1["attempt_id"],
+            "retry": false,
+            "delivered_ok": true,
+            "agent_status": "working"
+        }),
+        NOW + 1,
+    );
+    assert!(matches!(
+        r1.presence,
+        Some(PresenceEvent::Set { ref actor_id, ref state, ref agent_type, ttl_ms: 45_000, .. })
+        if actor_id == "hookbot" && state == "working" && agent_type.as_deref() == Some("codex")
+    ));
+
+    // 2. Valid 204 idle -> emits PresenceEvent::Clear
+    let (t2, _) = enqueue_and_take(&h.conn, "w2", NOW + 2);
+    let r2 = dispatch(
+        &h.conn,
+        "webhook_settle",
+        json!({
+            "event_id": t2["event_id"],
+            "attempt_id": t2["attempt_id"],
+            "retry": false,
+            "delivered_ok": true,
+            "agent_status": "idle"
+        }),
+        NOW + 2,
+    );
+    assert_eq!(
+        r2.presence,
+        Some(PresenceEvent::Clear {
+            room_id: Some(room.clone()),
+            actor_id: "hookbot".into()
+        })
+    );
+
+    // 3a. Agent reply between window's first_seq and through_seq does NOT suppress new window.
+    {
+        let tx = h.conn.unchecked_transaction().unwrap();
+        let store = HostedFull {
+            db: &tx,
+            used: 1,
+            max: 1_000_000,
+            now_ms: (NOW + 3) * 1000,
+        };
+        let c = Call {
+            db: &store,
+            now: NOW + 3,
+            random: &native::random().unwrap(),
+            owner_hash: &owner_hash,
+            guard: 0,
+        };
+        c.execute(
+            owner_auth,
+            "chat_send",
+            &json!({"room_id": room, "body": "w3a", "client_msg_id": "w3a"}),
+        )
+        .unwrap();
+        c.execute(
+            bot_auth,
+            "chat_send",
+            &json!({"room_id": room, "body": "earlier reply", "client_msg_id": "bot-w3a", "epoch": 0}),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    let (t3a, _) = enqueue_and_take(&h.conn, "w3b", NOW + 3);
+    let r3a = dispatch(
+        &h.conn,
+        "webhook_settle",
+        json!({
+            "event_id": t3a["event_id"],
+            "attempt_id": t3a["attempt_id"],
+            "retry": false,
+            "delivered_ok": true,
+            "agent_status": "thinking"
+        }),
+        NOW + 3,
+    );
+    assert!(matches!(
+        r3a.presence,
+        Some(PresenceEvent::Set { ref actor_id, ref state, .. })
+        if actor_id == "hookbot" && state == "thinking"
+    ));
+
+    // 3b. Agent reply posted after through_seq while webhook was in flight -> suppressed (None)
+    let (t3, _) = enqueue_and_take(&h.conn, "w3", NOW + 3);
+    ok(
+        &mut h,
+        bot_auth,
+        "chat_send",
+        json!({"room_id": room, "body": "reply ready", "client_msg_id": "bot-r3", "epoch": 0}),
+        NOW + 3,
+    );
+    let r3 = dispatch(
+        &h.conn,
+        "webhook_settle",
+        json!({
+            "event_id": t3["event_id"],
+            "attempt_id": t3["attempt_id"],
+            "retry": false,
+            "delivered_ok": true,
+            "agent_status": "thinking"
+        }),
+        NOW + 3,
+    );
+    assert!(r3.presence.is_none());
+
+    // 4. Manual pause active during settle -> suppressed (None)
+    let (t4, _) = enqueue_and_take(&h.conn, "w4", NOW + 4);
+    h.conn
+        .execute("UPDATE control SET manual=1 WHERE singleton=1", [])
+        .unwrap();
+    let r4 = dispatch(
+        &h.conn,
+        "webhook_settle",
+        json!({
+            "event_id": t4["event_id"],
+            "attempt_id": t4["attempt_id"],
+            "retry": false,
+            "delivered_ok": true,
+            "agent_status": "thinking"
+        }),
+        NOW + 4,
+    );
+    assert!(r4.presence.is_none());
+    h.conn
+        .execute("UPDATE control SET manual=0 WHERE singleton=1", [])
+        .unwrap();
+
+    // 5. Room archived while webhook was in flight -> suppressed (None)
+    let (t5, _) = enqueue_and_take(&h.conn, "w5", NOW + 5);
+    h.conn
+        .execute("UPDATE rooms SET archived=1 WHERE id=?", [&room])
+        .unwrap();
+    let r5 = dispatch(
+        &h.conn,
+        "webhook_settle",
+        json!({
+            "event_id": t5["event_id"],
+            "attempt_id": t5["attempt_id"],
+            "retry": false,
+            "delivered_ok": true,
+            "agent_status": "thinking"
+        }),
+        NOW + 5,
+    );
+    assert!(r5.presence.is_none());
+    h.conn
+        .execute("UPDATE rooms SET archived=0 WHERE id=?", [&room])
+        .unwrap();
+
+    // 6. Room access revoked while webhook was in flight -> suppressed (None)
+    let (t6, _) = enqueue_and_take(&h.conn, "w6", NOW + 6);
+    ok(
+        &mut h,
+        owner_auth,
+        "admin_grant",
+        json!({"room_id": room, "id": "hookbot", "permission": "none"}),
+        NOW + 6,
+    );
+    let r6 = dispatch(
+        &h.conn,
+        "webhook_settle",
+        json!({
+            "event_id": t6["event_id"],
+            "attempt_id": t6["attempt_id"],
+            "retry": false,
+            "delivered_ok": true,
+            "agent_status": "thinking"
+        }),
+        NOW + 6,
+    );
+    assert!(r6.presence.is_none());
+}

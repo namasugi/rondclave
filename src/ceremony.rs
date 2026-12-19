@@ -17,6 +17,7 @@ pub(super) struct Context<'a> {
 
 pub const SESSION_TTL: i64 = 90 * 86_400;
 pub const SESSION_REFRESH_AFTER: i64 = 86_400;
+pub const SESSION_ABSOLUTE_MAX: i64 = 365 * 86_400;
 const RECENT: i64 = 300;
 // Both steps are stored as session-bound additions. An older server sees a
 // subject that cannot match a session hash, so a rollback rejects unfinished
@@ -133,7 +134,7 @@ impl Call<'_> {
         recent: bool,
         viewer: Option<&V>,
     ) -> Result<(String, String)> {
-        let (id, key, _) = self.session_with_expiry(token, recent, viewer)?;
+        let (id, key, _, _) = self.session_with_expiry(token, recent, viewer)?;
         Ok((id, key))
     }
 
@@ -142,13 +143,13 @@ impl Call<'_> {
         token: &str,
         recent: bool,
         viewer: Option<&V>,
-    ) -> Result<(String, String, i64)> {
+    ) -> Result<(String, String, i64, i64)> {
         if !matches!(token.len(), 64 | 128) || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(UNAUTH);
         }
         let key = self.session_key(token);
-        let (id, expires) = self.verify_session(&key, recent, viewer)?;
-        Ok((id, key, expires))
+        let (id, created_at, expires) = self.verify_session(&key, recent, viewer)?;
+        Ok((id, key, created_at, expires))
     }
 
     pub(super) fn hint_session(&self, cookie: &str) -> Result<(String, String)> {
@@ -216,7 +217,7 @@ impl Call<'_> {
         Ok(self.verify_session(key, recent, None)?.0)
     }
 
-    fn verify_session(&self, key: &str, recent: bool, viewer: Option<&V>) -> Result<(String, i64)> {
+    fn verify_session(&self, key: &str, recent: bool, viewer: Option<&V>) -> Result<(String, i64, i64)> {
         let row=self.db.query(
             "SELECT h.id,h.role,h.generation,s.created_at,s.expires FROM browser_sessions s JOIN passkeys p ON p.id=s.passkey_id
              JOIN membership h ON h.id=p.identity_id JOIN identities i ON i.id=h.id
@@ -232,11 +233,13 @@ impl Call<'_> {
                 return Err(Fault("ACCESS_CHANGED", "Refresh room permissions"));
             }
         }
-        if recent && number(&row["created_at"])? + RECENT <= self.now {
+        let created_at = number(&row["created_at"])?;
+        if recent && created_at + RECENT <= self.now {
             return Err(REAUTH);
         }
         Ok((
             row["id"].as_str().ok_or(DB)?.into(),
+            created_at,
             number(&row["expires"])?,
         ))
     }
@@ -264,7 +267,8 @@ impl Call<'_> {
              FROM browser_sessions s
              JOIN passkeys p ON p.id=s.passkey_id
              WHERE p.identity_id=?2 AND s.expires>?3
-             ORDER BY current DESC,s.created_at DESC,s.hash"
+             ORDER BY current DESC,s.created_at DESC,s.hash
+             LIMIT 100"
         );
         let rows = self.db.query(&sql, json!([session, id, self.now]))?;
         let mut sessions = Vec::with_capacity(rows.len());
@@ -296,10 +300,12 @@ impl Call<'_> {
             return Err(INVALID);
         }
         let rows = self.db.query(
-            "SELECT s.hash FROM browser_sessions s
+            "SELECT s.hash, (s.hash=?1) AS current FROM browser_sessions s
              JOIN passkeys p ON p.id=s.passkey_id
-             WHERE p.identity_id=?1 AND s.expires>?2",
-            json!([id, self.now]),
+             WHERE p.identity_id=?2 AND s.expires>?3
+             ORDER BY current DESC,s.created_at DESC,s.hash
+             LIMIT 100",
+            json!([session, id, self.now]),
         )?;
         let mut matched: Option<String> = None;
         for row in rows {
@@ -875,16 +881,18 @@ impl Call<'_> {
         }
         let mut replaced = false;
         if mode == "login" {
-            // Replace only the protected session previously occupying this
-            // browser's cookie slot. Other devices and passkeys stay valid.
+            // Replace only the prior session (locked or unlocked) previously occupying
+            // this browser's cookie slot. Other devices and passkeys stay valid.
             if let Some(cookie) = c.session.and_then(|s| s.get(..64)) {
+                let cookie_key = self.session_key(cookie);
                 replaced = !self
                     .db
                     .query(
-                        "DELETE FROM browser_sessions WHERE hash IN
-                     (SELECT session_key FROM browser_stream_keys WHERE cookie_key=?)
-                     RETURNING 1 AS deleted",
-                        json!([self.session_key(cookie)]),
+                        "DELETE FROM browser_sessions
+                         WHERE hash=?1
+                            OR hash IN (SELECT session_key FROM browser_stream_keys WHERE cookie_key=?1)
+                         RETURNING 1 AS deleted",
+                        json!([cookie_key]),
                     )?
                     .is_empty();
             }

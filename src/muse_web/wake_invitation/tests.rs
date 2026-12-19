@@ -215,15 +215,19 @@ fn only_explicit_invitation_reuses_a_proven_room_and_revocation_is_individual() 
         )
         .unwrap()["generation"]
         .clone();
+    let cancel_reply = at("cancel new", &|c| c.product_muse_cancel(
+        &p,
+        &session,
+        &json!({"room_id":NEW,"invite_id":pending})
+    ))
+    .unwrap();
+    assert_eq!(cancel_reply.data, json!({"invited":false}));
     assert_eq!(
-        at("cancel new", &|c| c.product_muse_cancel(
-            &p,
-            &session,
-            &json!({"room_id":NEW,"invite_id":pending})
-        ))
-        .unwrap()
-        .data,
-        json!({"invited":false})
+        cancel_reply.presence,
+        Some(live::PresenceEvent::Clear {
+            room_id: Some(NEW.into()),
+            actor_id: AGENT.into(),
+        })
     );
     assert_eq!(
         db.one(

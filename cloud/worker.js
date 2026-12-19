@@ -1032,27 +1032,12 @@ export class Hub extends DurableObject {
           if (!ready) break;
           if (ready.skipped) continue;
           const delivered = await this.#webhookReply(ready.envelope);
-          if (delivered.code === 204 && ready.room_id && ready.agent_id) {
-            try {
-              if (delivered.agentStatus === "idle") {
-                this.#applyPresence(owner_hash, { kind: "clear", room_id: ready.room_id, actor_id: ready.agent_id }, false);
-              } else if (ready.presence_profile) {
-                this.#applyPresence(owner_hash, {
-                  kind: "set",
-                  room_id: ready.room_id,
-                  actor_id: ready.agent_id,
-                  role: "agent",
-                  display_name: ready.presence_profile.display_name,
-                  handle: ready.presence_profile.handle,
-                  ...(ready.presence_profile.agent_type ? { agent_type: ready.presence_profile.agent_type } : {}),
-                  state: delivered.agentStatus,
-                  ttl_ms: 45000,
-                }, false);
-              }
-            } catch { /* ephemeral presence never breaks webhook settlement */ }
-          }
           this.#dispatch(owner_hash, "webhook_settle", {
-            attempt_id: ready.attempt_id, event_id: ready.event_id, retry: delivered.code === 429,
+            attempt_id: ready.attempt_id,
+            event_id: ready.event_id,
+            retry: delivered.code === 429,
+            delivered_ok: delivered.code === 204,
+            ...(delivered.code === 204 ? { agent_status: delivered.agentStatus } : {}),
           });
         }
       })());
@@ -1208,11 +1193,10 @@ export class Hub extends DurableObject {
     this.#prunePresence(now);
     const affected = [];
     if (ev.kind === "set") {
-      const dedupKey = `${ev.room_id}\0${ev.actor_id}\0${ev.state}`;
+      const dedupKey = `${ev.room_id}\0${ev.actor_id}`;
       const list = this.presence.get(ev.room_id) || [];
       const existing = list.find(e => e.id === ev.actor_id);
-      const deduped = existing && existing.state === ev.state &&
-        (now - (this.presenceLastBroadcast.get(dedupKey) ?? -Infinity)) < 1500;
+      const deduped = (now - (this.presenceLastBroadcast.get(dedupKey) ?? -Infinity)) < 1500;
       const entry = {
         id: ev.actor_id,
         role: ev.role,
@@ -1243,9 +1227,7 @@ export class Hub extends DurableObject {
     } else if (ev.kind === "clear") {
       const rooms = ev.room_id ? [ev.room_id] : Array.from(this.presence.keys());
       for (const room of rooms) {
-        for (const k of this.presenceLastBroadcast.keys()) {
-          if (k.startsWith(`${room}\0${ev.actor_id}\0`)) this.presenceLastBroadcast.delete(k);
-        }
+        this.presenceLastBroadcast.delete(`${room}\0${ev.actor_id}`);
         const list = this.presence.get(room);
         if (!list) continue;
         const next = list.filter(e => e.id !== ev.actor_id);

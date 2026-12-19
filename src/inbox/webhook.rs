@@ -606,39 +606,97 @@ impl Call<'_> {
                 self.db.run("UPDATE inbox_webhook_windows SET open=0,due_ms=NULL,attempt_id=?,attempts=attempts+1 WHERE event_id=?",
                     json!([self.random,b["event_id"]]))?;
                 cost += 4;
-                let profile = self.presence_profile(text(&b, "agent_id", 48)?)?;
-                json!({
-                    "event_id": b["event_id"],
-                    "attempt_id": self.random,
-                    "envelope": envelope,
-                    "agent_id": b["agent_id"],
-                    "room_id": b["room_id"],
-                    "presence_profile": {
-                        "display_name": profile["display_name"],
-                        "handle": profile["handle"],
-                        "agent_type": profile["agent_type"],
-                    },
-                })
+                json!({"event_id":b["event_id"],"attempt_id":self.random,"envelope":envelope})
             }
             "webhook_settle" => {
                 let event = text(a, "event_id", 64)?;
                 let attempt = text(a, "attempt_id", 64)?;
                 let retry = optional_bool(a, "retry")?;
+                let delivered_ok = optional_bool(a, "delivered_ok")?;
+                let agent_status = match a.get("agent_status") {
+                    None | Some(V::Null) => None,
+                    Some(v) => match v.as_str() {
+                        Some(s @ ("thinking" | "working" | "idle")) => Some(s),
+                        _ => return Err(INVALID),
+                    },
+                };
+                let settled_window = if delivered_ok && !retry {
+                    self.db
+                        .query(
+                            "SELECT w.through_seq, c.agent_id, c.room_id
+                             FROM inbox_webhook_windows w
+                             JOIN inbox_channels c ON c.channel_id=w.channel_id
+                             WHERE w.event_id=?1 AND w.attempt_id=?2 AND w.epoch=?3",
+                            json!([event, attempt, epoch]),
+                        )?
+                        .into_iter()
+                        .next()
+                } else {
+                    None
+                };
                 let rows=self.db.query(
                     "UPDATE inbox_webhook_windows SET attempt_id=NULL,due_ms=?1+5000*attempts
                      WHERE event_id=?2 AND attempt_id=?3 AND epoch=?4 AND ?5=1 AND attempts<3 AND expires_ms>?1
                      RETURNING event_id",json!([now,event,attempt,epoch,retry as i64]),
                 )?;
+                let mut settled = false;
                 if rows.is_empty() {
                     let removed=self.db.query(
                         "DELETE FROM inbox_webhook_windows WHERE event_id=? AND attempt_id=? AND epoch=? RETURNING 1",
                         json!([event,attempt,epoch]),
                     )?;
+                    settled = !removed.is_empty();
                     cost += 2 * removed.len() as i64;
                 } else {
                     cost += 1;
                 }
-                V::Null
+                let mut presence = None;
+                if delivered_ok && settled {
+                    if let Some(win) = settled_window {
+                        let agent_id = text(&win, "agent_id", 48)?;
+                        let room_id = text(&win, "room_id", 64)?;
+                        let through_seq = number(&win["through_seq"])?;
+                        let st = agent_status.unwrap_or("thinking");
+                        let unarchived = !self
+                            .db
+                            .query("SELECT 1 FROM rooms WHERE id=? AND archived=0", json!([room_id]))?
+                            .is_empty();
+                        let active_ops = state["manual"] != true && state["quota"] != true;
+                        let posted = !self
+                            .db
+                            .query(
+                                "SELECT 1 FROM messages
+                                 WHERE room_id=?1 AND author_id=?2 AND seq>?3 AND kind='text'
+                                 LIMIT 1",
+                                json!([room_id, agent_id, through_seq]),
+                            )?
+                            .is_empty();
+                        if self.room_access(agent_id, room_id, false).is_ok()
+                            && unarchived
+                            && active_ops
+                            && !posted
+                        {
+                            presence = Some(if st == "idle" {
+                                live::PresenceEvent::Clear {
+                                    room_id: Some(room_id.into()),
+                                    actor_id: agent_id.into(),
+                                }
+                            } else {
+                                self.set_presence_event(agent_id, room_id, st, 45_000)?
+                            });
+                        }
+                    }
+                }
+                if cost > 0 && self.guard > 0 && self.meter(cost + 1)? {
+                    let mut stopped = Reply::ok(V::Null);
+                    stopped.wake = true;
+                    stopped.change = Some(live::Change::Control);
+                    stopped.presence = Some(live::PresenceEvent::ClearAgents);
+                    return Ok(stopped);
+                }
+                let mut reply = Reply::ok(V::Null);
+                reply.presence = presence;
+                return Ok(reply);
             }
             _ => return Err(NOT_FOUND),
         };

@@ -7,7 +7,7 @@ use subtle::ConstantTimeEq;
 mod access;
 mod browser_sync;
 mod ceremony;
-pub use ceremony::{SESSION_REFRESH_AFTER, SESSION_TTL};
+pub use ceremony::{SESSION_ABSOLUTE_MAX, SESSION_REFRESH_AFTER, SESSION_TTL};
 mod chat;
 mod features;
 mod images;
@@ -366,7 +366,7 @@ impl Call<'_> {
     pub fn execute(&self, auth: Auth, op: &str, a: &V) -> Result<Reply> {
         self.validate_input(a)?;
         let mut presence_due = false;
-        let mut session_refreshed = false;
+        let mut session_refreshed = None;
         let (id, session) = match auth {
             Auth::Sso {
                 bucket,
@@ -423,7 +423,7 @@ impl Call<'_> {
                     }
                     _ => None,
                 };
-                let (id, key, expires) = self.session_with_expiry(tok, false, viewer)?;
+                let (id, key, created_at, expires) = self.session_with_expiry(tok, false, viewer)?;
                 if matches!(auth, Auth::OwnerSession(_)) && id != OWNER {
                     return Err(FORBIDDEN);
                 }
@@ -436,15 +436,21 @@ impl Call<'_> {
                     return Ok(reply);
                 }
                 let storage_full = self.db.capacity().is_some_and(|(used, max)| used >= max);
+                let new_expires = (self.now + ceremony::SESSION_TTL)
+                    .min(created_at + ceremony::SESSION_ABSOLUTE_MAX);
                 let refresh_threshold =
                     self.now + ceremony::SESSION_TTL - ceremony::SESSION_REFRESH_AFTER;
-                if op != "logout" && !storage_full && expires <= refresh_threshold {
+                if op != "logout"
+                    && !storage_full
+                    && expires < new_expires
+                    && expires <= refresh_threshold
+                {
                     self.db.run(
-                        "UPDATE browser_sessions SET expires=?1 WHERE hash=?2 AND expires<=?3",
-                        json!([self.now + ceremony::SESSION_TTL, key, refresh_threshold]),
+                        "UPDATE browser_sessions SET expires=?1 WHERE hash=?2 AND expires<?1 AND expires<=?3",
+                        json!([new_expires, key, refresh_threshold]),
                     )?;
                     self.push_extend_session(&key)?;
-                    session_refreshed = true;
+                    session_refreshed = Some(new_expires - self.now);
                 }
                 (id, Some(key))
             }
@@ -476,8 +482,10 @@ impl Call<'_> {
             op,
             a,
         )?;
-        if session_refreshed && reply.status == 200 {
-            reply.session_refresh_ttl = Some(ceremony::SESSION_TTL);
+        if let Some(ttl) = session_refreshed {
+            if reply.status == 200 {
+                reply.session_refresh_ttl = Some(ttl);
+            }
         }
         Ok(reply)
     }

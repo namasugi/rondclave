@@ -3,7 +3,8 @@ use rondclave::{
     hash, hex, hmac_sha256,
     live::Change,
     native::{self, Hub},
-    Auth, Call, InboxHost, Reply, Result, Store, INBOX_SCHEMA, SESSION_REFRESH_AFTER, SESSION_TTL,
+    Auth, Call, InboxHost, Reply, Result, Store, INBOX_SCHEMA, SESSION_ABSOLUTE_MAX,
+    SESSION_REFRESH_AFTER, SESSION_TTL,
 };
 use rusqlite::{params, Connection};
 use serde_json::{json, Value as V};
@@ -658,5 +659,182 @@ fn my_sessions_revoke_session_and_revoke_other_sessions() {
     assert_eq!(
         ok(&mut h, Auth::Session(&s1), "revoke_other_sessions", json!({}), t),
         json!({"ok": true, "revoked": 0})
+    );
+}
+
+#[test]
+fn relogin_replaces_unlocked_cookie_slot_caps_at_365d_and_bounds_my_sessions_to_100() {
+    let mut h = hub();
+    h.conn.execute_batch(INBOX_SCHEMA).unwrap();
+    let owner_hash = h.owner_hash.clone();
+    let first = setup_owner(&mut h, NOW);
+    let s1 = first["session"].as_str().unwrap().to_owned();
+    let other = sign_in(&mut h, "owner-key-1", NOW + 1);
+
+    // Attach a push device to s1 to verify re-login revokes it as well.
+    let s1_key = hex(&hmac_sha256(
+        owner_hash.as_bytes(),
+        json!(["browser-session", s1]).to_string().as_bytes(),
+    ));
+    h.conn
+        .execute(
+            "INSERT INTO push_devices(id,actor,passkey_id,last_session,endpoint_hash,sealed,revision,expires)
+             VALUES('d_old','boss','owner-key-1',?,'e_old','s_old','r_old',?)",
+            params![s1_key, NOW + DEVICE_TTL],
+        )
+        .unwrap();
+
+    // M1 part A: re-login presenting unlocked s1 replaces s1 + fires Change::Sessions + wake,
+    // revokes push_devices for s1, while leaving independent `other` valid.
+    let login_proof = proof(
+        &mut h,
+        trusted(Some(&s1)),
+        json!({"mode": "login"}),
+        "owner-key-1",
+        NOW + 10,
+    );
+    let relogin = {
+        let tx = h.conn.unchecked_transaction().unwrap();
+        let store = MeteredStore {
+            db: &tx,
+            used: 1,
+            max: 1_000_000,
+            inbox: Some((NOW + 10) * 1000),
+            push_available: true,
+        };
+        let call_ctx = Call {
+            db: &store,
+            now: NOW + 10,
+            random: &native::random().unwrap(),
+            owner_hash: &owner_hash,
+            guard: 0,
+        };
+        let r = call_ctx
+            .execute(trusted(Some(&s1)), "auth_finish", &login_proof)
+            .unwrap();
+        tx.commit().unwrap();
+        r
+    };
+    assert_eq!(relogin.status, 200);
+    assert!(relogin.wake);
+    assert!(matches!(relogin.change, Some(Change::Sessions)));
+    let s2 = relogin.data["session"].as_str().unwrap().to_owned();
+    assert_ne!(s2, s1);
+
+    assert_eq!(
+        call(&mut h, Auth::Session(&s1), "chat_whoami", json!({}), NOW + 11).status,
+        401
+    );
+    assert_eq!(
+        h.conn
+            .query_row("SELECT COUNT(*) FROM push_devices WHERE id='d_old'", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        call(&mut h, Auth::Session(&other), "chat_whoami", json!({}), NOW + 11).status,
+        200
+    );
+
+    // M1 part B: sliding refresh caps at created_at + SESSION_ABSOLUTE_MAX (365d).
+    let (created_at, _) = session_row(&h, &owner_hash, &s2);
+    assert_eq!(created_at, NOW + 10);
+    let s2_key = hex(&hmac_sha256(
+        owner_hash.as_bytes(),
+        json!(["browser-session", s2]).to_string().as_bytes(),
+    ));
+    let t_near_cap = created_at + SESSION_ABSOLUTE_MAX - 60 * 86_400;
+    let unrefreshed_exp = created_at + SESSION_ABSOLUTE_MAX - 20 * 86_400;
+    h.conn
+        .execute(
+            "UPDATE browser_sessions SET expires=? WHERE hash=?",
+            params![unrefreshed_exp, s2_key],
+        )
+        .unwrap();
+
+    let capped = call(&mut h, Auth::Session(&s2), "chat_whoami", json!({}), t_near_cap);
+    assert_eq!(capped.status, 200);
+    let expected_cap = created_at + SESSION_ABSOLUTE_MAX;
+    assert_eq!(session_row(&h, &owner_hash, &s2), (created_at, expected_cap));
+    assert_eq!(capped.session_refresh_ttl, Some(expected_cap - t_near_cap));
+    assert!(capped.session_refresh_ttl.unwrap() < SESSION_TTL);
+
+    // Once expires == created_at + SESSION_ABSOLUTE_MAX, subsequent calls do NOT extend past ceiling.
+    let changes_before = h.conn.total_changes();
+    let after_cap = call(
+        &mut h,
+        Auth::Session(&s2),
+        "chat_whoami",
+        json!({}),
+        t_near_cap + SESSION_REFRESH_AFTER + 10,
+    );
+    assert_eq!(after_cap.status, 200);
+    assert_eq!(after_cap.session_refresh_ttl, None);
+    assert_eq!(h.conn.total_changes(), changes_before);
+    assert_eq!(session_row(&h, &owner_hash, &s2), (created_at, expected_cap));
+
+    // L4: my_sessions and revoke_session cap scan/output at LIMIT 100 (current first, then newest).
+    for i in 1..=105 {
+        let tok = format!("{i:064x}");
+        let k = hex(&hmac_sha256(
+            owner_hash.as_bytes(),
+            json!(["browser-session", tok]).to_string().as_bytes(),
+        ));
+        h.conn
+            .execute(
+                "INSERT INTO browser_sessions(hash,passkey_id,created_at,expires) VALUES(?,'owner-key-1',?,?)",
+                params![k, NOW + 1000 + i, expected_cap + 1000],
+            )
+            .unwrap();
+    }
+    let list = ok(
+        &mut h,
+        Auth::Session(&s2),
+        "my_sessions",
+        json!({}),
+        t_near_cap + 10,
+    );
+    let sessions = list["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 100);
+    assert_eq!(sessions[0]["current"], true);
+    assert_eq!(sessions[1]["created_at"], NOW + 1000 + 105);
+
+    // Oldest session outside the top-100 window (plus current s2 and `other`) is not scanned.
+    let oldest_key = hex(&hmac_sha256(
+        owner_hash.as_bytes(),
+        json!(["browser-session", format!("{:064x}", 1)])
+            .to_string()
+            .as_bytes(),
+    ));
+    let oldest_handle = hex(&hmac_sha256(
+        owner_hash.as_bytes(),
+        json!(["rclv.session.id.v1", "boss", oldest_key])
+            .to_string()
+            .as_bytes(),
+    ));
+    assert_eq!(
+        call(
+            &mut h,
+            Auth::Session(&s2),
+            "revoke_session",
+            json!({"id": oldest_handle}),
+            t_near_cap + 10
+        )
+        .status,
+        404
+    );
+    let second_id = sessions[1]["id"].as_str().unwrap();
+    assert_eq!(
+        call(
+            &mut h,
+            Auth::Session(&s2),
+            "revoke_session",
+            json!({"id": second_id}),
+            t_near_cap + 10
+        )
+        .status,
+        200
     );
 }
