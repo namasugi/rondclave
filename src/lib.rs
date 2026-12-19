@@ -603,6 +603,7 @@ impl Call<'_> {
             }
             "admin_agents" => self.agent_records()?,
             "admin_add" | "admin_revoke" | "admin_rotate" => self.agent(op,a)?,
+            "admin_delete_agent" => self.delete_agent(a)?,
             "admin_rename" => self.set_agent_name(&id,a,&state,&mut cost)?,
             "admin_set_agent_type" => self.set_agent_type(a,&state,&mut cost)?,
             "admin_archived_rooms" => self.archived_rooms(a)?,
@@ -633,7 +634,7 @@ impl Call<'_> {
                     room_id: Some(text(a, "room_id", 64)?.into()),
                     actor_id: id.clone(),
                 }),
-                "admin_revoke" => Some(live::PresenceEvent::Clear {
+                "admin_revoke" | "admin_delete_agent" => Some(live::PresenceEvent::Clear {
                     room_id: None,
                     actor_id: text(a, "id", 48)?.into(),
                 }),
@@ -709,6 +710,7 @@ impl Call<'_> {
             "admin_rename" if cost > 0 => Some(Change::Profile(text(a, "id", 48)?.into())),
             "admin_set_agent_type" if cost > 0 => Some(Change::Profile(text(a, "id", 48)?.into())),
             "admin_grant" | "admin_member" => Some(Change::Access(text(a, "id", 48)?.into())),
+            "admin_delete_agent" => Some(Change::AgentDeleted(text(a, "id", 48)?.into())),
             "admin_invite"
             | "admin_cancel_invite"
             | "admin_revoke"
@@ -733,6 +735,7 @@ impl Call<'_> {
                 "admin_control" => reply.data["epoch"] != state["epoch"],
                 "admin_revoke"
                 | "admin_rotate"
+                | "admin_delete_agent"
                 | "logout"
                 | "remove_passkey"
                 | "revoke_session"
@@ -940,7 +943,9 @@ impl Call<'_> {
             }
         } else {
             let agent = self.db.one(
-                "SELECT i.id,i.disabled FROM identities i JOIN membership h ON h.id=i.id WHERE i.id=? AND h.role='agent'",
+                "SELECT i.id,i.disabled FROM identities i JOIN membership h ON h.id=i.id
+                 WHERE i.id=? AND h.role='agent'
+                   AND NOT EXISTS (SELECT 1 FROM deleted_agents d WHERE d.agent_id=i.id)",
                 json!([id]),
             )?;
             self.clear_management(id)?;
@@ -968,6 +973,71 @@ impl Call<'_> {
         }
         self.event(&format!("{op}:{id}"))?;
         Ok(json!({"id":id,"token":self.random}))
+    }
+    fn delete_agent(&self, a: &V) -> Result<V> {
+        rooms::fields(a, &["id", "confirm_id"])?;
+        let id = text(a, "id", 48)?;
+        if id == OWNER
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        {
+            return Err(INVALID);
+        }
+        let confirm = text(a, "confirm_id", 48)?;
+        if confirm != id {
+            return Err(INVALID);
+        }
+        let agent = self.db.one(
+            "SELECT i.id, i.disabled,
+                    EXISTS(SELECT 1 FROM deleted_agents d WHERE d.agent_id=i.id) AS deleted
+             FROM identities i JOIN membership h ON h.id=i.id
+             WHERE i.id=? AND h.role='agent'",
+            json!([id]),
+        )?;
+        if agent["deleted"] == 1 {
+            return Err(NOT_FOUND);
+        }
+        if agent["disabled"] != 1 {
+            return Err(CONFLICT);
+        }
+        self.clear_management(id)?;
+        self.retire_room_keys(Some(id), None)?;
+        if self.db.inbox_host().is_some() {
+            self.db
+                .run("DELETE FROM inbox_agents WHERE agent_id=?", json!([id]))?;
+            self.db
+                .run("DELETE FROM inbox_slots WHERE agent_id=?", json!([id]))?;
+            self.db
+                .run("DELETE FROM gadget_pilot_seats WHERE agent_id=?", json!([id]))?;
+            self.db.run(
+                "DELETE FROM muse_wake_room_history WHERE agent_id=?",
+                json!([id]),
+            )?;
+        }
+        self.reset_access(id)?;
+        self.db
+            .run("DELETE FROM agent_types WHERE agent_id=?", json!([id]))?;
+        self.db
+            .run("DELETE FROM avatars WHERE identity_id=?", json!([id]))?;
+        self.db
+            .run("DELETE FROM message_mentions WHERE target_id=?", json!([id]))?;
+        self.db
+            .run("DELETE FROM message_reads WHERE viewer=?", json!([id]))?;
+        self.db.run(
+            "DELETE FROM attachment_uploads WHERE actor=? AND file_id IS NULL",
+            json!([id]),
+        )?;
+        self.db.run(
+            "UPDATE identities SET disabled=1,token_hash=NULL,cursor=0 WHERE id=?",
+            json!([id]),
+        )?;
+        self.db.run(
+            "INSERT INTO deleted_agents(agent_id,deleted_at) VALUES(?,?)",
+            json!([id, self.now]),
+        )?;
+        self.event(&format!("delete_agent:{id}"))?;
+        Ok(json!({"id": id, "deleted": true}))
     }
 }
 

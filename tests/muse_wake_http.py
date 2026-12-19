@@ -128,7 +128,9 @@ def run():
             manage_people(page, method="click")
             participant_page(page,MUSE,"connect",method="click")
             methods = page.locator("#people-connect")
-            expect(methods.locator('a[href="/connectors/muse/service"]')).to_be_visible()
+            expect(methods.locator('#people-muse-open')).to_be_visible()
+            methods.locator('#people-muse-open').click()
+            expect(methods.locator('#people-muse')).to_be_visible()
             expect(methods.locator('a[href^="/connectors/muse/wake/"],[data-connection="muse_wake"]')).to_have_count(0)
             channel=re.search(rb'id="wake-channel-id">([a-f0-9]{64})</code>',owner_page_bytes).group(1).decode()
             assert call("match",key=key,pins=(channel,sha(chat)))=={"matched":True}

@@ -112,7 +112,7 @@ def inspect_modes(page, muse):
         assert post("admin_inbox", {"id": agent})["dispatch_available"] is allowed
         participant_page(page, agent, "inbox")
         expect(page.locator("#inbox-form")).to_be_visible()
-        expect(page.locator('#inbox-mode option[value="notify"]')).to_have_count(int(allowed))
+        expect(page.locator("#inbox-mode option")).to_have_count(2)
     page.goto("about:blank")
 
 

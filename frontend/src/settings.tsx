@@ -227,75 +227,89 @@ function Settings(props: SettingsActions & {
                 <button id="people-revoke-member" type="button" class="quiet danger revoke-member" hidden>{t("participants.revokeMember")}</button>
               </section>
               <section id="people-connect" class="people-pane" hidden>
-                <nav id="people-methods" class="people-rows" aria-label={t("people.connect")}></nav>
+                <div id="people-methods" class="connect-tabs" role="tablist" aria-label={t("people.connect")}></div>
                 <p id="people-methods-empty" class="muted" hidden>{t("agentType.noMethods")}</p>
+                <section id="people-remote" class="connect-panel access-block" role="tabpanel" aria-labelledby="people-remote-open" hidden>
+                  <div id="remote-mcp-keys" class="access-block" hidden>
+                    <p>{t("people.remoteHint")}</p>
+                    <label>{t("remoteMcp.endpoint")}<input id="remote-mcp-url" readonly spellcheck="false" autocomplete="off" /></label>
+                    <select id="remote-mcp-agent" aria-label={t("common.agent")} autocomplete="off" hidden></select>
+                    <div id="remote-mcp-details" class="access-block" hidden>
+                      <label>{t("remoteMcp.scope")}<select id="remote-mcp-profile">
+                        <option value="room">{t("remoteMcp.oneRoom")}</option>
+                        <option value="chat">{t("remoteMcp.chat")}</option>
+                        <option value="inbox">{t("remoteMcp.inbox")}</option>
+                      </select></label>
+                      <p id="remote-mcp-inbox-hint" class="muted" hidden>{t("remoteMcp.inboxUnavailable")}</p>
+                      <div id="remote-mcp-room-options" class="access-block" hidden>
+                        <label>{t("common.room")}<select id="remote-mcp-room" autocomplete="off"></select></label>
+                        <label>{t("permission.room")}<select id="remote-mcp-permission">
+                          <option value="read">{t("permission.read")}</option>
+                          <option value="write">{t("permission.write")}</option>
+                        </select></label>
+                      </div>
+                      <div class="row">
+                        <button id="remote-mcp-issue" type="button">{t("roomKey.issue")}</button>
+                        <button id="remote-mcp-revoke" class="mini danger" type="button" hidden>{t("roomKey.revoke")}</button>
+                        <button id="remote-mcp-copy-instructions" class="mini" type="button">{t("connect.copyAiInstructions")}</button>
+                      </div>
+                    </div>
+                    <p id="remote-mcp-status" role="status"></p>
+                    <p id="remote-mcp-expiry" class="muted" hidden></p>
+                    <div id="remote-mcp-issued" class="card" hidden>
+                      <p>{t("roomKey.oneTime")}</p>
+                      <textarea id="remote-mcp-token" aria-label={t("remoteMcp.key")} readonly rows={3} spellcheck="false" autocomplete="off"></textarea>
+                      <div class="row">
+                        <button id="remote-mcp-copy" type="button">{t("common.copy")}</button>
+                        <button id="remote-mcp-dismiss" type="button">{t("common.close")}</button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+                <section id="people-http" class="connect-panel access-block" role="tabpanel" aria-labelledby="people-http-open" hidden>
+                  <div class="http-scope-toggle" role="group" aria-label={t("remoteMcp.scope")}>
+                    <button id="http-scope-room" type="button" aria-pressed="true" aria-controls="room-api-keys">{t("httpScope.room")}</button>
+                    <button id="http-scope-all" type="button" aria-pressed="false" aria-controls="people-local">{t("httpScope.all")}</button>
+                  </div>
+                  <div id="room-api-keys" class="access-block">
+                    <p>{t("people.httpHint")}</p>
+                    <select id="room-key-agent" aria-label={t("common.agent")} autocomplete="off" hidden></select>
+                    <label>{t("common.room")}<select id="room-key-room" autocomplete="off" disabled></select></label>
+                    <div id="room-key-details" hidden>
+                      <label>{t("permission.room")}<select id="room-key-permission" autocomplete="off">
+                        <option value="read">{t("permission.read")}</option>
+                        <option value="write">{t("permission.write")}</option>
+                      </select></label>
+                      <div class="row">
+                        <button id="room-key-issue" type="button">{t("roomKey.issue")}</button>
+                        <button id="room-key-revoke" class="mini danger" type="button" hidden>{t("roomKey.revoke")}</button>
+                        <button id="room-key-copy-instructions" class="mini" type="button">{t("connect.copyAiInstructions")}</button>
+                      </div>
+                    </div>
+                    <p id="room-key-status" role="status"></p>
+                    <div id="room-key-issued" class="card" hidden>
+                      <p>{t("roomKey.oneTime")}</p>
+                      <textarea id="room-key-token" aria-label={t("roomKey.title")} readonly rows={3} spellcheck="false" autocomplete="off"></textarea>
+                      <div class="row"><button id="room-key-copy" type="button">{t("common.copy")}</button>
+                        <button id="room-key-dismiss" type="button">{t("common.close")}</button></div>
+                    </div>
+                  </div>
+                  <div id="people-local" class="access-block" hidden>
+                    <p>{t("httpScope.allHint")}</p>
+                    <div class="row">
+                      <div id="people-local-actions" class="row"></div>
+                      <button id="local-copy-instructions" class="mini" type="button">{t("connect.copyAiInstructions")}</button>
+                    </div>
+                  </div>
+                </section>
+                <section id="people-muse" class="connect-panel access-block" role="tabpanel" aria-labelledby="people-muse-open" hidden>
+                  <div id="people-muse-mount"></div>
+                </section>
                 <section id="people-legacy-methods" class="access-block" hidden>
                   <h2>{t("agentType.existing")}</h2>
                   <p class="muted">{t("agentType.existingHint")}</p>
                   <div id="people-existing-methods" class="people-rows"></div>
                 </section>
-              </section>
-              <section id="people-remote" class="people-pane" hidden>
-                <div id="remote-mcp-keys" class="access-block" hidden>
-              <p>{t("people.remoteHint")}</p>
-              <label>{t("remoteMcp.endpoint")}<input id="remote-mcp-url" readonly spellcheck="false" autocomplete="off" /></label>
-              <select id="remote-mcp-agent" aria-label={t("common.agent")} autocomplete="off" hidden></select>
-              <div id="remote-mcp-details" class="access-block" hidden>
-                <label>{t("remoteMcp.scope")}<select id="remote-mcp-profile">
-                  <option value="room">{t("remoteMcp.oneRoom")}</option>
-                  <option value="chat">{t("remoteMcp.chat")}</option>
-                  <option value="inbox">{t("remoteMcp.inbox")}</option>
-                </select></label>
-                <div id="remote-mcp-room-options" class="access-block" hidden>
-                  <label>{t("common.room")}<select id="remote-mcp-room" autocomplete="off"></select></label>
-                  <label>{t("permission.room")}<select id="remote-mcp-permission">
-                    <option value="read">{t("permission.read")}</option>
-                    <option value="write">{t("permission.write")}</option>
-                  </select></label>
-                </div>
-                <div class="row">
-                  <button id="remote-mcp-issue" type="button">{t("roomKey.issue")}</button>
-                  <button id="remote-mcp-revoke" class="mini danger" type="button" hidden>{t("roomKey.revoke")}</button>
-                </div>
-              </div>
-              <p id="remote-mcp-status" role="status"></p>
-              <p id="remote-mcp-expiry" class="muted" hidden></p>
-              <div id="remote-mcp-issued" class="card" hidden>
-                <p>{t("roomKey.oneTime")}</p>
-                <textarea id="remote-mcp-token" aria-label={t("remoteMcp.key")} readonly rows={3} spellcheck="false" autocomplete="off"></textarea>
-                <div class="row">
-                  <button id="remote-mcp-copy" type="button">{t("common.copy")}</button>
-                  <button id="remote-mcp-dismiss" type="button">{t("common.close")}</button>
-                </div>
-              </div>
-            </div>
-              </section>
-              <section id="people-http" class="people-pane" hidden>
-                <div id="room-api-keys" class="access-block">
-              <p>{t("people.httpHint")}</p>
-              <select id="room-key-agent" aria-label={t("common.agent")} autocomplete="off" hidden></select>
-              <label>{t("common.room")}<select id="room-key-room" autocomplete="off" disabled></select></label>
-              <div id="room-key-details" hidden>
-                <label>{t("permission.room")}<select id="room-key-permission" autocomplete="off">
-                  <option value="read">{t("permission.read")}</option>
-                  <option value="write">{t("permission.write")}</option>
-                </select></label>
-                <div class="row">
-                  <button id="room-key-issue" type="button">{t("roomKey.issue")}</button>
-                  <button id="room-key-revoke" class="mini danger" type="button" hidden>{t("roomKey.revoke")}</button>
-                </div>
-              </div>
-              <p id="room-key-status" role="status"></p>
-              <div id="room-key-issued" class="card" hidden>
-                <p>{t("roomKey.oneTime")}</p>
-                <textarea id="room-key-token" aria-label={t("roomKey.title")} readonly rows={3} spellcheck="false" autocomplete="off"></textarea>
-                <div class="row"><button id="room-key-copy" type="button">{t("common.copy")}</button>
-                  <button id="room-key-dismiss" type="button">{t("common.close")}</button></div>
-              </div>
-            </div>
-              </section>
-              <section id="people-local" class="people-pane" hidden>
-                <div id="people-local-actions" class="row"></div>
               </section>
               <section id="people-permissions" class="people-pane" hidden>
                 <div id="people-default-permission"></div>
@@ -323,6 +337,7 @@ function Settings(props: SettingsActions & {
                 </section>
               </section>
               <section id="people-inbox" class="people-pane" hidden>
+                <p id="inbox-intro" class="muted">{t("participants.inboxIntro")}</p>
             <section id="agent-inbox" class="access-block" hidden>
               <select id="inbox-agent" aria-label={t("participants.inboxWhichAgent")} autocomplete="off" hidden></select>
               <form id="inbox-form" class="access-block" autocomplete="off" hidden>

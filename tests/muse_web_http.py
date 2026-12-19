@@ -124,7 +124,7 @@ def run():
             assert not status["active"] and not status["bound"]
             spec["expected_version"] = status["version"]
             call("owner/issue", dict(spec, ttl_s=2), want=400)
-            call("owner/issue", dict(spec, ttl_s=2592001), want=400)
+            call("owner/issue", dict(spec, ttl_s=31536001), want=400)
             key = call("owner/issue", spec)["key"]
             assert key.startswith("rm1_") and key != agent
             call("owner/issue", spec, want=409)

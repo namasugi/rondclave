@@ -164,14 +164,20 @@ impl Call<'_> {
                 EXISTS(SELECT 1 FROM inbox_webhooks w WHERE w.agent_id=i.id) AS webhook,
                 EXISTS(SELECT 1 FROM muse_services s WHERE s.agent_id=i.id) AS muse
              FROM identities i JOIN membership h ON h.id=i.id
-             LEFT JOIN agent_types t ON t.agent_id=i.id WHERE h.role='agent' ORDER BY i.id"
+             LEFT JOIN agent_types t ON t.agent_id=i.id
+             WHERE h.role='agent'
+               AND NOT EXISTS (SELECT 1 FROM deleted_agents d WHERE d.agent_id=i.id)
+             ORDER BY i.id"
         } else {
             "SELECT i.id,i.display_name,i.kind,i.disabled,i.created_at,i.last_seen_at,t.agent_type,
                 EXISTS(SELECT 1 FROM agent_management m WHERE m.agent_id=i.id) AS management_enabled,
                 EXISTS(SELECT 1 FROM room_agent_keys k WHERE k.agent_id=i.id) AS room_key,
                 EXISTS(SELECT 1 FROM remote_mcp_keys k WHERE k.agent_id=i.id) AS remote_key
              FROM identities i JOIN membership h ON h.id=i.id
-             LEFT JOIN agent_types t ON t.agent_id=i.id WHERE h.role='agent' ORDER BY i.id"
+             LEFT JOIN agent_types t ON t.agent_id=i.id
+             WHERE h.role='agent'
+               AND NOT EXISTS (SELECT 1 FROM deleted_agents d WHERE d.agent_id=i.id)
+             ORDER BY i.id"
         };
         let mut rows = self.db.query(sql, json!([]))?;
         for row in &mut rows {
@@ -212,7 +218,9 @@ impl Call<'_> {
         self.check_write(OWNER, a, state)?;
         let row = self.db.one(
             "SELECT i.kind,t.agent_type FROM identities i JOIN membership h ON h.id=i.id
-             LEFT JOIN agent_types t ON t.agent_id=i.id WHERE i.id=? AND h.role='agent'",
+             LEFT JOIN agent_types t ON t.agent_id=i.id
+             WHERE i.id=? AND h.role='agent'
+               AND NOT EXISTS (SELECT 1 FROM deleted_agents d WHERE d.agent_id=i.id)",
             json!([id]),
         )?;
         let current = canonical_agent_type(&row);
@@ -251,7 +259,8 @@ impl Call<'_> {
         // Profile edits must not take the credential rotation path.
         let current = self.db.one(
             "SELECT i.display_name FROM identities i JOIN membership h ON i.id=h.id
-             WHERE i.id=? AND h.role='agent'",
+             WHERE i.id=? AND h.role='agent'
+               AND NOT EXISTS (SELECT 1 FROM deleted_agents d WHERE d.agent_id=i.id)",
             json!([id]),
         )?;
         if current["display_name"] != name {

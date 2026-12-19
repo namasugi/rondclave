@@ -96,7 +96,7 @@ def register_regular_ui(page, *, reused):
     assert reply.status==200 and reply.request.header_value("Origin")==e2e.origin
     result=reply.json()
     assert result["wake_registered"] is True and result["reused"] is reused
-    assert type(result["expires"]) is int
+    assert result["expires"] is None
     expect(page.locator("#key-state")).to_have_attribute("data-active","true")
     if reused:
         assert set(result)=={"wake_registered","reused","expires"}

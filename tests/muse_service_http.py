@@ -375,7 +375,7 @@ def exercise(page, rooms, mcp, dots, muse_api, legacy_key, legacy_chat, guest_co
     assert status()["rows"] == []
     initial = status()
     assert not initial["active"]
-    for invalid_ttl in (299, 2_592_001):
+    for invalid_ttl in (299, 31_536_001):
         mutate("issue", ttl_s=invalid_ttl, want=400)
     key = register(snapshot=initial)
     mutate("issue", ttl_s=3600, snapshot=initial, want=409)

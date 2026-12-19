@@ -28,7 +28,9 @@ interface RoomMeta {
 
 interface PinnedMessage {
   seq: number;
+  authorId?: string;
   authorName: string;
+  authorDeleted?: boolean;
   createdAt: string;
   preview: string;
 }
@@ -202,7 +204,13 @@ function RoomInfo(props: RoomInfoActions & {
               {pin => (
                 <li class="pin-item">
                   <button type="button" class="pin-jump" onClick={() => props.jumpPin(pin().seq)}>
-                    <span class="pin-meta"><strong>{pin().authorName}</strong><span>{pinDate(pin().createdAt)}</span></span>
+                    <span class="pin-meta">
+                      <strong>{pin().authorName}</strong>
+                      <Show when={pin().authorDeleted}>
+                        <span class="author-deleted-badge">{t("message.deletedAccount")}</span>
+                      </Show>
+                      <span>{pinDate(pin().createdAt)}</span>
+                    </span>
                     <span class="pin-preview">{pin().preview}</span>
                   </button>
                   <Show when={props.canPin()}>

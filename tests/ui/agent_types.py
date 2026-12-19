@@ -30,9 +30,8 @@ def exercise(page, session):
     expect(q('[data-person-id="looks-like-dots"] .people-agent-type')).to_have_text("未指定")
     participant_page(page,"type-fixture","connect")
     expect(q("#people-http-open")).to_be_visible()
-    expect(q("#people-local-open")).to_be_visible()
     expect(q("#people-remote-open")).to_be_visible() if cloud else expect(q("#people-remote-open")).to_be_hidden()
-    expect(q("#people-muse-method")).to_be_hidden()
+    expect(q("#people-muse-open")).to_be_hidden()
     q("#manage-back").tap()
 
     q(".edit-agent-type").tap()
@@ -45,17 +44,17 @@ def exercise(page, session):
     assert record["kind"]=="muse" and record["agent_type"]=="gemini" and record["configured_connections"]["http"] is True
     assert post("chat_whoami",agent=agent)["id"]=="type-fixture"
     assert post("chat_whoami",agent=key)["room_id"]==room
-    expect(q("#people-inbox-open")).to_be_hidden()
+    expect(q("#people-inbox-open")).to_be_visible() if cloud else expect(q("#people-inbox-open")).to_be_hidden()
     q("#people-connect-open").tap()
-    expect(q("#people-methods [data-connection]")).to_have_count(0)
-    expect(q("#people-methods-empty")).to_be_visible()
-    expect(q("#people-existing-methods #people-http-open")).to_be_visible()
+    expect(q("#people-http-open")).to_be_visible()
+    expect(q("#people-remote-open")).to_be_visible() if cloud else expect(q("#people-remote-open")).to_be_hidden()
+    expect(q("#people-muse-open")).to_be_hidden()
+    expect(q("#people-methods-empty")).to_be_hidden()
     q("#people-http-open").tap()
     choose(page,"#room-key-room","Type test")
     expect(q("#room-key-revoke")).to_be_visible()
-    expect(q("#room-key-issue")).to_be_hidden()
+    expect(q("#room-key-issue")).to_be_visible()
 
-    q("#manage-back").tap()
     q("#manage-back").tap()
     q("#manage-back").tap()
     q("#people-add-open").tap()

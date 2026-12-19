@@ -35,14 +35,14 @@ def configure(page, room, private):
     expect(page.locator("#agent-inbox")).to_be_visible()
     expect(page.locator("#inbox-form")).to_be_visible()
     expect(page.locator("#inbox-mode")).to_have_value("off")
-    expect(page.locator('#inbox-mode option[value="notify"]')).to_have_count(0)
-    page.select_option("#inbox-mode", "poll")
+    expect(page.locator("#inbox-mode option")).to_have_count(2)
+    page.select_option("#inbox-mode", "on")
     expect(page.locator(f'#inbox-rooms input[value="{private}"]')).to_have_count(0)
     page.locator(f'#inbox-rooms input[value="{room}"]').check()
     page.tap("#save-inbox")
     expect(page.locator("#inbox-note")).to_have_text("受信設定を保存しました。")
     settings = post("admin_inbox", {"id": "bot"})
-    assert settings["enabled"] and settings["mode"] == "poll" and settings["rooms"] == [room]
+    assert settings["enabled"] and settings["notifications_on"] and settings["mode"] == "poll" and settings["rooms"] == [room]
     assert not settings["ai_mentions"] and settings["max_per_minute"] == 3
     post("admin_inbox", {"id": "bot", "version": defaults["version"], "enabled": False}, want=409)
     open_sidebar(page)

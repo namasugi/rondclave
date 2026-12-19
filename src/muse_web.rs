@@ -22,9 +22,32 @@ pub(super) struct Target<'a> {
 }
 
 const PREFIX: &str = "rm1_";
-const TTL_MAX: i64 = 30 * 86_400;
+pub(super) const NO_EXPIRY: i64 = 253_402_300_799; // 9999-12-31T23:59:59Z
+const TTL_MAX: i64 = 365 * 86_400;
 const TTL_DEFAULT: i64 = 7 * 86_400;
 const TTL_MIN: i64 = 300;
+
+pub(super) fn expiry_json(expires: &V) -> V {
+    if expires.as_i64() == Some(NO_EXPIRY) {
+        V::Null
+    } else {
+        expires.clone()
+    }
+}
+
+fn parse_expiry(now: i64, a: &V) -> Result<i64> {
+    match a.get("ttl_s") {
+        None => Ok(now + TTL_DEFAULT),
+        Some(V::Null) => Ok(NO_EXPIRY),
+        Some(v) => {
+            let ttl = number(v)?;
+            if !(TTL_MIN..=TTL_MAX).contains(&ttl) {
+                return Err(INVALID);
+            }
+            Ok(now + ttl)
+        }
+    }
+}
 const SCREEN_LOCKED: Fault = Fault("SCREEN_LOCKED", "Verify with the owner passkey");
 const ROLLOUT: Fault = Fault(
     "MUSE_ROLLOUT_PENDING",
@@ -213,7 +236,7 @@ impl Call<'_> {
                     "bound":true,
                     "active":active, "version":revision,
                     "allow_reply":key["permission"]=="write" && scope["permission"]=="write",
-                    "expires":key["expires"],
+                    "expires":expiry_json(&key["expires"]),
                 }),
                 None => json!({"active":false,"bound":false,"version":revision}),
             }));
@@ -245,10 +268,7 @@ impl Call<'_> {
         if !valid_chat(cid) {
             return Err(INVALID);
         }
-        let ttl = a.get("ttl_s").map_or(Ok(TTL_DEFAULT), number)?;
-        if !(TTL_MIN..=TTL_MAX).contains(&ttl) {
-            return Err(INVALID);
-        }
+        let expires = parse_expiry(self.now, a)?;
         let write = a
             .get("allow_reply")
             .map_or(Ok(false), |v| v.as_bool().ok_or(INVALID))?;
@@ -272,7 +292,6 @@ impl Call<'_> {
             "INSERT OR IGNORE INTO muse_web_used_chats(chat_hash,channel_id) VALUES(?,?)",
             json!([chat_hash, channel]),
         )?;
-        let expires = self.now + ttl;
         let key = format!("{PREFIX}{}", self.random);
         self.db.run(
             "INSERT INTO muse_web_bindings(channel_id,chat_hash,key_hash,identity_key,origin,permission,expires)
@@ -282,7 +301,7 @@ impl Call<'_> {
                generation=muse_web_bindings.generation+1",
             json!([channel,chat_hash,hash(&key),scope["token_hash"],origin,if write {"write"} else {"read"},expires]),
         )?;
-        let mut reply = Reply::ok(json!({"key":key,"expires":expires,"allow_reply":write}));
+        let mut reply = Reply::ok(json!({"key":key,"expires":expiry_json(&json!(expires)),"allow_reply":write}));
         if self.guard > 0 && self.meter(6)? {
             reply.change = Some(live::Change::Control);
             reply.wake = true;
@@ -332,7 +351,7 @@ impl Call<'_> {
         )?;
         Ok(json!({
             "id":scope["agent_id"], "room_id":scope["room_id"],
-            "channel_id":scope["channel_id"],"expires":key["expires"],
+            "channel_id":scope["channel_id"],"expires":expiry_json(&key["expires"]),
             "allow_reply":key["permission"]=="write" && scope["permission"]=="write",
         }))
     }
@@ -936,5 +955,19 @@ mod tests {
                 .0,
             "UNAUTHORIZED"
         );
+    }
+
+    #[test]
+    fn parse_expiry_supports_no_expiry_and_365d_finite_max() {
+        let now = 1_800_000_000;
+        assert_eq!(parse_expiry(now, &json!({})).unwrap(), now + TTL_DEFAULT);
+        assert_eq!(parse_expiry(now, &json!({"ttl_s": null})).unwrap(), NO_EXPIRY);
+        assert_eq!(
+            parse_expiry(now, &json!({"ttl_s": 365 * 86_400})).unwrap(),
+            now + 365 * 86_400
+        );
+        assert!(parse_expiry(now, &json!({"ttl_s": 365 * 86_400 + 1})).is_err());
+        assert_eq!(expiry_json(&json!(NO_EXPIRY)), V::Null);
+        assert_eq!(expiry_json(&json!(now + 600)), json!(now + 600));
     }
 }

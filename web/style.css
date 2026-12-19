@@ -1640,6 +1640,9 @@ button.ink-action:focus-visible { outline:var(--toolbar-outline, 2px solid var(-
 #agents #people-revoke-member { min-height:44px; justify-self:start; border:0; margin-top:4px }
 #agents #people-audit-open { color:var(--muted) }
 #people-deck[data-people-sliding] { isolation:isolate; overflow:hidden }
+#people-deck[data-people-sliding-list] { overflow:visible }
+#agents .content:has(> #people-deck[data-people-sliding-list]) { overflow-x:clip }
+#people-profile[data-people-sliding] { position:relative; z-index:1; background:var(--ink) }
 #people-deck[data-people-sliding] > .people-pane[inert] {
   position:absolute; inset-inline:0; background:var(--ink); pointer-events:none; z-index:-1;
 }
@@ -1797,7 +1800,7 @@ button.ink-action:focus-visible { outline:var(--toolbar-outline, 2px solid var(-
   display:grid; gap:3px; min-height:44px; padding:2px 4px; border:0; background:transparent;
   text-align:start; color:var(--text); font-weight:400;
 }
-.pin-meta { display:flex; flex-wrap:wrap; gap:4px 8px; font-size:12px; color:var(--muted) }
+.pin-meta { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; font-size:12px; color:var(--muted) }
 .pin-meta strong { color:var(--text); font-weight:600 }
 .pin-preview {
   display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
@@ -1962,5 +1965,109 @@ button.ink-action:focus-visible { outline:var(--toolbar-outline, 2px solid var(-
   #presence-bar { background:Canvas; color:CanvasText; border-color:CanvasText }
   .ai-read-mark, .presence-item[data-kind="ai"] .presence-icon, .presence-item[data-kind="human"] .presence-icon {
     color:CanvasText;
+  }
+}
+
+/* Deleted AI account indicator */
+.author-deleted-badge {
+  display:inline-flex; align-items:center; flex:none;
+  padding:1px 6px; border-radius:999px;
+  font-size:11px; font-weight:600; line-height:1.35;
+  color:var(--muted); background:var(--paper); border:1px dashed var(--edge);
+}
+.who > .author-deleted-badge { justify-self:start }
+.message.deleted-author .meta strong { color:var(--muted); font-weight:600 }
+.avatar.deleted-account {
+  background:var(--paper); color:var(--muted);
+  border:1px dashed var(--edge); border-radius:var(--seal-radius);
+  rotate:none; transform:none;
+}
+.avatar.deleted-account .icon { width:58%; height:58%; opacity:.75 }
+.message.deleted-author .bubble { border-style:dashed }
+.message.deleted-author:not(.focused) .bubble { background:var(--paper) }
+@media (forced-colors:active) {
+  .author-deleted-badge, .avatar.deleted-account {
+    background:Canvas; color:CanvasText; border-color:CanvasText;
+  }
+}
+
+/* Unified single-page #people-connect tabs & embedded Muse panel */
+.connect-tabs {
+  display:grid; grid-template-columns:repeat(auto-fit, minmax(0, 1fr));
+  gap:6px; padding:4px; border-radius:12px; background:var(--paper);
+}
+#agents .connect-tab {
+  display:flex; align-items:center; justify-content:center; gap:5px;
+  min-width:0; min-height:44px; padding:6px 8px;
+  border:1px solid transparent; border-radius:9px;
+  background:transparent; color:var(--muted);
+  font-size:13px; font-weight:600; line-height:1.25;
+  white-space:normal; text-align:center; overflow-wrap:anywhere;
+}
+#agents .connect-tab[aria-selected="true"] {
+  background:var(--tile); color:var(--text); border-color:var(--line);
+}
+#agents .connect-tab:focus-visible {
+  outline:var(--toolbar-outline, 2px solid var(--accent)); outline-offset:1px;
+}
+.connect-dot {
+  width:7px; height:7px; border-radius:999px; flex:none;
+  background:var(--good);
+}
+.connect-panel { min-width:0 }
+.http-scope-toggle {
+  display:grid; grid-template-columns:repeat(2, minmax(0, 1fr));
+  gap:6px; padding:4px; border-radius:10px; background:var(--paper);
+}
+#agents .http-scope-toggle > button {
+  min-width:0; min-height:44px; padding:6px 8px;
+  border:1px solid transparent; border-radius:8px;
+  background:transparent; color:var(--muted);
+  font-size:12.5px; font-weight:600; line-height:1.25;
+  white-space:normal; text-align:center; overflow-wrap:anywhere;
+}
+#agents .http-scope-toggle > button[aria-pressed="true"] {
+  background:var(--tile); color:var(--text); border-color:var(--line);
+}
+.muse-embedded { display:grid; gap:18px; min-width:0 }
+.muse-embedded section { display:grid; gap:10px; min-width:0 }
+.muse-embedded .heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px }
+.muse-embedded h2 { font-size:15px; margin:0 }
+.muse-embedded .hint, .muse-embedded .expiry, .muse-embedded .notice, .muse-embedded .feedback {
+  margin:0; font-size:13px; color:var(--muted); overflow-wrap:anywhere;
+}
+.muse-embedded [data-error="true"] { color:var(--warning) }
+.muse-embedded .chip {
+  padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600;
+  color:var(--muted); background:var(--paper); border:1px solid var(--line);
+}
+.muse-embedded .chip[data-active="true"] { color:var(--good); border-color:var(--good) }
+.muse-embedded .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px }
+.muse-embedded .actions > button, .muse-embedded .actions > select, .muse-embedded .text-link {
+  min-height:44px;
+}
+.muse-embedded .text-link {
+  display:inline-flex; align-items:center; color:var(--accent); font-size:13px;
+  text-decoration:none; width:fit-content;
+}
+.muse-embedded .callout {
+  display:grid; gap:6px; padding:12px; border-radius:10px;
+  background:var(--paper); border:1px solid var(--line);
+}
+.muse-embedded .callout p { margin:0; font-size:12.5px; color:var(--muted) }
+.muse-embedded .rooms { list-style:none; margin:0; padding:0; display:grid; gap:8px }
+.muse-embedded .rooms li {
+  display:grid; gap:6px; padding:10px; border-radius:10px;
+  background:var(--paper); border:1px solid var(--line); min-width:0;
+}
+.muse-embedded .room-title { font-weight:600; overflow-wrap:anywhere }
+.muse-embedded .room-permission { font-size:12px; color:var(--muted) }
+.muse-embedded .choice { display:flex; align-items:center; gap:8px; min-height:44px }
+.muse-embedded .choice input[type="checkbox"] { width:18px; height:18px; flex:none }
+.muse-embedded form { display:grid; gap:10px; min-width:0 }
+@media (forced-colors:active) {
+  .connect-dot { background:Highlight }
+  #agents .connect-tab[aria-selected="true"], #agents .http-scope-toggle > button[aria-pressed="true"] {
+    border-color:Highlight; color:CanvasText;
   }
 }

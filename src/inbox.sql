@@ -227,3 +227,7 @@ CREATE TABLE IF NOT EXISTS muse_wake_provision_jobs (
   UNIQUE(agent_id,room_id),
   FOREIGN KEY(agent_id,room_id) REFERENCES muse_wake_room_invites(agent_id,room_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS inbox_notification_state (
+  agent_id TEXT PRIMARY KEY REFERENCES inbox_agents(agent_id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
+) WITHOUT ROWID;

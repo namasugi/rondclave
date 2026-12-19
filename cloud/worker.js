@@ -360,6 +360,7 @@ export default {
         const data = await reply.json();
         const target = maintenance === "0" && env.RCLV_MUSE_SERVICE === "1" ? museTarget(env) : null;
         const regular = maintenance === "0" ? museRegularTarget(env) : null;
+        const auto = regular ? museProductConfig(env) : null;
         const targets = wakeAgents(env.INBOX_WAKE_AGENTS);
         const poll = /^v1:([a-z0-9_-]{1,48}):([1-9][0-9]{0,11}):[a-f0-9]{64}$/.exec(env.RCLV_INBOX_MCP ?? "");
         const activePoll = maintenance === "0" && poll && +poll[2] > Date.now()/1000;
@@ -370,7 +371,10 @@ export default {
         if (ttlHeader) outHeaders["X-Rondclave-Session-TTL"] = ttlHeader;
         return Response.json(data.map(agent => ({...agent, connection_host: {
           muse:target?.agent === agent.id,
-          ...(regular?.agent === agent.id && agent.kind === "muse" && agent.disabled === 0 ? {muse_regular:true} : {}),
+          ...(regular?.agent === agent.id && agent.kind === "muse" && agent.disabled === 0 ? {
+            muse_regular:true,
+            ...(auto ? {muse_wake_mode: auto.lazy ? "lazy" : "normal"} : {}),
+          } : {}),
           dots_wake:maintenance === "0" && typeof env.INBOX_WAKE?.fetch === "function" && targets?.includes(agent.id) === true,
           scheduled:!!activePoll && poll[1] === agent.id,
           webhook:maintenance === "0" && typeof env.WEBHOOK_EGRESS?.fetch === "function",
@@ -683,22 +687,30 @@ export class Hub extends DurableObject {
       input.muse_table_target=museProductConfig(this.env);
     const started = Date.now();
     const museWait = input.auth === SERVICE_CLIENT && op === "wait";
-    const remoteWait = input.auth === "remote_mcp" && args?.method === "tools/call" &&
-      args.params?.name === "chat_wait";
-    const abortableWait = remoteWait || museWait || op === "inbox_wait" || input.auth === "room_agent";
+    const remoteCallName = input.auth === "remote_mcp" && args?.method === "tools/call"
+      ? args.params?.name : null;
+    const remoteChatWait = remoteCallName === "chat_wait";
+    const remoteInboxWait = remoteCallName === "inbox_wait";
+    const remoteWait = remoteChatWait || remoteInboxWait;
+    const isInboxWait = op === "inbox_wait" || remoteInboxWait;
+    const remoteInboxArm = remoteCallName === "inbox_claim" || remoteCallName === "inbox_wait" ||
+      remoteCallName === "inbox_close";
+    const abortableWait = remoteWait || museWait || isInboxWait || input.auth === "room_agent";
     if ((remoteWait || museWait) && req.signal.aborted) return fail(499, "DISCONNECTED");
     // An invalid/cross-scope call never enters the wait queue. The Rust
     // transaction still owns authorization, the MCP catalog and response shape.
     const waitData = reply => {
       if (!remoteWait) return reply.data;
+      if (reply.data?.result?.isError || reply.data?.error) return null;
       const payload = reply.data?.result?.content?.[0]?.text;
       try { return payload ? JSON.parse(payload) : null; } catch { return null; }
     };
-    if (op === "inbox_wait") {
+    if (isInboxWait) {
       if (req.signal.aborted) return fail(499, "DISCONNECTED");
       if (this.waiters.size >= 32) return fail(429, "RATE_LIMITED");
-      input.wait_deadline_ms = started + (Number.isInteger(args?.timeout_s) &&
-        args.timeout_s >= 1 && args.timeout_s <= 20 ? args.timeout_s : 20) * 1000;
+      const timeArgs = remoteInboxWait ? args?.params?.arguments : args;
+      input.wait_deadline_ms = started + (Number.isInteger(timeArgs?.timeout_s) &&
+        timeArgs.timeout_s >= 1 && timeArgs.timeout_s <= 20 ? timeArgs.timeout_s : 20) * 1000;
     }
     let reply;
     input.origin = this.env.RCLV_ORIGIN;
@@ -737,6 +749,7 @@ export class Hub extends DurableObject {
     if (uploading) this.purgeAt = uploadAt;
     if (reply.commit && (purging || uploading || this.recheckAlarm ||
         (this.dispatchAvailable && (reply.wake || op === "inbox_claim" || op === "inbox_wait" ||
+         remoteInboxArm ||
          (input.auth === "inbox_mcp" && args.params?.name === "inbox_claim") ||
          ((input.auth === MUSE_CLIENT || input.auth === SERVICE_CLIENT) && op === "pull"))) ||
         (this.humanPush && (reply.wake || reply.human_push)) ||
@@ -750,13 +763,13 @@ export class Hub extends DurableObject {
     let refreshTtl = reply.commit && reply.status === 200 &&
       Number.isSafeInteger(reply.session_refresh_ttl) && reply.session_refresh_ttl > 0
       ? reply.session_refresh_ttl : null;
-    if ((op === "chat_wait" || op === "inbox_wait" || museWait || remoteWait) && reply.status === 200) {
+    if ((op === "chat_wait" || isInboxWait || museWait || remoteWait) && reply.status === 200) {
       const timeArgs = remoteWait ? args?.params?.arguments : args;
       const end = input.wait_deadline_ms ?? (started + Math.min(20, timeArgs?.timeout_s ?? 20) * 1000);
       const epoch = waitData(reply)?.epoch;
       while (reply.status === 200) {
         const data = waitData(reply);
-        if (!data || (op === "inbox_wait" ? data.status !== "waiting" :
+        if (!data || (isInboxWait ? data.status !== "waiting" :
             !Array.isArray(data.messages) || data.messages.length || data.epoch !== epoch)) break;
         const deadline = Math.min(end, data.idle_until_ms ?? end);
         if (Date.now() >= deadline) break;
@@ -788,7 +801,7 @@ export class Hub extends DurableObject {
           refreshTtl = reply.session_refresh_ttl;
         }
         if (reply.wake) for (const wake of this.waiters) wake();
-        if (op === "inbox_wait" && this.dispatchAvailable && reply.commit)
+        if (isInboxWait && this.dispatchAvailable && reply.commit)
           this.ctx.waitUntil(this.#arm(owner_hash));
       }
     }
@@ -873,7 +886,7 @@ export class Hub extends DurableObject {
           peer.close(4001,"wake unavailable");
           continue;
         }
-        next=Math.min(next,plan.data.expires*1000);
+        if (Number.isSafeInteger(plan.data.expires)) next=Math.min(next,plan.data.expires*1000);
         const last={};
         for (const r of plan.data.routes) {
           if (r.event) {
@@ -908,7 +921,7 @@ export class Hub extends DurableObject {
           sock.close(4001,"wake unavailable");
           continue;
         }
-        next = Math.min(next,plan.data.expires*1000);
+        if (Number.isSafeInteger(plan.data.expires)) next = Math.min(next,plan.data.expires*1000);
         const event = plan.data.event;
         if (event && peer.last !== event.batch_id) {
           sock.send(JSON.stringify(event));

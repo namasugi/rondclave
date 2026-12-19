@@ -26,8 +26,10 @@ JOIN inbox_agents i ON i.agent_id=c.agent_id AND i.mode='poll'
 JOIN inbox_webhooks g ON g.agent_id=c.agent_id AND g.generation=w.generation AND g.verified=1
 JOIN inbox_webhook_channels approved ON approved.channel_id=c.channel_id AND approved.generation=g.generation
 JOIN room_access a ON a.viewer=c.agent_id AND a.room_id=c.room_id AND a.role='agent'
+LEFT JOIN inbox_notification_state ns ON ns.agent_id=c.agent_id
 LEFT JOIN recent s ON s.agent_id=c.agent_id AND s.pos=i.max_per_minute
 WHERE w.epoch=?2 AND w.expires_ms>?3 AND w.due_ms IS NOT NULL
+AND COALESCE(ns.enabled,1)=1
 AND w.first_seq>MAX(a.since_seq,g.after_seq,approved.after_seq)
 AND NOT EXISTS(SELECT 1 FROM inbox_webhook_windows p
  WHERE p.channel_id=w.channel_id AND p.generation=w.generation AND p.epoch=w.epoch
@@ -324,9 +326,12 @@ impl Call<'_> {
             },
         )?;
         let agent=self.db.one(
-            "SELECT g.mode,EXISTS(SELECT 1 FROM inbox_channels c WHERE c.agent_id=h.id) AS subscribed
-            FROM membership h JOIN identities i ON i.id=h.id LEFT JOIN inbox_agents g ON g.agent_id=h.id
-            WHERE h.id=? AND h.role='agent' AND i.disabled=0",json!([id]),
+            "SELECT g.mode,ns.enabled AS notify_enabled,
+                    EXISTS(SELECT 1 FROM inbox_channels c WHERE c.agent_id=h.id) AS subscribed
+             FROM membership h JOIN identities i ON i.id=h.id
+             LEFT JOIN inbox_agents g ON g.agent_id=h.id
+             LEFT JOIN inbox_notification_state ns ON ns.agent_id=h.id
+             WHERE h.id=? AND h.role='agent' AND i.disabled=0",json!([id]),
         )?;
         let existing = self
             .db
@@ -336,11 +341,16 @@ impl Call<'_> {
             .unwrap_or(V::Null);
         let options = self.webhook_rooms(id, &existing["generation"])?;
         if action == "get" {
+            let notifications_on = agent["subscribed"] == 1
+                && (agent["mode"] == "notify"
+                    || agent["notify_enabled"].as_i64() == Some(1)
+                    || (agent["notify_enabled"].is_null() && existing.is_object()));
             return Ok(
                 json!({"available":host.webhook_available,"origin":existing["receiver_origin"],
                     "generation":existing["generation"],"compatible":agent["mode"]=="poll" && agent["subscribed"]==1,
                     "verified":existing["verified"]==1,"scope":self.scope_revision(&existing,&options),
                     "agent_kind":existing["agent_kind"],
+                    "paused":existing.is_object() && !notifications_on,
                     "rooms":options.iter().map(|r|json!({"id":r["room_id"],"name":r["name"],"approved":r["approved"]==1})).collect::<Vec<_>>()
                 }),
             );
@@ -357,6 +367,13 @@ impl Call<'_> {
                 self.db
                     .run("DELETE FROM inbox_webhooks WHERE agent_id=?", json!([id]))?;
                 *cost += 2;
+                if agent["mode"] == "poll" {
+                    let cleared = self.db.query(
+                        "DELETE FROM inbox_notification_state WHERE agent_id=? AND enabled=1 RETURNING 1",
+                        json!([id]),
+                    )?;
+                    *cost += cleared.len() as i64;
+                }
             }
             return Ok(json!({"ok":true}));
         }

@@ -112,10 +112,15 @@ export async function passkey(
   return lock ? checked.screen_key : "";
 }
 
-export function ExpiryOptions(props: {hour: string; day: string; week: string; selected: string}) {
+export function ExpiryOptions(props: {
+  hour: string; day: string; week: string; month: string; halfYear: string; noExpiry: string; selected: string;
+}) {
   return <>
     <option value="3600" selected={props.selected === "3600"}>{props.hour}</option>
     <option value="86400" selected={props.selected === "86400"}>{props.day}</option>
     <option value="604800" selected={props.selected === "604800"}>{props.week}</option>
+    <option value="2592000" selected={props.selected === "2592000"}>{props.month}</option>
+    <option value="15552000" selected={props.selected === "15552000"}>{props.halfYear}</option>
+    <option value="none" selected={props.selected === "none"}>{props.noExpiry}</option>
   </>;
 }

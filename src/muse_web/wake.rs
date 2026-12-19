@@ -184,7 +184,7 @@ ORDER BY b.through_seq DESC LIMIT 1",
                 "type":"inbox.ready","agent_id":scope.agent,"channel_id":route["channel_id"],"batch_id":p["batch_id"]
             }));
             return Ok(Reply::ok(
-                json!({"generation":route["wake_generation"],"expires":route["expires"],
+                json!({"generation":route["wake_generation"],"expires":expiry_json(&route["expires"]),
                 "ready_ms":ready,"event":event}),
             ));
         }

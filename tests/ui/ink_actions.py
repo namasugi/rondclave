@@ -96,8 +96,7 @@ def exercise(page, session):
         band.screenshot(path=str(Path(captures)/f'{page.context.browser.version}-identity.png'))
     q('#people-http-open').tap()
     expect(q('#people-http')).to_be_visible()
-    same_band("テーブル限定のAPIキー")
-    q('#manage-back').tap(); same_band('接続')
+    same_band('接続')
     q('#manage-back').tap(); expect(edit).to_be_visible()
     q('#people-permissions-open').tap(); same_band('権限')
     choose(page,'#grant-room','非公開・Fixture')
@@ -108,7 +107,7 @@ def exercise(page, session):
     q('#people-inbox-open').tap(); same_band('新着通知')
     expect(q('#inbox-form')).to_be_visible()
     icon_action(q('#save-inbox'),'受信設定を保存','confirm')
-    choose(page,'#inbox-mode','AIが確認')
+    choose(page,'#inbox-mode','通知する')
     q(f'#inbox-rooms input[value="{room}"]').check()
     with page.expect_response('**/api/admin_inbox') as update:
         q('#save-inbox').tap()

@@ -430,7 +430,7 @@ impl Call<'_> {
             return Err(UNAUTH);
         }
         Ok(Reply::ok(
-            json!({"generation":install["generation"],"expires":active["expires"],"routes":routes}),
+            json!({"generation":install["generation"],"expires":expiry_json(&active["expires"]),"routes":routes}),
         ))
     }
 

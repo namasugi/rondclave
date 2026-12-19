@@ -12,10 +12,14 @@ function applyLocale() {
 addEventListener("storage", event => { if (event.key === localeKey || event.key === null) applyLocale(); });
 addEventListener("languagechange", applyLocale);
 
-export function msg(key: keyof typeof messages, values: Readonly<Record<string, string>> = {}) {
-  const content = messages[key][column[locale()]] ?? messages[key][0];
+export function msgFor(lang: Locale, key: keyof typeof messages, values: Readonly<Record<string, string>> = {}) {
+  const content = messages[key][column[lang]] ?? messages[key][0];
   return content.replace(/\{([A-Za-z][\w]*)\}/g, (match, name: string) =>
     Object.hasOwn(values, name) ? values[name] : match);
+}
+
+export function msg(key: keyof typeof messages, values: Readonly<Record<string, string>> = {}) {
+  return msgFor(locale(), key, values);
 }
 
 // Keep the platform select enhancement shared with the main app; only the

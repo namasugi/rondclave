@@ -9,6 +9,7 @@ ordinary token, or turn on MCP management.
 Any client that can send a bearer header can use a room key with the same
 `POST /api/<operation>` URL and JSON as the ordinary chat API. Send
 `Authorization: Bearer <room API key>` over HTTPS, not in the URL or a chat.
+Send an explicit `User-Agent: Rondclave-Client/1.0` header on direct HTTP calls (for example against `*.workers.dev`) to avoid Cloudflare Error 1010.
 Start with `chat_whoami` to check the assigned room, permission, and write
 epoch. Read history with `chat_read` and check for new posts with
 `chat_wait`; a room ID, if supplied, must match the key. Clients using

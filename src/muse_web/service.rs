@@ -103,7 +103,7 @@ impl Call<'_> {
         })).collect();
         Ok(
             json!({"agent_id":target.agent,"agent_name":account["display_name"].as_str().unwrap_or(target.agent),
-            "active":active,"registered":registered,"expires":account["expires"],
+            "active":active,"registered":registered,"expires":expiry_json(&account["expires"]),
             "version":revision,"readiness":readiness,"rows":visible,"has_more":rows.len()>128}),
         )
     }
@@ -171,11 +171,7 @@ impl Call<'_> {
                     _ => return Err(CONFLICT),
                 }
                 self.check_write(agent, &json!({"epoch":state["epoch"]}), &state)?;
-                let ttl = a.get("ttl_s").map_or(Ok(TTL_DEFAULT), number)?;
-                if !(TTL_MIN..=TTL_MAX).contains(&ttl) {
-                    return Err(INVALID);
-                }
-                let expires = self.now + ttl;
+                let expires = parse_expiry(self.now, a)?;
                 let key = format!(
                     "{SERVICE_PREFIX}{}",
                     sign(self.random, json!(["muse-service-key/v2", origin, agent]))
@@ -188,7 +184,7 @@ impl Call<'_> {
                     revision=excluded.revision",json!([agent,hash(&key),origin,target.room,expires,revision]))?;
                 cost = 6;
                 let fresh = self.service_status(target, origin, &state["epoch"])?;
-                json!({"key":key,"expires":expires,"version":fresh["version"]})
+                json!({"key":key,"expires":expiry_json(&json!(expires)),"version":fresh["version"]})
             }
             "bind" | "unbind" => {
                 if current["registered"] != true || current["readiness"] == "scope_changed" {
@@ -400,14 +396,24 @@ impl Call<'_> {
         if previous["version"] != a["expected_version"] {
             return Err(CONFLICT);
         }
-        let ttl = a.get("ttl_s").map_or(Ok(TTL_DEFAULT), number)?;
-        if !(TTL_MIN..=TTL_MAX).contains(&ttl) {
-            return Err(INVALID);
-        }
+        let expires = parse_expiry(self.now, a)?;
         if previous["active"] == true {
+            let has_ttl = a.get("ttl_s").is_some();
+            if has_ttl {
+                let revision = sign(self.random, json!(["service-settings", target.agent]));
+                self.db.run(
+                    "UPDATE muse_services SET expires=?,revision=? WHERE agent_id=?",
+                    json!([expires, revision, target.agent]),
+                )?;
+            }
             self.product_muse_install(scope, session)?;
+            let out_expires = if has_ttl {
+                expiry_json(&json!(expires))
+            } else {
+                expiry_json(&previous["expires"])
+            };
             return Ok(Reply::ok(
-                json!({"wake_registered":true,"reused":true,"expires":previous["expires"]}),
+                json!({"wake_registered":true,"reused":true,"expires":out_expires}),
             ));
         }
         // The existing protected key issue and wake registration share the

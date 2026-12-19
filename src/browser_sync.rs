@@ -146,8 +146,16 @@ impl Call<'_> {
         }
         let available = if !tracked.is_empty() {
             self.db.query(
-                "SELECT m.seq,m.kind,m.room_id,m.edited_at FROM json_each(?1) j CROSS JOIN messages m ON m.seq=j.value
-                 JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq WHERE a.viewer=?2",
+                "SELECT m.seq,m.kind,m.room_id,m.edited_at,m.author_id,
+                        EXISTS(SELECT 1 FROM deleted_agents da WHERE da.agent_id=m.author_id) AS author_deleted,
+                        CASE WHEN ref.seq IS NOT NULL AND ref.kind='text' AND ref.room_id=m.room_id AND ref.seq>a.since_seq
+                             THEN ref.author_id END AS ref_author_id,
+                        EXISTS(SELECT 1 FROM deleted_agents da WHERE da.agent_id=ref.author_id) AS ref_deleted
+                 FROM json_each(?1) j CROSS JOIN messages m ON m.seq=j.value
+                 JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq
+                 LEFT JOIN message_features x ON m.kind='text' AND x.seq=m.seq
+                 LEFT JOIN messages ref ON m.kind='text' AND ref.seq=COALESCE(m.reply_to,x.quote_of)
+                 WHERE a.viewer=?2",
                 json!([json!(tracked).to_string(), id]),
             )?
         } else {
@@ -171,6 +179,24 @@ impl Call<'_> {
         }
         if !edits.is_empty() {
             output["edits"] = V::Object(edits);
+        }
+        let mut deleted_agents = BTreeSet::new();
+        for row in &available {
+            if row["kind"] != "deleted" {
+                if row["author_deleted"] == 1 {
+                    if let Some(author_id) = row["author_id"].as_str() {
+                        deleted_agents.insert(author_id.to_owned());
+                    }
+                }
+                if row["ref_deleted"] == 1 {
+                    if let Some(ref_author_id) = row["ref_author_id"].as_str() {
+                        deleted_agents.insert(ref_author_id.to_owned());
+                    }
+                }
+            }
+        }
+        if !deleted_agents.is_empty() {
+            output["deleted_agents"] = json!(deleted_agents);
         }
         let mut observed = BTreeSet::new();
         if let Some(room_id) = room.filter(|_| archive.is_none()) {

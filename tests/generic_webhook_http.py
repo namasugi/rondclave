@@ -135,7 +135,7 @@ def run():
                 agent = e2e.post("admin_add", {"id": "bot", "display_name": "Sample AI"})["token"]
                 for accessible in [room, outside]:
                     e2e.post("admin_grant", {"id": "bot", "room_id": accessible, "permission": "read"})
-                e2e.post("admin_inbox", {"id": "bot", "enabled": True, "rooms": [room], "mode": "poll"})
+                e2e.post("admin_inbox", {"id": "bot", "notify": True, "rooms": [room]})
                 old = send(room, "before activation")
                 admin = lambda args=None, **params: e2e.post("admin_webhook", {"id": "bot", **(args or {})}, **params)
                 assert admin({"action": "get"}, agent=agent, want=403)["error"]["code"] == "FORBIDDEN"

@@ -8,11 +8,13 @@ macro_rules! msg_cols {
     () => {
         "m.seq,m.room_id,m.kind,m.body,m.reply_to,m.created_at,m.edited_at,
     i.id AS author_id,i.handle AS author_handle,i.display_name,i.kind AS author_kind,h.role AS author_role,
+    EXISTS(SELECT 1 FROM deleted_agents da WHERE da.agent_id=m.author_id) AS author_deleted,
     x.quote_of,x.mentions_json,x.files_json,r.reactions_json,
     (SELECT handles_json FROM message_handles WHERE seq=x.seq) AS handles_json,
     ref.seq AS ref_seq,ref.kind AS ref_kind,substr(ref.body,1,241) AS ref_body,
     ref.author_id AS ref_id,writer.display_name AS ref_name,writer.handle AS ref_handle,
-    quoted.role AS ref_role"
+    quoted.role AS ref_role,
+    EXISTS(SELECT 1 FROM deleted_agents da WHERE da.agent_id=ref.author_id) AS ref_deleted"
     };
 }
 macro_rules! msg_from {
@@ -60,7 +62,11 @@ pub(super) fn message(mut v: V) -> Result<V> {
             let body = chars.by_ref().take(240).collect::<String>();
             (body, chars.next().is_some())
         };
-        let mut reference = json!({"seq":v["ref_seq"].take(),"author":{"id":v["ref_id"].take(),"handle":v["ref_handle"].take(),"display_name":v["ref_name"].take(),"role":v["ref_role"].take()},
+        let mut ref_author = json!({"id":v["ref_id"].take(),"handle":v["ref_handle"].take(),"display_name":v["ref_name"].take(),"role":v["ref_role"].take()});
+        if v["ref_deleted"] == 1 {
+            ref_author["deleted"] = json!(true);
+        }
+        let mut reference = json!({"seq":v["ref_seq"].take(),"author":ref_author,
             "body":body,"truncated":truncated});
         if v["ref_kind"] == "deleted" {
             reference["deleted"] = json!(true);
@@ -84,6 +90,10 @@ pub(super) fn message(mut v: V) -> Result<V> {
     let edited_at = v["edited_at"].as_i64();
     let handles = v["handles_json"].take();
     let kind = v["kind"].take();
+    let mut author = json!({"id":v["author_id"].take(),"handle":v["author_handle"].take(),"display_name":v["display_name"].take(),"kind":v["author_kind"].take(),"role":v["author_role"].take()});
+    if v["author_deleted"] == 1 {
+        author["deleted"] = json!(true);
+    }
     let mut result = json!({
         "seq":v["seq"].take(),"room_id":v["room_id"].take(),"kind":kind,"body":v["body"].take(),
         "reply_to":reply_to,
@@ -92,7 +102,7 @@ pub(super) fn message(mut v: V) -> Result<V> {
         "attachments":attachments,
         "reactions":reactions,
         "created_at":created_at,
-        "author":{"id":v["author_id"].take(),"handle":v["author_handle"].take(),"display_name":v["display_name"].take(),"kind":v["author_kind"].take(),"role":v["author_role"].take()}
+        "author":author
     });
     if result["kind"] != "deleted" {
         if let Some(ts) = edited_at {

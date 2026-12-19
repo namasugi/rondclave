@@ -324,10 +324,18 @@ CREATE TABLE IF NOT EXISTS message_mentions (
   PRIMARY KEY(target_id,seq)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS message_mentions_seq ON message_mentions(seq);
+CREATE TABLE IF NOT EXISTS deleted_agents (
+  agent_id TEXT PRIMARY KEY REFERENCES identities(id),
+  deleted_at INTEGER NOT NULL
+) WITHOUT ROWID;
+UPDATE identities SET disabled=1,token_hash=NULL
+ WHERE id IN (SELECT agent_id FROM deleted_agents)
+   AND (disabled=0 OR token_hash IS NOT NULL);
 INSERT OR IGNORE INTO message_mentions(target_id,seq)
   SELECT j.value,f.seq FROM message_features f
   JOIN messages m ON m.seq=f.seq AND m.kind='text'
   JOIN json_each(f.mentions_json) j
   JOIN membership h ON h.id=j.value
   WHERE f.mentions_json<>'[]'
-    AND f.seq>COALESCE((SELECT MAX(seq) FROM message_mentions),0);
+    AND f.seq>COALESCE((SELECT MAX(seq) FROM message_mentions),0)
+    AND NOT EXISTS (SELECT 1 FROM deleted_agents d WHERE d.agent_id=j.value);

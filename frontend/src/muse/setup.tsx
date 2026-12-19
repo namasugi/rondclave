@@ -7,7 +7,7 @@ import { locale, msg } from "./copy";
 
 type Scope = {agent_id: string; room_id: string};
 type ScopeRow = Scope & {agent_name: string; room_name: string; permission: "read" | "write"};
-type Link = {version: string; expires?: number; active: boolean; bound: boolean};
+type Link = {version: string; expires?: number | null; active: boolean; bound: boolean};
 type Readiness = keyof typeof readinessHelp | "ready";
 
 const base = "/connectors/muse/v1/owner/";
@@ -132,6 +132,8 @@ function Setup() {
           .format(new Date((next.expires || 0) * 1_000));
         if (!next.active && next.bound) {
           note(msg("legacyInactive"));
+        } else if (next.active && next.expires === null) {
+          note(msg("expires") + ": " + msg("noExpiryValue"));
         } else {
           note(next.active ? msg("expiresAt", {date: until}) : msg("verified"));
         }
@@ -214,7 +216,8 @@ function Setup() {
       return;
     }
     const same = selection;
-    const args = {...scope(active), chat_id: id, ttl_s: Number(ttl()),
+    const ttl_s = ttl() === "none" ? null : Number(ttl());
+    const args = {...scope(active), chat_id: id, ttl_s,
       expected_version: existing.version, allow_reply: active.permission === "write" && reply()};
     if (existing.active && !window.confirm(msg("legacyReplaceConfirm"))) return;
     clearKey();
@@ -313,7 +316,8 @@ function Setup() {
         value={chat()} onInput={event => { setChat(event.currentTarget.value); changedInput(); }}/>
       <label for="expiry">{msg("keyValidity")}</label>
       <select id="expiry" disabled={busy() || !selected()} onInput={event => { setTtl(event.currentTarget.value); changedInput(); }}>
-        <ExpiryOptions hour={msg("hour")} day={msg("day")} week={msg("week")} selected={ttl()}/>
+        <ExpiryOptions hour={msg("hour")} day={msg("day")} week={msg("week")}
+          month={msg("month")} halfYear={msg("halfYear")} noExpiry={msg("noExpiry")} selected={ttl()}/>
       </select>
       <label class="check"><input type="checkbox" id="reply" disabled={busy() || selected()?.permission !== "write"}
         checked={reply()} onInput={event => { setReply(event.currentTarget.checked); changedInput(); }}/>

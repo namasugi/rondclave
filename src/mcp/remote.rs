@@ -75,6 +75,38 @@ fn room_tools(writable: bool) -> &'static [V] {
     })
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+fn remote_inbox_tools() -> &'static [V] {
+    use std::sync::OnceLock;
+    static TOOLS: OnceLock<Vec<V>> = OnceLock::new();
+    TOOLS.get_or_init(|| {
+        let mut tools = catalog(true);
+        tools.retain(|t| {
+            matches!(
+                t["name"].as_str(),
+                Some(
+                    "chat_whoami"
+                        | "chat_presence"
+                        | "inbox_claim"
+                        | "inbox_page"
+                        | "inbox_finish"
+                        | "inbox_wait"
+                        | "inbox_close"
+                )
+            )
+        });
+        for t in &mut tools {
+            let name = t["name"].as_str().unwrap_or_default();
+            t["annotations"] = match name {
+                "chat_whoami" => json!({"readOnlyHint": true}),
+                "inbox_finish" => json!({"readOnlyHint": false, "destructiveHint": true}),
+                _ => json!({"readOnlyHint": false}),
+            };
+        }
+        tools
+    })
+}
+
 impl Call<'_> {
     fn remote_edge_generation(&self, id: &str) -> String {
         sign(
@@ -88,9 +120,60 @@ impl Call<'_> {
             "SELECT EXISTS(SELECT 1 FROM inbox_agents g JOIN inbox_channels c ON c.agent_id=g.agent_id
               JOIN room_access a ON a.viewer=g.agent_id AND a.room_id=c.room_id
               JOIN rooms r ON r.id=c.room_id AND r.archived=0
-              WHERE g.agent_id=? AND g.mode='poll' AND a.role='agent') AS allowed",
+              WHERE g.agent_id=? AND g.mode IN ('poll','notify') AND a.role='agent') AS allowed",
             json!([id]),
         )?["allowed"] == 1)
+    }
+
+    fn remote_inbox_eligible(&self, id: &str) -> Result<bool> {
+        if self.remote_inbox_allowed(id)? {
+            return Ok(true);
+        }
+        Ok(self.db.one(
+            "SELECT EXISTS(SELECT 1 FROM room_access a
+              JOIN rooms r ON r.id=a.room_id AND r.archived=0
+              WHERE a.viewer=? AND a.role='agent') AS allowed",
+            json!([id]),
+        )?["allowed"] == 1)
+    }
+
+    fn ensure_silent_inbox(&self, id: &str, cost: &mut i64) -> Result<()> {
+        if self.remote_inbox_allowed(id)? {
+            return Ok(());
+        }
+        let rooms = self.db.query(
+            "SELECT a.room_id FROM room_access a
+             JOIN rooms r ON r.id=a.room_id AND r.archived=0
+             WHERE a.viewer=? AND a.role='agent'
+             ORDER BY a.room_id LIMIT 128",
+            json!([id]),
+        )?;
+        if rooms.is_empty() {
+            return Err(FORBIDDEN);
+        }
+        let revision = sign(self.random, json!(["inbox-auto", id]));
+        self.db.run(
+            "INSERT INTO inbox_agents(agent_id,revision,ai_mentions,mode,max_per_minute)
+             VALUES(?,?,0,'poll',3)
+             ON CONFLICT(agent_id) DO UPDATE SET revision=excluded.revision,mode='poll'",
+            json!([id, revision]),
+        )?;
+        self.db.run(
+            "INSERT INTO inbox_notification_state(agent_id,enabled) VALUES(?,0)
+             ON CONFLICT(agent_id) DO UPDATE SET enabled=0",
+            json!([id]),
+        )?;
+        *cost += 3;
+        for row in rooms {
+            let room_id = text(&row, "room_id", 64)?;
+            let channel = sign(self.random, json!(["inbox-channel", id, room_id]));
+            let inserted = self.db.query(
+                "INSERT OR IGNORE INTO inbox_channels(channel_id,agent_id,room_id) VALUES(?,?,?) RETURNING 1",
+                json!([channel, id, room_id]),
+            )?;
+            *cost += 4 * inserted.len() as i64;
+        }
+        Ok(())
     }
 
     fn remote_room_grant(&self, id: &str, room: &str) -> Result<Option<V>> {
@@ -161,7 +244,7 @@ impl Call<'_> {
                 row.insert("active".into(), json!(active));
             }
             return Ok(
-                json!({"id":id,"key":visible,"inbox_available":self.remote_inbox_allowed(id)?}),
+                json!({"id":id,"key":visible,"inbox_available":self.remote_inbox_eligible(id)?}),
             );
         }
         if !input
@@ -209,12 +292,15 @@ impl Call<'_> {
             )
         } else {
             fields(input, &["id", "profile", "expected_key_id"])?;
-            if profile == Profile::Inbox && !self.remote_inbox_allowed(id)? {
+            if profile == Profile::Inbox && !self.remote_inbox_eligible(id)? {
                 return Err(FORBIDDEN);
             }
             (V::Null, V::Null, V::Null, 0)
         };
         self.check_write(OWNER, input, state)?;
+        if profile == Profile::Inbox {
+            self.ensure_silent_inbox(id, cost)?;
+        }
         // The signed random nonce lets the edge reject forged keys before
         // reading a large MCP body or consuming a Durable Object request.
         // The Hub still authenticates the hash and grants on every call.
@@ -264,13 +350,22 @@ impl Call<'_> {
         let profile = Profile::identify(&key["profile"])?;
         let context = self.remote_eligible(id, &key, profile)?.ok_or(UNAUTH)?;
         let write = key["permission"] == "write";
-        let schema = match profile {
-            Profile::Room => room_tools(write),
-            Profile::Chat => chat_tools(),
-            Profile::Inbox => poll::polling_tools(),
+        let (schema, instructions) = match profile {
+            Profile::Room => (
+                room_tools(write),
+                format!("{ROOM_INSTRUCTIONS}{REMOTE_UA_HINT}{SAFETY}"),
+            ),
+            Profile::Chat => (
+                chat_tools(),
+                format!("{CHAT_INSTRUCTIONS}{REMOTE_UA_HINT}{SAFETY}"),
+            ),
+            Profile::Inbox => (
+                remote_inbox_tools(),
+                format!("{INBOX_INSTRUCTIONS}{REMOTE_UA_HINT}{SAFETY}"),
+            ),
         };
         let mut result = Ok(Reply::ok(V::Null));
-        let frame = dispatch_with(schema, req, |name, args| {
+        let frame = dispatch_with_instructions(schema, req, &instructions, |name, args| {
             result = if profile == Profile::Room {
                 (|| {
                     self.room_key_dispatch(
@@ -280,6 +375,34 @@ impl Call<'_> {
                             namespace: ReplayNamespace::RoomKey(text(&key, "key_id", 64)?),
                             after: number(&key["after_seq"])?.max(number(&context["since_seq"])?),
                             actions: write,
+                        },
+                        name,
+                        args,
+                    )
+                })()
+            } else if profile == Profile::Inbox && name == "chat_presence" {
+                (|| {
+                    let room_id = text(args, "room_id", 64)?;
+                    let subscribed = !self
+                        .db
+                        .query(
+                            "SELECT 1 FROM inbox_channels c
+                             JOIN rooms r ON r.id=c.room_id AND r.archived=0
+                             WHERE c.agent_id=?1 AND c.room_id=?2",
+                            json!([id, room_id]),
+                        )?
+                        .is_empty();
+                    if !subscribed {
+                        return Err(NOT_FOUND);
+                    }
+                    self.execute_as(
+                        Actor {
+                            id: id.into(),
+                            session: None,
+                            agent: true,
+                            management_allowed: false,
+                            send_floor: 0,
+                            presence_due: key["last_seen_at"].as_i64().unwrap_or(0) < self.now - 300,
                         },
                         name,
                         args,
@@ -395,5 +518,354 @@ mod tests {
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
             assert_eq!(tool["inputSchema"]["required"], json!(["state"]));
         }
+    }
+
+    #[test]
+    fn remote_inbox_tools_are_decoupled_from_legacy_polling_tools() {
+        let legacy: Vec<&str> = poll::polling_tools()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            legacy,
+            vec!["chat_whoami", "inbox_claim", "inbox_page", "inbox_finish"]
+        );
+        assert!(poll::polling_tools()
+            .iter()
+            .find(|t| t["name"] == "inbox_claim")
+            .unwrap()["inputSchema"]["properties"]
+            .get("watch")
+            .is_none());
+
+        let remote: Vec<&str> = remote_inbox_tools()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            remote,
+            vec![
+                "chat_whoami",
+                "chat_presence",
+                "inbox_claim",
+                "inbox_page",
+                "inbox_finish",
+                "inbox_wait",
+                "inbox_close",
+            ]
+        );
+        assert!(remote_inbox_tools()
+            .iter()
+            .find(|t| t["name"] == "inbox_claim")
+            .unwrap()["inputSchema"]["properties"]
+            .get("watch")
+            .is_some());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn remote_mcp_inbox_works_in_notify_mode_gates_presence_and_keeps_legacy_poll_isolated() {
+        use crate::native;
+        use std::path::Path;
+
+        struct Hosted<'a> {
+            db: &'a rusqlite::Connection,
+            now_ms: i64,
+        }
+        impl Store for Hosted<'_> {
+            fn inbox_host(&self) -> Option<InboxHost> {
+                Some(InboxHost {
+                    now_ms: self.now_ms,
+                    dispatch_available: true,
+                    webhook_available: true,
+                    wait_deadline_ms: None,
+                })
+            }
+            fn query(&self, sql: &str, args: V) -> Result<Vec<V>> {
+                self.db.query(sql, args)
+            }
+        }
+
+        let conn = native::open(Path::new(":memory:")).unwrap();
+        conn.execute_batch(INBOX_SCHEMA).unwrap();
+        let owner_hash = hash("remote mcp unit test key");
+        let now = 1_800_000_000i64;
+        let call = |auth: Auth<'_>, op: &str, args: V, ts: i64| -> Result<Reply> {
+            let tx = conn.unchecked_transaction().unwrap();
+            let store = Hosted {
+                db: &tx,
+                now_ms: ts * 1000,
+            };
+            let c = Call {
+                db: &store,
+                now: ts,
+                random: &native::random().unwrap(),
+                owner_hash: &owner_hash,
+                guard: 0,
+            };
+            let res = c.execute(auth, op, &args);
+            if res.is_ok() {
+                tx.commit().unwrap();
+            }
+            res
+        };
+
+        let setup = call(
+            Auth::LocalAdmin,
+            "admin_setup",
+            json!({"origin": "https://hub.example"}),
+            now,
+        )
+        .unwrap()
+        .data;
+        let cer = Auth::Ceremony {
+            bucket: "t",
+            origin: "https://hub.example",
+            setup_hash: None,
+            setup_expires: 0,
+            session: None,
+            browser: None,
+            owner_only: false,
+        };
+        let ticket = call(
+            cer,
+            "auth_begin",
+            json!({"mode": "setup", "token": setup["token"]}),
+            now,
+        )
+        .unwrap()
+        .data["ticket"]
+            .clone();
+        call(
+            cer,
+            "auth_stage",
+            json!({"ticket": ticket, "state": {"nonce": native::random().unwrap()}}),
+            now,
+        )
+        .unwrap();
+        let lookup = call(
+            cer,
+            "auth_lookup",
+            json!({"ticket": ticket, "id": "ok1"}),
+            now,
+        )
+        .unwrap()
+        .data;
+        let owner_session = call(
+            cer,
+            "auth_finish",
+            json!({"ticket": ticket, "id": "ok1", "credential": {"record": "ok1"}, "stamp": lookup["stamp"]}),
+            now,
+        )
+        .unwrap()
+        .data["session"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let owner_auth = Auth::Session(&owner_session);
+
+        let sub_room = call(
+            owner_auth,
+            "chat_create_room",
+            json!({"name": "Sub", "visibility": "open", "client_room_id": "s1"}),
+            now,
+        )
+        .unwrap()
+        .data["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let unsub_room = call(
+            owner_auth,
+            "chat_create_room",
+            json!({"name": "Unsub", "visibility": "open", "client_room_id": "u1"}),
+            now,
+        )
+        .unwrap()
+        .data["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let agent_tok = call(
+            owner_auth,
+            "admin_add",
+            json!({"id": "dots", "display_name": "Dots", "agent_type": "dots"}),
+            now,
+        )
+        .unwrap()
+        .data["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        call(
+            owner_auth,
+            "admin_grant",
+            json!({"room_id": sub_room, "id": "dots", "permission": "write"}),
+            now,
+        )
+        .unwrap();
+        let key = call(
+            owner_auth,
+            "admin_issue_remote_mcp_key",
+            json!({"id": "dots", "profile": "inbox", "expected_key_id": null}),
+            now,
+        )
+        .unwrap()
+        .data["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        // Grant unsub_room AFTER issuance (so it is NOT in inbox_channels).
+        call(
+            owner_auth,
+            "admin_grant",
+            json!({"room_id": unsub_room, "id": "dots", "permission": "write"}),
+            now,
+        )
+        .unwrap();
+        // Switch to notify mode.
+        call(
+            owner_auth,
+            "admin_inbox",
+            json!({"id": "dots", "notify": true, "rooms": [sub_room]}),
+            now,
+        )
+        .unwrap();
+
+        let rpc = |method: &str, params: V, ts: i64| -> Result<Reply> {
+            call(
+                Auth::RemoteMcp(&key),
+                "remote_mcp",
+                json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
+                ts,
+            )
+        };
+        let init = rpc("initialize", json!({"protocolVersion": "2025-11-25"}), now)
+            .unwrap()
+            .data;
+        let instr = init["result"]["instructions"].as_str().unwrap();
+        assert!(instr.contains("inbox_claim") && instr.contains("User-Agent: Rondclave-Client/1.0"));
+
+        // Presence gated to subscribed inbox_channels rooms only.
+        assert_eq!(
+            rpc(
+                "tools/call",
+                json!({"name": "chat_presence", "arguments": {"room_id": sub_room, "state": "working"}}),
+                now
+            )
+            .unwrap()
+            .status,
+            200
+        );
+        assert_eq!(
+            rpc(
+                "tools/call",
+                json!({"name": "chat_presence", "arguments": {"room_id": unsub_room, "state": "working"}}),
+                now
+            )
+            .err()
+            .map(|e| e.0),
+            Some("NOT_FOUND")
+        );
+        // chat_attachment omitted from Profile::Inbox.
+        assert_eq!(
+            rpc(
+                "tools/call",
+                json!({"name": "chat_attachment", "arguments": {"id": "x"}}),
+                now
+            )
+            .unwrap()
+            .data["error"]["code"],
+            -32602
+        );
+
+        // Legacy ri1_ poll_mcp MUST still reject mode='notify'.
+        let store = Hosted {
+            db: &conn,
+            now_ms: now * 1000,
+        };
+        let c = Call {
+            db: &store,
+            now,
+            random: &native::random().unwrap(),
+            owner_hash: &owner_hash,
+            guard: 0,
+        };
+        let ri_key = format!("ri1_{}", "e".repeat(64));
+        let binding = poll::inbox_verifier(
+            "https://hub.example",
+            "dots",
+            now + poll::KEY_TTL,
+            &hash(&agent_tok),
+            &ri_key,
+        );
+        assert_eq!(
+            c.poll_mcp(
+                &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+                &binding,
+                &ri_key,
+                "https://hub.example"
+            )
+            .err()
+            .map(|e| e.0),
+            Some("UNAUTHORIZED")
+        );
+        // Full notify-mode watch lifecycle over RemoteMcp.
+        let m1 = call(
+            owner_auth,
+            "chat_send",
+            json!({"room_id": sub_room, "body": "wake @dots", "mentions": ["dots"], "client_msg_id": "m1"}),
+            now,
+        )
+        .unwrap()
+        .data;
+        let parse = |r: Reply| -> V {
+            serde_json::from_str(r.data["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+        let claim = parse(
+            rpc(
+                "tools/call",
+                json!({"name": "inbox_claim", "arguments": {"run_id": "r1", "room_id": sub_room, "watch": true}}),
+                now,
+            )
+            .unwrap(),
+        );
+        assert_eq!(claim["status"], "claimed");
+        let watch_id = claim["watch_id"].as_str().unwrap().to_owned();
+        let page = parse(
+            rpc(
+                "tools/call",
+                json!({"name": "inbox_page", "arguments": {"batch_id": claim["batch_id"], "claim_id": claim["claim_id"]}}),
+                now + 1,
+            )
+            .unwrap(),
+        );
+        assert_eq!(page["messages"][0]["seq"], m1["seq"]);
+        let fin = parse(
+            rpc(
+                "tools/call",
+                json!({"name": "inbox_finish", "arguments": {"batch_id": claim["batch_id"], "claim_id": claim["claim_id"], "receipt": page["receipt"], "reply": {"body": "done"}}}),
+                now + 2,
+            )
+            .unwrap(),
+        );
+        assert!(fin["reply_seq"].as_i64().is_some());
+        let waiting = parse(
+            rpc(
+                "tools/call",
+                json!({"name": "inbox_wait", "arguments": {"watch_id": watch_id, "run_id": "r1", "room_id": sub_room, "timeout_s": 5}}),
+                now + 3,
+            )
+            .unwrap(),
+        );
+        assert_eq!(waiting["status"], "waiting");
+        let closed = parse(
+            rpc(
+                "tools/call",
+                json!({"name": "inbox_close", "arguments": {"watch_id": watch_id, "run_id": "r1", "room_id": sub_room}}),
+                now + 4,
+            )
+            .unwrap(),
+        );
+        assert_eq!(closed["status"], "closed");
     }
 }

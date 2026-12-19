@@ -401,6 +401,29 @@ impl Call<'_> {
                     return Ok(None);
                 }
             }
+            Change::AgentDeleted(who) => {
+                if id == OWNER {
+                    out["person"] = self.browser_account(id, &self.state()?, None)?;
+                    out["deleted_agent"] = json!(who);
+                } else {
+                    let Some(room) = selected else {
+                        return Ok(None);
+                    };
+                    let has_visible = !self
+                        .db
+                        .query(
+                            "SELECT 1 FROM messages m
+                             JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq
+                             WHERE a.viewer=?1 AND m.room_id=?2 AND m.author_id=?3 AND m.kind<>'deleted' LIMIT 1",
+                            json!([id, room, who]),
+                        )?
+                        .is_empty();
+                    if !has_visible {
+                        return Ok(None);
+                    }
+                    out["deleted_agent"] = json!(who);
+                }
+            }
             Change::Owner | Change::Control => {
                 out["person"] = self.browser_account(id, &self.state()?, None)?;
                 if let Some(room) = selected {

@@ -38,10 +38,13 @@ fn bounded(a: &V, key: &str, default: i64, max: i64) -> Result<i64> {
 impl Call<'_> {
     fn inbox_config(&self, id: &str) -> Result<V> {
         let row = self.db.one(
-            "SELECT h.generation,i.token_hash,c.revision,c.ai_mentions,c.max_per_minute,c.mode,t.batch_delay_s
+            "SELECT h.generation,i.token_hash,c.revision,c.ai_mentions,c.max_per_minute,c.mode,t.batch_delay_s,
+                    ns.enabled AS notify_enabled,
+                    EXISTS(SELECT 1 FROM inbox_webhooks w WHERE w.agent_id=h.id) AS has_webhook
              FROM membership h JOIN identities i ON h.id=i.id
              LEFT JOIN inbox_agents c ON c.agent_id=h.id
              LEFT JOIN inbox_timing t ON t.agent_id=h.id
+             LEFT JOIN inbox_notification_state ns ON ns.agent_id=h.id
              WHERE h.id=? AND h.role='agent' AND i.disabled=0",
             json!([id]),
         )?;
@@ -59,6 +62,13 @@ impl Call<'_> {
                 rooms.push(room["room_id"].clone());
             }
         }
+        let has_webhook = row["has_webhook"] == 1;
+        let mode = row["mode"].as_str().unwrap_or("poll");
+        let notifications_on = !rooms.is_empty()
+            && (mode == "notify"
+                || row["notify_enabled"].as_i64() == Some(1)
+                || (row["notify_enabled"].is_null() && has_webhook));
+        let webhook_paused = has_webhook && !notifications_on;
         // Compare-and-save guards a stale editor, including a grant revoked while open.
         let version = sign(
             self.owner_hash,
@@ -74,7 +84,9 @@ impl Call<'_> {
             "id":id, "enabled":!rooms.is_empty(), "rooms":rooms,
             "available_rooms":available, "version":version,
             "ai_mentions":row["ai_mentions"]==1,
-            "mode":row["mode"].as_str().unwrap_or("poll"),
+            "mode":mode,
+            "notifications_on":notifications_on,
+            "webhook_paused":webhook_paused,
             "max_per_minute":row["max_per_minute"].as_i64().unwrap_or(3),
             "batch_delay_s":row["batch_delay_s"].as_i64().unwrap_or(DEFAULT_BATCH_DELAY_S),
             "dispatch_available":self.db.inbox_host().ok_or(DB)?.dispatch_available,
@@ -86,6 +98,7 @@ impl Call<'_> {
             !matches!(
                 key.as_str(),
                 "id" | "enabled"
+                    | "notify"
                     | "version"
                     | "rooms"
                     | "mode"
@@ -98,7 +111,12 @@ impl Call<'_> {
         }
         let id = text(a, "id", 48)?;
         let current = self.inbox_config(id)?;
-        if a.get("enabled").is_none() {
+        let has_enabled = a.get("enabled").is_some();
+        let has_notify = a.get("notify").is_some();
+        if has_enabled && has_notify {
+            return Err(INVALID);
+        }
+        if !has_enabled && !has_notify {
             return if a.as_object().ok_or(INVALID)?.len() == 1 {
                 Ok(current)
             } else {
@@ -108,51 +126,137 @@ impl Call<'_> {
         if a.get("version").is_some() && a["version"] != current["version"] {
             return Err(CONFLICT);
         }
-        let enabled = a["enabled"].as_bool().ok_or(INVALID)?;
-        let ai = enabled && optional_bool(a, "ai_mentions")?;
-        // Missing fields (from an older editor or an off/on toggle) never
-        // quietly reset a configured notification policy.
-        let rate = bounded(a, "max_per_minute", number(&current["max_per_minute"])?, 60)?;
+        let old = current["rooms"].as_array().ok_or(DB)?;
         let existing_delay = number(&current["batch_delay_s"])?;
+        let rate = bounded(a, "max_per_minute", number(&current["max_per_minute"])?, 60)?;
         let delay = a.get("batch_delay_s").map_or(Ok(existing_delay), number)?;
         if !(0..=60).contains(&delay) {
             return Err(INVALID);
         }
-        let mode = match (enabled, a.get("mode")) {
-            (false, _) | (true, None) => "poll",
-            (true, Some(v)) if v == "poll" => "poll",
-            (true, Some(v)) if v == "notify" && current["dispatch_available"] == true => {
-                if self.has_webhook(id)? {
-                    return Err(CONFLICT);
-                }
-                "notify"
-            }
-            _ => return Err(INVALID),
-        };
-        let old = current["rooms"].as_array().ok_or(DB)?;
-        let mut rooms = vec![];
-        if enabled {
-            let requested = a["rooms"].as_array().ok_or(INVALID)?;
-            if !(1..=128).contains(&requested.len()) {
+        let existing_stored: Option<i64> = self
+            .db
+            .query(
+                "SELECT enabled FROM inbox_notification_state WHERE agent_id=?",
+                json!([id]),
+            )?
+            .into_iter()
+            .next()
+            .and_then(|r| r["enabled"].as_i64());
+        let has_webhook = self.has_webhook(id)?;
+        let (enabled, target_stored, ai, mode, rooms, resuming_webhook) = if has_notify {
+            if a.get("mode").is_some() {
                 return Err(INVALID);
             }
-            for r in requested {
-                if r.as_str().is_none() || rooms.contains(r) {
+            let notify_on = a["notify"].as_bool().ok_or(INVALID)?;
+            let old_notify = current["notifications_on"] == true;
+            let ai = a.get("ai_mentions").map_or_else(
+                || Ok(current["ai_mentions"] == true),
+                |v| v.as_bool().ok_or(INVALID),
+            )?;
+            let validate_rooms = |requested: &[V]| -> Result<Vec<V>> {
+                if !(1..=128).contains(&requested.len()) {
                     return Err(INVALID);
                 }
-                if !current["available_rooms"].as_array().ok_or(DB)?.contains(r) {
-                    return Err(FORBIDDEN);
+                let avail = current["available_rooms"].as_array().ok_or(DB)?;
+                let mut out = vec![];
+                for r in requested {
+                    if r.as_str().is_none() || out.contains(r) {
+                        return Err(INVALID);
+                    }
+                    if !avail.contains(r) {
+                        return Err(FORBIDDEN);
+                    }
+                    out.push(r.clone());
                 }
-                rooms.push(r.clone());
+                out.sort_by(|x, y| x.as_str().cmp(&y.as_str()));
+                Ok(out)
+            };
+            let rooms = if notify_on {
+                let requested = a["rooms"].as_array().ok_or(INVALID)?;
+                validate_rooms(requested)?
+            } else {
+                match a.get("rooms") {
+                    None | Some(V::Null) => old.clone(),
+                    Some(v) => {
+                        let requested = v.as_array().ok_or(INVALID)?;
+                        if requested.is_empty() {
+                            vec![]
+                        } else {
+                            validate_rooms(requested)?
+                        }
+                    }
+                }
+            };
+            let has_agent_row = !self
+                .db
+                .query("SELECT 1 FROM inbox_agents WHERE agent_id=?", json!([id]))?
+                .is_empty();
+            if !notify_on && !has_agent_row && rooms.is_empty() {
+                return Ok(current);
             }
-            rooms.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
-        }
+            let mode = if !notify_on || has_webhook || current["dispatch_available"] != true {
+                "poll"
+            } else {
+                "notify"
+            };
+            (
+                !rooms.is_empty(),
+                Some(notify_on as i64),
+                ai,
+                mode,
+                rooms,
+                notify_on && has_webhook && !old_notify,
+            )
+        } else {
+            let enabled = a["enabled"].as_bool().ok_or(INVALID)?;
+            let ai = enabled && optional_bool(a, "ai_mentions")?;
+            let mode = match (enabled, a.get("mode")) {
+                (false, _) | (true, None) => "poll",
+                (true, Some(v)) if v == "poll" => "poll",
+                (true, Some(v)) if v == "notify" && current["dispatch_available"] == true => {
+                    if has_webhook {
+                        return Err(CONFLICT);
+                    }
+                    "notify"
+                }
+                _ => return Err(INVALID),
+            };
+            let mut rooms = vec![];
+            if enabled {
+                let requested = a["rooms"].as_array().ok_or(INVALID)?;
+                if !(1..=128).contains(&requested.len()) {
+                    return Err(INVALID);
+                }
+                for r in requested {
+                    if r.as_str().is_none() || rooms.contains(r) {
+                        return Err(INVALID);
+                    }
+                    if !current["available_rooms"].as_array().ok_or(DB)?.contains(r) {
+                        return Err(FORBIDDEN);
+                    }
+                    rooms.push(r.clone());
+                }
+                rooms.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+            }
+            let target_stored = if !enabled {
+                existing_stored
+            } else if mode == "notify" {
+                Some(1)
+            } else if current["mode"] == "notify" && !has_webhook {
+                None
+            } else {
+                existing_stored.or(if has_webhook { Some(1) } else { None })
+            };
+            (enabled, target_stored, ai, mode, rooms, false)
+        };
         let filter_changed = current["ai_mentions"] != ai;
         if !filter_changed
             && old == &rooms
             && current["mode"] == mode
+            && target_stored == existing_stored
             && current["max_per_minute"] == rate
             && existing_delay == delay
+            && !resuming_webhook
         {
             return Ok(current);
         }
@@ -162,7 +266,32 @@ impl Call<'_> {
              mode=excluded.mode,max_per_minute=excluded.max_per_minute",
             json!([id,self.random,ai as i64,mode,rate]),
         )?;
-        *cost = 2;
+        if target_stored != existing_stored {
+            if let Some(val) = target_stored {
+                self.db.run(
+                    "INSERT INTO inbox_notification_state(agent_id,enabled) VALUES(?,?)
+                     ON CONFLICT(agent_id) DO UPDATE SET enabled=excluded.enabled",
+                    json!([id, val]),
+                )?;
+            } else {
+                self.db.run(
+                    "DELETE FROM inbox_notification_state WHERE agent_id=?",
+                    json!([id]),
+                )?;
+            }
+        }
+        *cost = 3;
+        if has_notify && target_stored == Some(0) {
+            *cost += self.reset_webhook_windows(Some(id), None)?;
+        }
+        if resuming_webhook {
+            let head = self.head()?;
+            self.db.run(
+                "UPDATE inbox_webhooks SET after_seq=MAX(after_seq,?) WHERE agent_id=?",
+                json!([head, id]),
+            )?;
+            *cost += 1;
+        }
         if existing_delay != delay {
             if delay == DEFAULT_BATCH_DELAY_S {
                 self.db
@@ -261,12 +390,13 @@ impl Call<'_> {
         let target: Option<&str> = None;
         let channels = self.db.query(
             "SELECT c.channel_id,c.agent_id,c.watch_epoch,c.idle_until,g.ai_mentions,t.batch_delay_s,h.role AS sender_role,
-                    CASE WHEN ?5=1 AND g.mode='poll' AND w.verified=1 AND MAX(w.after_seq,wc.after_seq)<?3
+                    CASE WHEN ?5=1 AND g.mode='poll' AND COALESCE(ns.enabled,1)=1 AND w.verified=1 AND MAX(w.after_seq,wc.after_seq)<?3
                          THEN w.generation ELSE NULL END AS webhook_generation
              FROM inbox_channels c JOIN inbox_agents g ON g.agent_id=c.agent_id
              JOIN room_access a ON a.viewer=c.agent_id AND a.room_id=c.room_id
              JOIN membership h ON h.id=?1
              LEFT JOIN inbox_timing t ON t.agent_id=c.agent_id
+             LEFT JOIN inbox_notification_state ns ON ns.agent_id=c.agent_id
              LEFT JOIN inbox_webhooks w ON ?5=1 AND w.agent_id=c.agent_id AND g.mode='poll' AND w.verified=1
              LEFT JOIN inbox_webhook_channels wc ON wc.channel_id=c.channel_id AND wc.generation=w.generation
              WHERE c.room_id=?2 AND a.role='agent' AND a.since_seq<?3 AND (?4 IS NULL OR c.agent_id=?4)",

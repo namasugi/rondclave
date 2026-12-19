@@ -17,6 +17,7 @@ pub enum Change {
     Reads(Vec<i64>),
     Profile(String),
     Access(String),
+    AgentDeleted(String),
     Owner,
     Control,
     Sessions,
@@ -86,6 +87,18 @@ impl Call<'_> {
             Change::Reads(seqs) => self.authored_visible(id, seqs),
             Change::Profile(who) => self.profile_access(id, who).is_ok(),
             Change::Access(who) => id == OWNER || who == id,
+            Change::AgentDeleted(who) => {
+                id == OWNER
+                    || self
+                        .db
+                        .query(
+                            "SELECT 1 FROM messages m
+                             JOIN room_access a ON a.room_id=m.room_id AND m.seq>a.since_seq
+                             WHERE a.viewer=?1 AND m.author_id=?2 AND m.kind<>'deleted' LIMIT 1",
+                            json!([id, who]),
+                        )
+                        .is_ok_and(|rows| !rows.is_empty())
+            }
             Change::Owner => id == OWNER,
             Change::Control => true,
             Change::Sessions | Change::Group(_) => false,

@@ -76,7 +76,7 @@ def exercise(page, session, cloud):
     post = e2e.post
     agent = lambda id: post("admin_add", {"id":id, "display_name":id.capitalize(),"agent_type":"codex"})["token"]
     room = lambda name: post("chat_create_room", {"name":name, "client_room_id":name})["id"]
-    alpha, beta, gamma = [agent(i) for i in ("alpha","beta","gamma")]
+    alpha, beta, gamma, empty = [agent(i) for i in ("alpha","beta","gamma","empty")]
     left, right = [room(name) for name in ("Left board","Right board")]
 
     def grant(who, target, permission="write"):
@@ -99,7 +99,7 @@ def exercise(page, session, cloud):
     expect(page.locator("#remote-mcp-agent")).to_have_value("alpha")
     expect(page.locator("#remote-mcp-profile")).to_have_value("room")
     expect(page.locator("#remote-mcp-permission")).to_have_value("read")
-    expect(page.locator("#remote-mcp-profile option[value=inbox]")).to_be_disabled()
+    expect(page.locator("#remote-mcp-profile option[value=inbox]")).to_be_enabled()
     choose(page,"#remote-mcp-room","Left board")
     marker = lambda target, content, **extra: post("chat_send", dict(room_id=target,body=content,client_msg_id=content,**extra))
     old = marker(left,"Before issued")
@@ -131,9 +131,12 @@ def exercise(page, session, cloud):
             pool.submit(lambda: asyncio.run(sdk_check(beta_key))).result(timeout=30)
     if "--clients" in sys.argv:
         client_check(beta_key)
-    issue("gamma","inbox",want=403)
-    post("admin_inbox",{"id":"gamma","enabled":True,"rooms":[right],"mode":"poll"})
+    # An agent with 0 accessible rooms cannot issue an Inbox Remote MCP key.
+    issue("empty","inbox",want=403)
+    # Issuing Inbox key for gamma (which has room `right` and notifications OFF)
+    # silently enables Inbox while keeping notifications_on == False.
     gamma_key = issue("gamma","inbox")["token"]
+    assert post("admin_inbox",{"id":"gamma"})["notifications_on"] is False
     issue("alpha","chat",want=409)
     post("admin_remote_mcp_key", {"id":"alpha"},agent=beta,want=403)
     post("chat_whoami",agent=key_alpha,want=401)
@@ -187,7 +190,7 @@ def exercise(page, session, cloud):
     assert names(key_alpha)=={"chat_whoami","chat_read","chat_wait","chat_reactions","chat_participants","chat_attachment","chat_presence"}
     assert {"chat_list_rooms","chat_read_updates","chat_mark_read","chat_create_room","chat_send"} <= names(beta_key)
     assert all(op.startswith("chat_") for op in names(beta_key))
-    assert names(gamma_key)=={"chat_whoami","inbox_claim","inbox_page","inbox_finish"}
+    assert names(gamma_key)=={"chat_whoami","chat_presence","inbox_claim","inbox_page","inbox_finish","inbox_wait","inbox_close"}
 
     with ThreadPoolExecutor() as pool:
         running = [(identity,profile,pool.submit(call,key,"chat_whoami"))

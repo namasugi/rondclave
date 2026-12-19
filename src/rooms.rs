@@ -167,12 +167,14 @@ impl Call<'_> {
                 CASE WHEN m.kind='deleted' THEN NULL ELSE m.edited_at END AS edited_at,
                 CASE WHEN m.kind='deleted' THEN '' ELSE m.body END AS body,
                 i.id AS author_id,i.handle AS author_handle,i.display_name,i.kind AS author_kind,h.role AS author_role,
+                EXISTS(SELECT 1 FROM deleted_agents da WHERE da.agent_id=m.author_id) AS author_deleted,
                 x.quote_of,x.mentions_json,x.files_json,r.reactions_json,
                 (SELECT handles_json FROM message_handles WHERE seq=x.seq) AS handles_json,
                 ref.seq AS ref_seq,ref.kind AS ref_kind,
                 CASE WHEN ref.kind='deleted' THEN '' ELSE substr(ref.body,1,241) END AS ref_body,
                 ref.author_id AS ref_id,writer.display_name AS ref_name,writer.handle AS ref_handle,
-                quoted.role AS ref_role
+                quoted.role AS ref_role,
+                EXISTS(SELECT 1 FROM deleted_agents da WHERE da.agent_id=ref.author_id) AS ref_deleted
              FROM messages m JOIN public_profiles i ON i.id=m.author_id
              JOIN membership h ON h.id=m.author_id
              LEFT JOIN message_features x ON m.kind='text' AND x.seq=m.seq
