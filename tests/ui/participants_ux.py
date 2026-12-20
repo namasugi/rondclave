@@ -8,6 +8,7 @@ from playwright.sync_api import expect
 sys.dont_write_bytecode = True
 from chat_features import e2e, run  # noqa: E402
 from ui.passkey_fixture import approve_participant_change, manage_people, participant_page  # noqa: E402
+from ui.room_api_key import choose  # noqa: E402
 
 
 def swipe_right(page, points):
@@ -116,21 +117,19 @@ def exercise(page, session):
         get("#people-remote-open").tap()
         expect(get("#people-remote")).to_be_visible()
         expect(get("#remote-mcp-agent")).to_have_value("muse-fixture")
+        expect(get("#remote-mcp-profile")).to_have_count(0)
         expect(get("#people-http")).to_be_hidden()
         expect(get("#remote-mcp-token")).to_have_value("")
     else:
         expect(get("#people-remote-open")).to_be_hidden()
     get("#people-http-open").tap()
     expect(get("#people-http")).to_be_visible()
-    expect(get("#room-key-agent")).to_have_value("muse-fixture")
+    expect(get("#http-api-url")).to_have_value(e2e.origin + "/api/")
+    expect(get("#http-rotate-token")).to_be_visible()
+    expect(get("#local-copy-instructions")).to_be_visible()
+    expect(get("#http-legacy-room-keys")).to_be_hidden()
     expect(get("#people-remote")).to_be_hidden()
-    expect(get("#room-key-room option")).to_have_count(2)
-    page.select_option("#room-key-room", room)
-    get("#room-key-issue").tap()
-    expect(get("#room-key-token")).to_be_visible()
-    assert get("#room-key-token").input_value().startswith("rclv_room_")
     get("#manage-back").tap()
-    expect(get("#room-key-token")).to_have_value("")
     expect(get("#people-connect-open")).to_be_focused()
 
     get("#people-permissions-open").tap()
@@ -180,6 +179,26 @@ def exercise(page, session):
     swipe_right(page, [(22, 1), (53, 3), (104, 3)])
     expect(roster).to_be_visible()
     expect(roster.locator('[data-person-id="muse-fixture"]')).to_be_focused()
+
+    # Adding a Muse AI keeps #issued hidden; rotating it explicitly from
+    # #people-http reveals the new token, and Back clears the secret.
+    get("#people-add-open").tap()
+    get("#agent-id").fill("muse-rotate-check")
+    get("#agent-name").fill("Muse Rotate")
+    choose(page, "#agent-type", "Muse")
+    get("#add-agent .primary").tap()
+    expect(get("#issued")).to_be_hidden()
+    get("#manage-back").tap()
+    participant_page(page, "muse-rotate-check", "connect", "http")
+    get("#http-rotate-token").tap()
+    expect(confirm).to_be_visible()
+    approve_participant_change(page)
+    expect(get("#issued")).to_be_visible()
+    expect(get("#token")).not_to_have_value("")
+    get("#manage-back").tap()
+    expect(get("#issued")).to_be_hidden()
+    expect(get("#token")).to_have_value("")
+
     assert page.evaluate("[history.state,history.length]") == history
     assert not dialogs and not failures, (dialogs, failures)
 

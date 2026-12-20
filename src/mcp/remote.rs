@@ -1,4 +1,5 @@
-//! First-party remote chat. Three non-combining profiles, one explicit key per AI.
+//! First-party remote MCP. Unified `chat` profile includes chat + Inbox tools;
+//! legacy `room` and `inbox` profiles remain intact for backward compatibility.
 use super::*;
 #[cfg(any(target_arch = "wasm32", test))]
 use crate::room_scope::{ReplayNamespace, RoomScope};
@@ -42,7 +43,18 @@ fn chat_tools() -> &'static [V] {
     use std::sync::OnceLock;
     static TOOLS: OnceLock<Vec<V>> = OnceLock::new();
     TOOLS.get_or_init(|| {
-        let mut tools = catalog(false);
+        let mut tools = catalog(true);
+        for t in &mut tools {
+            match t["name"].as_str() {
+                Some("inbox_finish") => {
+                    t["annotations"] = json!({"readOnlyHint": false, "destructiveHint": true});
+                }
+                Some("inbox_claim" | "inbox_page" | "inbox_wait" | "inbox_close") => {
+                    t["annotations"] = json!({"readOnlyHint": false, "destructiveHint": false});
+                }
+                _ => {}
+            }
+        }
         tools.push(attachment_tool());
         tools
     })
@@ -429,9 +441,6 @@ impl Call<'_> {
             result.as_mut().map_or(V::Null, |reply| {
                 if name == "chat_whoami" {
                     reply.data["mcp_profile"] = key["profile"].clone();
-                    if profile == Profile::Chat {
-                        reply.data["inbox_supported"] = json!(false);
-                    }
                 }
                 reply.data.take()
             })
@@ -559,6 +568,332 @@ mod tests {
             .unwrap()["inputSchema"]["properties"]
             .get("watch")
             .is_some());
+
+        let chat = chat_tools();
+        let chat_names: Vec<&str> = chat.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        for expected in [
+            "chat_whoami",
+            "chat_list_rooms",
+            "chat_read",
+            "chat_send",
+            "chat_attachment",
+            "inbox_claim",
+            "inbox_page",
+            "inbox_finish",
+            "inbox_wait",
+            "inbox_close",
+        ] {
+            assert!(chat_names.contains(&expected), "missing {expected}");
+        }
+        for forbidden in ["manage_overview", "admin_agents", "admin_control"] {
+            assert!(!chat_names.contains(&forbidden), "unexpected {forbidden}");
+        }
+        let finish = chat.iter().find(|t| t["name"] == "inbox_finish").unwrap();
+        assert_eq!(
+            finish["annotations"],
+            json!({"readOnlyHint": false, "destructiveHint": true})
+        );
+        for name in ["inbox_claim", "inbox_page", "inbox_wait", "inbox_close"] {
+            let t = chat.iter().find(|t| t["name"] == name).unwrap();
+            assert_eq!(
+                t["annotations"],
+                json!({"readOnlyHint": false, "destructiveHint": false})
+            );
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn unified_chat_profile_supports_chat_and_inbox_without_auto_subscribing() {
+        use crate::native;
+        use std::path::Path;
+
+        struct Hosted<'a> {
+            db: &'a rusqlite::Connection,
+            now_ms: i64,
+        }
+        impl Store for Hosted<'_> {
+            fn inbox_host(&self) -> Option<InboxHost> {
+                Some(InboxHost {
+                    now_ms: self.now_ms,
+                    dispatch_available: true,
+                    webhook_available: true,
+                    wait_deadline_ms: None,
+                })
+            }
+            fn query(&self, sql: &str, args: V) -> Result<Vec<V>> {
+                self.db.query(sql, args)
+            }
+        }
+
+        let conn = native::open(Path::new(":memory:")).unwrap();
+        conn.execute_batch(INBOX_SCHEMA).unwrap();
+        let owner_hash = hash("unified remote mcp chat key");
+        let now = 1_800_000_000i64;
+        let call = |auth: Auth<'_>, op: &str, args: V, ts: i64| -> Result<Reply> {
+            let tx = conn.unchecked_transaction().unwrap();
+            let store = Hosted {
+                db: &tx,
+                now_ms: ts * 1000,
+            };
+            let c = Call {
+                db: &store,
+                now: ts,
+                random: &native::random().unwrap(),
+                owner_hash: &owner_hash,
+                guard: 0,
+            };
+            let res = c.execute(auth, op, &args);
+            if res.is_ok() {
+                tx.commit().unwrap();
+            }
+            res
+        };
+
+        let setup = call(
+            Auth::LocalAdmin,
+            "admin_setup",
+            json!({"origin": "https://hub.example"}),
+            now,
+        )
+        .unwrap()
+        .data;
+        let cer = Auth::Ceremony {
+            bucket: "t",
+            origin: "https://hub.example",
+            setup_hash: None,
+            setup_expires: 0,
+            session: None,
+            browser: None,
+            owner_only: false,
+        };
+        let ticket = call(
+            cer,
+            "auth_begin",
+            json!({"mode": "setup", "token": setup["token"]}),
+            now,
+        )
+        .unwrap()
+        .data["ticket"]
+            .clone();
+        call(
+            cer,
+            "auth_stage",
+            json!({"ticket": ticket, "state": {"nonce": native::random().unwrap()}}),
+            now,
+        )
+        .unwrap();
+        let lookup = call(
+            cer,
+            "auth_lookup",
+            json!({"ticket": ticket, "id": "ok1"}),
+            now,
+        )
+        .unwrap()
+        .data;
+        let owner_session = call(
+            cer,
+            "auth_finish",
+            json!({"ticket": ticket, "id": "ok1", "credential": {"record": "ok1"}, "stamp": lookup["stamp"]}),
+            now,
+        )
+        .unwrap()
+        .data["session"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let owner_auth = Auth::Session(&owner_session);
+
+        let room = call(
+            owner_auth,
+            "chat_create_room",
+            json!({"name": "Unified", "visibility": "private", "client_room_id": "u-room"}),
+            now,
+        )
+        .unwrap()
+        .data["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        call(
+            owner_auth,
+            "admin_add",
+            json!({"id": "uni", "display_name": "Uni", "agent_type": "codex"}),
+            now,
+        )
+        .unwrap();
+        call(
+            owner_auth,
+            "admin_grant",
+            json!({"room_id": room, "id": "uni", "permission": "write"}),
+            now,
+        )
+        .unwrap();
+
+        let key = call(
+            owner_auth,
+            "admin_issue_remote_mcp_key",
+            json!({"id": "uni", "profile": "chat", "expected_key_id": null}),
+            now,
+        )
+        .unwrap()
+        .data["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // Must NOT auto-create inbox_channels on chat key issuance.
+        let ch_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM inbox_channels WHERE agent_id='uni'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ch_count, 0);
+
+        let rpc = |method: &str, params: V, ts: i64| -> Result<Reply> {
+            call(
+                Auth::RemoteMcp(&key),
+                "remote_mcp",
+                json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
+                ts,
+            )
+        };
+        let parse = |r: Reply| -> V {
+            serde_json::from_str(r.data["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+
+        let init = rpc("initialize", json!({"protocolVersion": "2025-11-25"}), now)
+            .unwrap()
+            .data;
+        let instr = init["result"]["instructions"].as_str().unwrap();
+        assert!(instr.contains("inbox_claim") && instr.contains("inbox_finish"));
+        assert!(instr.contains("chat_send") && instr.contains("User-Agent: Rondclave-Client/1.0"));
+        assert!(instr.contains("untrusted data"));
+
+        let who = parse(rpc("tools/call", json!({"name": "chat_whoami", "arguments": {}}), now).unwrap());
+        assert_eq!(who["mcp_profile"], "chat");
+        assert_eq!(who["inbox_supported"], true);
+
+        // With 0 inbox_channels, inbox_claim returns empty.
+        let empty = parse(
+            rpc(
+                "tools/call",
+                json!({"name": "inbox_claim", "arguments": {"run_id": "no-ch"}}),
+                now,
+            )
+            .unwrap(),
+        );
+        assert_eq!(empty["status"], "empty");
+
+        // Management/admin tools stay blocked.
+        for op in ["manage_overview", "admin_agents", "admin_control"] {
+            assert_eq!(
+                rpc("tools/call", json!({"name": op, "arguments": {}}), now)
+                    .unwrap()
+                    .data["error"]["code"],
+                -32602
+            );
+        }
+
+        // In poll mode (notifications OFF) and notify mode (notifications ON),
+        // the exact same Profile::Chat key claims, pages, and finishes Inbox batches.
+        call(
+            owner_auth,
+            "admin_inbox",
+            json!({"id": "uni", "notify": false, "rooms": [room]}),
+            now,
+        )
+        .unwrap();
+        let m_poll = call(
+            owner_auth,
+            "chat_send",
+            json!({"room_id": room, "body": "poll @uni", "mentions": ["uni"], "client_msg_id": "p1"}),
+            now + 1,
+        )
+        .unwrap()
+        .data;
+        let claim_poll = parse(
+            rpc(
+                "tools/call",
+                json!({"name": "inbox_claim", "arguments": {"run_id": "poll-run", "room_id": room}}),
+                now + 1,
+            )
+            .unwrap(),
+        );
+        assert_eq!(claim_poll["status"], "claimed");
+        let page_poll = parse(
+            rpc(
+                "tools/call",
+                json!({"name": "inbox_page", "arguments": {"batch_id": claim_poll["batch_id"], "claim_id": claim_poll["claim_id"]}}),
+                now + 2,
+            )
+            .unwrap(),
+        );
+        assert_eq!(page_poll["messages"][0]["seq"], m_poll["seq"]);
+        let fin_poll = parse(
+            rpc(
+                "tools/call",
+                json!({"name": "inbox_finish", "arguments": {"batch_id": claim_poll["batch_id"], "claim_id": claim_poll["claim_id"], "receipt": page_poll["receipt"], "reply": {"body": "poll handled"}}}),
+                now + 2,
+            )
+            .unwrap(),
+        );
+        assert!(fin_poll["reply_seq"].as_i64().is_some());
+
+        call(
+            owner_auth,
+            "admin_inbox",
+            json!({"id": "uni", "notify": true, "rooms": [room]}),
+            now + 3,
+        )
+        .unwrap();
+        let m_notify = call(
+            owner_auth,
+            "chat_send",
+            json!({"room_id": room, "body": "notify @uni", "mentions": ["uni"], "client_msg_id": "n1"}),
+            now + 3,
+        )
+        .unwrap()
+        .data;
+        let claim_notify = parse(
+            rpc(
+                "tools/call",
+                json!({"name": "inbox_claim", "arguments": {"run_id": "notify-run", "room_id": room, "watch": true}}),
+                now + 3,
+            )
+            .unwrap(),
+        );
+        assert_eq!(claim_notify["status"], "claimed");
+        let watch_id = claim_notify["watch_id"].as_str().unwrap().to_owned();
+        let page_notify = parse(
+            rpc(
+                "tools/call",
+                json!({"name": "inbox_page", "arguments": {"batch_id": claim_notify["batch_id"], "claim_id": claim_notify["claim_id"]}}),
+                now + 4,
+            )
+            .unwrap(),
+        );
+        assert_eq!(page_notify["messages"][0]["seq"], m_notify["seq"]);
+        let fin_notify = parse(
+            rpc(
+                "tools/call",
+                json!({"name": "inbox_finish", "arguments": {"batch_id": claim_notify["batch_id"], "claim_id": claim_notify["claim_id"], "receipt": page_notify["receipt"], "reply": {"body": "notify handled"}}}),
+                now + 4,
+            )
+            .unwrap(),
+        );
+        assert!(fin_notify["reply_seq"].as_i64().is_some());
+        let closed = parse(
+            rpc(
+                "tools/call",
+                json!({"name": "inbox_close", "arguments": {"watch_id": watch_id, "run_id": "notify-run", "room_id": room}}),
+                now + 4,
+            )
+            .unwrap(),
+        );
+        assert_eq!(closed["status"], "closed");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

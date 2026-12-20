@@ -665,6 +665,192 @@ fn legacy_enabled_and_archived_rooms_preserve_stored_notification_state() {
 }
 
 #[test]
+fn admin_room_key_rooms_projects_active_legacy_key_id_and_permission() {
+    let mut h = hub();
+    let owner_session = setup_owner(&mut h);
+    let owner_auth = Auth::Session(&owner_session);
+    let room_a = create_room(&mut h, "KeyRoomA");
+    let room_b = create_room(&mut h, "KeyRoomB");
+
+    ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_add",
+        json!({"id": "kbot", "display_name": "KBot", "agent_type": "codex"}),
+        NOW,
+    );
+    ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_grant",
+        json!({"room_id": room_a, "id": "kbot", "permission": "write"}),
+        NOW,
+    );
+    ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_grant",
+        json!({"room_id": room_b, "id": "kbot", "permission": "read"}),
+        NOW,
+    );
+
+    let before = ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_room_key_rooms",
+        json!({"id": "kbot"}),
+        NOW,
+    );
+    let rows = before.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r["key_id"].is_null() && r["key_permission"].is_null()));
+
+    // Issuing a legacy room key on room_a surfaces key_id/key_permission in 1 query.
+    let issued = ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_issue_room_key",
+        json!({"id": "kbot", "room_id": room_a, "permission": "read", "expected_key_id": null}),
+        NOW,
+    );
+    let key_id = issued["key"]["key_id"].clone();
+
+    let during = ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_room_key_rooms",
+        json!({"id": "kbot"}),
+        NOW,
+    );
+    let row_a = during
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == room_a)
+        .unwrap();
+    let row_b = during
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == room_b)
+        .unwrap();
+    assert_eq!(row_a["permission"], "write");
+    assert_eq!(row_a["key_id"], key_id);
+    assert_eq!(row_a["key_permission"], "read");
+    assert!(row_b["key_id"].is_null());
+
+    // Revoking with the projected key_id succeeds cleanly.
+    ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_revoke_room_key",
+        json!({"id": "kbot", "room_id": room_a, "expected_key_id": row_a["key_id"]}),
+        NOW,
+    );
+    let after = ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_room_key_rooms",
+        json!({"id": "kbot"}),
+        NOW,
+    );
+    assert!(after
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["key_id"].is_null() && r["key_permission"].is_null()));
+
+    // Issuing unified Remote MCP profile="chat" never auto-creates inbox_channels.
+    let rmcp = ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_issue_remote_mcp_key",
+        json!({"id": "kbot", "profile": "chat", "expected_key_id": null}),
+        NOW,
+    );
+    assert_eq!(rmcp["key"]["profile"], "chat");
+    let ch_count: i64 = h
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM inbox_channels WHERE agent_id='kbot'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ch_count, 0);
+
+    // L10: Rotating the agent token clears key_id (parent_token_hash / agent_generation join).
+    let issued_before_rot = ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_issue_room_key",
+        json!({"id": "kbot", "room_id": room_a, "permission": "read", "expected_key_id": null}),
+        NOW + 1,
+    );
+    let during_rot = ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_room_key_rooms",
+        json!({"id": "kbot"}),
+        NOW + 1,
+    );
+    assert!(during_rot
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == room_a && r["key_id"] == issued_before_rot["key"]["key_id"]));
+    ok_hosted(&mut h, owner_auth, "admin_rotate", json!({"id": "kbot"}), NOW + 2);
+    let after_rot = ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_room_key_rooms",
+        json!({"id": "kbot"}),
+        NOW + 2,
+    );
+    assert!(after_rot
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["key_id"].is_null() && r["key_permission"].is_null()));
+
+    // L10: Revoking & re-granting room_a bumps agent_generation, also hiding stale key_id.
+    let issued_before_gen = ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_issue_room_key",
+        json!({"id": "kbot", "room_id": room_a, "permission": "read", "expected_key_id": null}),
+        NOW + 3,
+    );
+    assert_eq!(issued_before_gen["key"]["permission"], "read");
+    ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_grant",
+        json!({"room_id": room_a, "id": "kbot", "permission": "none"}),
+        NOW + 4,
+    );
+    ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_grant",
+        json!({"room_id": room_a, "id": "kbot", "permission": "write"}),
+        NOW + 4,
+    );
+    let after_gen = ok_hosted(
+        &mut h,
+        owner_auth,
+        "admin_room_key_rooms",
+        json!({"id": "kbot"}),
+        NOW + 4,
+    );
+    assert!(after_gen
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["key_id"].is_null() && r["key_permission"].is_null()));
+}
+
+#[test]
 fn remote_mcp_inbox_auto_enables_silently_supports_notify_and_poll_and_gates_presence() {
     let mut h = hub();
     let owner_session = setup_owner(&mut h);

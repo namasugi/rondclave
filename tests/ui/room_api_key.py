@@ -83,20 +83,16 @@ def run(cloud):
             own(page,"admin_grant",{"id":"scope-fixture","room_id":r,"permission":"write"})
         own(page,"admin_set_agent_management",{"id":"scope-fixture","enabled":True})
         old=own(page,"chat_send",{"room_id":room,"body":"Old content","client_msg_id":"old-content"})
-        manage_people(page)
-        participant_page(page, "scope-fixture", "connect", "http")
-        expect(page.locator("#room-key-agent")).to_have_value("scope-fixture")
-        expect(page.locator("#room-key-room option",has_text="Scoped room")).to_have_count(1)
-        choose(page,"#room-key-room","Scoped room")
-        expect(page.locator("#room-key-issue")).to_be_visible()
-        page.locator("#room-key-issue").tap()
-        token_field=page.locator("#room-key-token")
-        expect(token_field).to_be_visible()
-        token=token_field.input_value()
+        token=own(page,"admin_issue_room_key",{"id":"scope-fixture","room_id":room,"permission":"read","expected_key_id":None})["token"]
         assert re.fullmatch(r"rclv_room_[0-9a-f]{64}",token)
         assert token not in json.dumps(own(page,"admin_room_key",{"id":"scope-fixture","room_id":room}))
-        page.locator("#room-key-dismiss").tap()
-        expect(token_field).to_have_value("")
+        manage_people(page)
+        participant_page(page, "scope-fixture", "connect", "http")
+        expect(page.locator("#http-api-url")).to_have_value(e2e.origin + "/api/")
+        expect(page.locator("#room-key-room")).to_have_count(0)
+        expect(page.locator("#http-legacy-room-keys")).to_be_visible()
+        row=page.locator('#http-legacy-room-key-list .legacy-room-key-row[data-room-id="'+room+'"]')
+        expect(row).to_be_visible()
         call=lambda op,data=None,want=200:e2e.post(op,data,agent=token,want=want)
         who=call("chat_whoami")
         assert who["room_id"]==room and who["permission"]=="read" and "cursor" not in who and "management_enabled" not in who
@@ -121,10 +117,11 @@ def run(cloud):
             time.sleep(0.25)
             assert not wait.done(), "wait should be live before revocation"
             with page.expect_response("**/api/admin_revoke_room_key") as revoked:
-                page.locator("#room-key-revoke").tap()
+                row.locator(".legacy-room-key-revoke").tap()
                 approve_participant_change(page)
             assert revoked.value.status==200
             assert wait.result(timeout=2)["error"]["code"]=="UNAUTHORIZED"
+        expect(page.locator("#http-legacy-room-keys")).to_be_hidden()
         assert call("chat_whoami",{},401)["error"]["code"]=="UNAUTHORIZED"
 
         # The regular credential can see/retry its own old message, but a

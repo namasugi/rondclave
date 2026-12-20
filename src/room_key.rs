@@ -115,8 +115,12 @@ impl Call<'_> {
         if op == "admin_room_key_rooms" {
             fields(a, &["id"])?;
             return Ok(V::Array(self.db.query(
-                "SELECT r.id,r.name,a.permission FROM room_access a JOIN rooms r ON r.id=a.room_id
+                "SELECT r.id,r.name,a.permission,k.key_id,k.permission AS key_permission
+                 FROM room_access a JOIN rooms r ON r.id=a.room_id
                  JOIN identities i ON i.id=a.viewer AND i.token_hash IS NOT NULL
+                 JOIN membership h ON h.id=a.viewer
+                 LEFT JOIN room_agent_keys k ON k.agent_id=a.viewer AND k.room_id=a.room_id
+                  AND k.agent_generation=h.generation AND k.parent_token_hash=i.token_hash
                  WHERE a.viewer=? AND a.role='agent' ORDER BY r.name,r.id",
                 json!([id]),
             )?));

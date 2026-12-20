@@ -51,9 +51,9 @@ def exercise(page, session):
     expect(q("#people-muse-open")).to_be_hidden()
     expect(q("#people-methods-empty")).to_be_hidden()
     q("#people-http-open").tap()
-    choose(page,"#room-key-room","Type test")
-    expect(q("#room-key-revoke")).to_be_visible()
-    expect(q("#room-key-issue")).to_be_visible()
+    expect(q("#room-key-room")).to_have_count(0)
+    expect(q("#http-legacy-room-keys")).to_be_visible()
+    expect(q("#http-legacy-room-key-list .legacy-room-key-revoke")).to_have_count(1)
 
     q("#manage-back").tap()
     q("#manage-back").tap()

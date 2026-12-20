@@ -18,7 +18,6 @@ from playwright.sync_api import expect, sync_playwright
 from chat_features import e2e
 from inbox_http import request
 from ui.passkey_fixture import manage_people, participant_page, owner_page, setup_owner
-from ui.room_api_key import choose
 
 
 async def sdk_check(key):
@@ -97,31 +96,38 @@ def exercise(page, session, cloud):
     expect(page.locator("#remote-mcp-keys")).to_be_visible()
     expect(page.locator("#remote-mcp-url")).to_have_value(e2e.origin + "/mcp")
     expect(page.locator("#remote-mcp-agent")).to_have_value("alpha")
-    expect(page.locator("#remote-mcp-profile")).to_have_value("room")
-    expect(page.locator("#remote-mcp-permission")).to_have_value("read")
-    expect(page.locator("#remote-mcp-profile option[value=inbox]")).to_be_enabled()
-    choose(page,"#remote-mcp-room","Left board")
+    expect(page.locator("#remote-mcp-profile")).to_have_count(0)
+    expect(page.locator("#remote-mcp-room")).to_have_count(0)
+    expect(page.locator("#remote-mcp-permission")).to_have_count(0)
     marker = lambda target, content, **extra: post("chat_send", dict(room_id=target,body=content,client_msg_id=content,**extra))
     old = marker(left,"Before issued")
     with page.expect_response("**/api/admin_issue_remote_mcp_key") as saved:
         page.locator("#remote-mcp-issue").tap()
     assert saved.value.status == 200
     read = saved.value.json()
-    key_alpha = read["token"]
-    expect(page.locator("#remote-mcp-token")).to_have_value(key_alpha)
-    assert re.fullmatch("rm1_[a-f0-9]{140}", key_alpha)
+    assert read["key"]["profile"] == "chat"
+    alpha_chat_key = read["token"]
+    expect(page.locator("#remote-mcp-token")).to_have_value(alpha_chat_key)
+    assert re.fullmatch("rm1_[a-f0-9]{140}", alpha_chat_key)
     assert read["key"]["expires_at"] - read["key"]["created_at"] == 180 * 86_400
-    assert int(key_alpha[68:80],16) == read["key"]["expires_at"]
+    assert int(alpha_chat_key[68:80],16) == read["key"]["expires_at"]
     expect(page.locator("#remote-mcp-expiry")).to_be_visible()
     page.locator("#remote-mcp-dismiss").tap()
     expect(page.locator("#remote-mcp-token")).to_have_value("")
-    assert key_alpha not in json.dumps(post("admin_remote_mcp_key", {"id":"alpha"}))
+    assert alpha_chat_key not in json.dumps(post("admin_remote_mcp_key", {"id":"alpha"}))
 
     def issue(id, profile, expected=None, want=200, **args):
         return post("admin_issue_remote_mcp_key", dict(id=id,profile=profile,expected_key_id=expected,**args), want=want)
 
+    issue("alpha","chat",want=409)
+    post("chat_whoami",agent=alpha_chat_key,want=401)
+    # Keep full legacy Profile::Room API coverage after verifying the simplified UI issues profile="chat".
+    read = issue("alpha","room",read["key"]["key_id"],room_id=left,permission="read")
+    key_alpha = read["token"]
+
     post("admin_set_agent_management",{"id":"beta","enabled":True})
-    beta_key = issue("beta","chat")["token"]
+    beta_issued = issue("beta","chat")
+    beta_key = beta_issued["token"]
     # The selected provider is presentation only. Keep exercising the same
     # remote bearer below after a switch to a type that offers no new MCP keys.
     assert post("admin_set_agent_type",{"id":"beta","agent_type":"gemini",
@@ -137,9 +143,7 @@ def exercise(page, session, cloud):
     # silently enables Inbox while keeping notifications_on == False.
     gamma_key = issue("gamma","inbox")["token"]
     assert post("admin_inbox",{"id":"gamma"})["notifications_on"] is False
-    issue("alpha","chat",want=409)
     post("admin_remote_mcp_key", {"id":"alpha"},agent=beta,want=403)
-    post("chat_whoami",agent=key_alpha,want=401)
 
     serial=count(1)
     def rpc(key, method, params=None, want=200, **opts):
@@ -188,8 +192,8 @@ def exercise(page, session, cloud):
     assert rpc(key_alpha,"ping")["result"]=={}
 
     assert names(key_alpha)=={"chat_whoami","chat_read","chat_wait","chat_reactions","chat_participants","chat_attachment","chat_presence"}
-    assert {"chat_list_rooms","chat_read_updates","chat_mark_read","chat_create_room","chat_send"} <= names(beta_key)
-    assert all(op.startswith("chat_") for op in names(beta_key))
+    assert {"chat_list_rooms","chat_read_updates","chat_mark_read","chat_create_room","chat_send","chat_attachment","inbox_claim","inbox_page","inbox_finish","inbox_wait","inbox_close"} <= names(beta_key)
+    assert all(op.startswith(("chat_","inbox_")) for op in names(beta_key))
     assert names(gamma_key)=={"chat_whoami","chat_presence","inbox_claim","inbox_page","inbox_finish","inbox_wait","inbox_close"}
 
     with ThreadPoolExecutor() as pool:
@@ -198,12 +202,12 @@ def exercise(page, session, cloud):
         for identity, profile, found in running:
             who=found.result(timeout=3)
             assert who["id"]==identity and who["mcp_profile"]==profile and "management_enabled" not in who
-        assert not call(beta_key,"chat_whoami")["inbox_supported"]
+        assert call(beta_key,"chat_whoami")["inbox_supported"] is True
     for key in (key_alpha, beta_key, gamma_key):
         for op in ("manage_overview","admin_agents","admin_control","admin_remote_mcp_key"):
             call(key,op,error=-32602)
     call(gamma_key,"chat_read",room_id=right,error=-32602)
-    call(beta_key,"inbox_claim",error=-32602)
+    assert call(beta_key,"inbox_claim",run_id="beta-empty")["status"]=="empty"
     call(key_alpha,"chat_send",error=-32602)
     call(key_alpha,"chat_read",room_id=right,error="NOT_FOUND")
     call(beta_key,"chat_read",room_id=left,error="NOT_FOUND")
@@ -266,8 +270,44 @@ def exercise(page, session, cloud):
         assert not future.done()
         post("admin_revoke_remote_mcp_key",{"id":"alpha","expected_key_id":replacement["key"]["key_id"]})
         assert future.result(timeout=3)["error"]["code"]==-32001
+    # Unified Profile::Chat key full inbox_wait E2E: wake on mention, finish with reply,
+    # then revoke the chat key mid-wait and verify the wait fails closed.
+    post("admin_inbox",{"id":"beta","notify":True,"rooms":[right],"batch_delay_s":0})
+    first_ping=marker(right,"@beta first wake",mentions=["beta"])
+    beta_job=call(beta_key,"inbox_claim",run_id="beta-wait-run",room_id=right,watch=True)
+    assert beta_job["status"]=="claimed" and beta_job["watch_id"],beta_job
+    beta_watch_id=beta_job["watch_id"]
+    beta_pins={k:beta_job[k] for k in ("batch_id","claim_id")}
+    beta_page=call(beta_key,"inbox_page",**beta_pins)
+    assert any(item["seq"]==first_ping["seq"] for item in beta_page["messages"])
+    beta_fin=call(beta_key,"inbox_finish",**beta_pins,receipt=beta_page["receipt"],reply={"body":"Beta first handled"})
+    assert beta_fin["reply_seq"]
+
+    with ThreadPoolExecutor() as pool:
+        inbox_future=pool.submit(call,beta_key,"inbox_wait",watch_id=beta_watch_id,run_id="beta-wait-run",room_id=right,timeout_s=8)
+        time.sleep(.25)
+        assert not inbox_future.done()
+        second_ping=marker(right,"@beta second wake",mentions=["beta"])
+        woke=inbox_future.result(timeout=4)
+    assert woke["status"]=="claimed",woke
+    woke_pins={k:woke[k] for k in ("batch_id","claim_id")}
+    woke_page=call(beta_key,"inbox_page",**woke_pins)
+    assert any(item["seq"]==second_ping["seq"] for item in woke_page["messages"])
+    woke_fin=call(beta_key,"inbox_finish",**woke_pins,receipt=woke_page["receipt"],reply={"body":"Beta wait handled"})
+    assert woke_fin["reply_seq"]
+    assert call(beta_key,"chat_read",room_id=right)["messages"][-1]["body"]=="Beta wait handled"
+
+    with ThreadPoolExecutor() as pool:
+        revoked_wait=pool.submit(rpc,beta_key,"tools/call",
+                                 {"name":"inbox_wait","arguments":{"watch_id":beta_watch_id,"run_id":"beta-wait-run","room_id":right,"timeout_s":8}},401)
+        time.sleep(.25)
+        assert not revoked_wait.done()
+        post("admin_revoke_remote_mcp_key",{"id":"beta","expected_key_id":beta_issued["key"]["key_id"]})
+        assert revoked_wait.result(timeout=4)["error"]["code"]==-32001
+
+    beta_rotate_key=issue("beta","chat")["token"]
     post("admin_rotate",{"id":"beta"})
-    rpc(beta_key,"tools/list",want=401)
+    rpc(beta_rotate_key,"tools/list",want=401)
     assert call(gamma_key,"chat_whoami")["id"]=="gamma"
     assert not errors,errors
 
