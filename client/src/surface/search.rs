@@ -5,7 +5,7 @@ use crate::surface::dom_util::{
     ListenerGuard,
 };
 use crate::surface::liquid::{directional, skin, Liquid};
-use crate::surface::math::{clamp, js_num, lerp, unit, LocalRect};
+use crate::surface::math::{clamp, js_num, lerp, rejoin, smooth, unit, LocalRect};
 use crate::surface::raf;
 use js_sys::{Array, Function, Object};
 use std::cell::RefCell;
@@ -45,6 +45,8 @@ struct Stage {
     end: f64,
     duration: f64,
     at: f64,
+    initial_shrink: f64,
+    initial_dip: f64,
 }
 
 struct SearchRun {
@@ -56,6 +58,8 @@ struct SearchRun {
     slot: f64,
     water: Option<Liquid>,
     flight: f64,
+    shrink: f64,
+    dip: f64,
     spread: f64,
     opening: bool,
     stages: Vec<Stage>,
@@ -165,7 +169,7 @@ impl SearchState {
         } else {
             [
                 (StageKey::Spread, 0.0, 235.0),
-                (StageKey::Flight, 0.0, 170.0),
+                (StageKey::Flight, 0.0, 344.0),
             ]
         };
         let mut stages = Vec::new();
@@ -183,6 +187,8 @@ impl SearchState {
                 end,
                 duration,
                 at: now,
+                initial_shrink: run.shrink,
+                initial_dip: run.dip,
             });
             now += duration;
         }
@@ -218,7 +224,23 @@ impl SearchState {
         };
         let stage_key = stage.key;
         let t = clamp((now - stage.at) / stage.duration, 0.0, 1.0);
-        let val = lerp(stage.start, stage.end, t * t * (3.0 - 2.0 * t));
+        let mut travel = t;
+        if matches!(stage_key, StageKey::Flight) {
+            if run.opening {
+                let u = smooth(0.0, 1.0, t);
+                run.shrink = lerp(stage.initial_shrink, 1.0, u);
+                run.dip = stage.initial_dip * (1.0 - u);
+            } else {
+                let step = rejoin(t);
+                travel = step.approach;
+                run.shrink = stage.initial_shrink * (1.0 - step.width);
+                run.dip = stage.initial_dip * (1.0 - travel) + step.dip * stage.start;
+            }
+        } else {
+            run.shrink = 1.0;
+            run.dip = 0.0;
+        }
+        let val = lerp(stage.start, stage.end, smooth(0.0, 1.0, travel));
         run.set_stage_val(stage_key, val);
 
         let flight = run.flight;
@@ -231,7 +253,7 @@ impl SearchState {
         let dy = land_y - stock_y;
         let ink_x = stock_x + dx * flight;
         let ink_y = stock_y + dy * flight;
-        let climb = (PI * flight).sin() * lift;
+        let climb = (PI * flight).sin() * lift - run.dip;
         let heading = unit(dx, dy - PI * (PI * flight).cos() * lift);
         let size = 40.0;
         let radius = size / 2.0;
@@ -279,7 +301,7 @@ impl SearchState {
 
         let origin = run.closed.paper;
         let destination = run.open.paper;
-        let shrink = run.slot * flight;
+        let shrink = run.slot * run.shrink;
         let remaining = LocalRect {
             x: origin.x + shrink / 2.0,
             y: origin.y,
@@ -305,11 +327,11 @@ impl SearchState {
                 .map(|w| {
                     w.draw(
                         Some(remaining),
-                        ink_x,
-                        ink_y - climb,
+                        [ink_x, ink_y - climb],
                         radius,
                         Some([stock_x, stock_y]),
                         Some(heading),
+                        !opening,
                     )
                 })
                 .unwrap_or(0.0)
@@ -562,6 +584,8 @@ pub fn search(
                     slot,
                     water,
                     flight: if opening { 0.0 } else { 1.0 },
+                    shrink: if opening { 0.0 } else { 1.0 },
+                    dip: 0.0,
                     spread: if opening { 0.0 } else { 1.0 },
                     opening,
                     stages: Vec::new(),

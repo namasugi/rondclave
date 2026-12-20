@@ -196,11 +196,11 @@ impl Liquid {
     pub fn draw(
         &self,
         box_r: Option<LocalRect>,
-        x: f64,
-        y: f64,
+        [x, y]: [f64; 2],
         radius: f64,
         seed: Option<[f64; 2]>,
         heading: Option<[f64; 2]>,
+        merging: bool,
     ) -> f64 {
         let (Some(pull), Some(seed), Some(heading)) = (&self.pull, seed, heading) else {
             if let Some(pull) = &self.pull {
@@ -240,7 +240,9 @@ impl Liquid {
             dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r
         };
         let gap = outside(x, y) - radius;
-        let stretch = smooth(0.4, 19.0, progress) * (1.0 - smooth(22.0, 50.0, gap));
+        // Reach out sooner on approach, then widen the bridge as the drop lands.
+        let reach = if merging { 48.0 } else { 34.0 };
+        let stretch = smooth(0.4, 19.0, progress) * (1.0 - smooth(reach - 12.0, reach + 16.0, gap));
         if stretch <= 0.001 {
             self.hide();
             return 0.0;
@@ -270,18 +272,21 @@ impl Liquid {
             ty = -ty;
         }
         let protrude = 20.0 * stretch;
-        let neck_on = gap > -5.0 && gap < 34.0;
-        let pinch = 1.0 - smooth(2.0, 34.0, gap);
+        let neck_on = gap > -5.0 && gap < reach;
+        let pinch = 1.0 - smooth(2.0, reach, gap);
         let mouth = 10.0 + 7.0 * stretch;
-        let neck = 0.36_f64.max(radius * 0.31 * pinch);
+        let neck = 0.36_f64.max(radius * (if merging { 0.50 } else { 0.31 }) * pinch);
         let back = (radius * radius - neck * neck).max(0.0).sqrt();
         let bx = x - ux * back;
         let by = y - uy * back;
 
-        let left = ax - 32.0 + (if neck_on { bx - ax } else { 0.0 }).min(0.0);
-        let top = ay - 32.0 + (if neck_on { by - ay } else { 0.0 }).min(0.0);
-        let span_x = 64.0 + if neck_on { (bx - ax).abs() } else { 0.0 };
-        let span_y = 64.0 + if neck_on { (by - ay).abs() } else { 0.0 };
+        // The crest reaches 20px and the mouth 17px. Bound the SVG to the
+        // painted bridge even for a diagonal approach to the end button.
+        let pad = 22.0;
+        let left = ax - pad + (if neck_on { bx - ax } else { 0.0 }).min(0.0);
+        let top = ay - pad + (if neck_on { by - ay } else { 0.0 }).min(0.0);
+        let span_x = 2.0 * pad + if neck_on { (bx - ax).abs() } else { 0.0 };
+        let span_y = 2.0 * pad + if neck_on { (by - ay).abs() } else { 0.0 };
         let vertex =
             |px: f64, py: f64| -> String { format!("{} {}", fmt2(px - left), fmt2(py - top)) };
         let root = |side: f64, wide: f64, inset: f64| -> String {

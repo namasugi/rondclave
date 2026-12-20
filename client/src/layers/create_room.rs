@@ -27,6 +27,7 @@ impl CreateRoomView {
         let form = elem("form");
         set_attr(&form, "id", "create");
         set_attr(&form, "class", "layer-card");
+        set_attr(&form, "autocomplete", "off");
         set_hidden(&form, true);
 
         let grip = elem("div");
@@ -42,13 +43,36 @@ impl CreateRoomView {
         set_bool_attr(&title, "autofocus", true);
         title.set_text_content(Some(&t("room.createTitle")));
 
+        let cancel_text = t("common.cancel");
+        let cancel_btn = elem("button");
+        set_attr(&cancel_btn, "id", "cancel-room");
+        set_attr(&cancel_btn, "type", "button");
+        set_attr(&cancel_btn, "class", "ink-action");
+        set_attr(&cancel_btn, "data-form-ink", "cancel");
+        set_attr(&cancel_btn, "aria-label", &cancel_text);
+        set_attr(&cancel_btn, "title", &cancel_text);
+        let cancel_glyph = glyph("close-icon", "icon ink-action-glyph");
+        set_attr(&cancel_glyph, "viewBox", "0 0 24 24");
+        let cancel_label = elem("span");
+        set_attr(&cancel_label, "class", "ink-action-label");
+        cancel_label.set_text_content(Some(&cancel_text));
+        append(&cancel_btn, &cancel_glyph);
+        append(&cancel_btn, &cancel_label);
+
+        // Keep the name field next in the tab order after the focused title.
+        append(&grip, &cancel_btn);
         append(&grip, &mark);
         append(&grip, &title);
         append(&form, &grip);
 
         let name_label_el = elem("label");
         let name_label = text_node(&t("room.name"));
-        let name_input = elem("input");
+        // Safari may offer contact AutoFill for a text input even with autocomplete off.
+        let name_input = elem("textarea");
+        set_attr(&name_input, "rows", "1");
+        set_attr(&name_input, "wrap", "off");
+        set_attr(&name_input, "enterkeyhint", "done");
+        set_attr(&name_input, "aria-multiline", "false");
         set_attr(&name_input, "id", "room-name");
         set_attr(&name_input, "maxlength", "80");
         set_bool_attr(&name_input, "required", true);
@@ -63,6 +87,7 @@ impl CreateRoomView {
         set_attr(&topic_input, "id", "topic");
         set_attr(&topic_input, "maxlength", "500");
         set_attr(&topic_input, "rows", "2");
+        set_attr(&topic_input, "autocomplete", "off");
         append(&topic_label_el, &topic_label);
         append(&topic_label_el, &topic_input);
         append(&form, &topic_label_el);
@@ -99,34 +124,13 @@ impl CreateRoomView {
         error.set_text_content(Some(&t("room.createUnknown")));
         append(&form, &error);
 
-        let row = elem("div");
-        set_attr(&row, "class", "row");
-
-        let cancel_text = t("common.cancel");
-        let cancel_btn = elem("button");
-        set_attr(&cancel_btn, "id", "cancel-room");
-        set_attr(&cancel_btn, "type", "button");
-        set_attr(&cancel_btn, "class", "ink-action");
-        set_attr(&cancel_btn, "data-form-ink", "cancel");
-        set_attr(&cancel_btn, "aria-label", &cancel_text);
-        set_attr(&cancel_btn, "title", &cancel_text);
-        let cancel_glyph = glyph("close-icon", "icon ink-action-glyph");
-        set_attr(&cancel_glyph, "viewBox", "0 0 24 24");
-        let cancel_label = elem("span");
-        set_attr(&cancel_label, "class", "ink-action-label");
-        cancel_label.set_text_content(Some(&cancel_text));
-        append(&cancel_btn, &cancel_glyph);
-        append(&cancel_btn, &cancel_label);
-
         let submit_key = "common.create";
         let submit_btn = elem("button");
         set_attr(&submit_btn, "id", "submit-room");
         set_attr(&submit_btn, "class", "primary");
         submit_btn.set_text_content(Some(&t(submit_key)));
 
-        append(&row, &cancel_btn);
-        append(&row, &submit_btn);
-        append(&form, &row);
+        append(&form, &submit_btn);
 
         append(host, &shade);
         append(host, &form);

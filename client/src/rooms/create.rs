@@ -82,7 +82,7 @@ pub fn update_create() {
     let locked = create_attempt.is_truthy();
     let creating = runtime::read("creating").is_truthy();
 
-    if let Some(name) = runtime::id("room-name").dyn_ref::<web_sys::HtmlInputElement>() {
+    if let Some(name) = runtime::id("room-name").dyn_ref::<web_sys::HtmlTextAreaElement>() {
         name.set_read_only(locked);
     }
     if let Some(topic) = runtime::id("topic").dyn_ref::<web_sys::HtmlTextAreaElement>() {
@@ -173,6 +173,30 @@ pub fn install_create_room() {
     dom::set(cancel_room.as_ref(), "onclick", &on_cancel_js);
     closures.push(on_cancel_js);
 
+    let title = runtime::id("room-name");
+    dom::listen(&title, "keydown", |event| {
+        let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>() else {
+            return;
+        };
+        if key.key() == "Enter" && !key.is_composing() && key.key_code() != 229 {
+            event.prevent_default();
+            if let Some(form) = runtime::id("create").dyn_ref::<web_sys::HtmlFormElement>() {
+                let _ = form.request_submit();
+            }
+        }
+    });
+    dom::listen(&title, "input", |_| {
+        let field = runtime::id("room-name").unchecked_into::<web_sys::HtmlTextAreaElement>();
+        let value = field.value();
+        if value.contains('\n') {
+            let caret = field.selection_start().ok().flatten();
+            field.set_value(&value.replace('\n', " "));
+            if let Some(pos) = caret {
+                let _ = field.set_selection_range(pos, pos);
+            }
+        }
+    });
+
     let create_form = runtime::id("create");
     let on_submit = Closure::wrap(Box::new(move |e: web_sys::Event| {
         e.prevent_default();
@@ -186,7 +210,7 @@ pub fn install_create_room() {
             return;
         }
         let name = runtime::id("room-name")
-            .dyn_ref::<web_sys::HtmlInputElement>()
+            .dyn_ref::<web_sys::HtmlTextAreaElement>()
             .map(|i| i.value().trim().to_string())
             .unwrap_or_default();
         let topic = runtime::id("topic")

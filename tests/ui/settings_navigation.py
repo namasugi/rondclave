@@ -56,7 +56,7 @@ def exercise(page, session):
             page.evaluate("""([x,y,points,cancel]) => {
               const target = document.elementFromPoint(x,y);
               const send = (type, x, y, released = false) => {
-                const p = {clientX:x,clientY:y}, e = new Event(type,{bubbles:true,cancelable:true});
+                const p = {clientX:x,clientY:y}, e = new TouchEvent(type,{bubbles:true,cancelable:true});
                 Object.defineProperties(e,{touches:{value:released?[]:[p]},changedTouches:{value:[p]}});
                 target.dispatchEvent(e);
               };

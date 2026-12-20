@@ -43,7 +43,27 @@ def exercise(page, session):
 
     sidebar_tap(page, "#add-room")
     expect(get("#create-title")).to_be_focused()
-    get("#room-name").fill("そのまま · 保持")
+    expect(get("#create-grip #cancel-room")).to_be_visible()
+    expect(get("#room-name")).to_have_attribute("rows", "1")
+    for selector in ("#create", "#room-name", "#topic"):
+        expect(get(selector)).to_have_attribute("autocomplete", "off")
+    page.keyboard.press("Tab")
+    expect(get("#room-name")).to_be_focused()
+    get("#room-name").fill("そのまま\n· 保持")
+    expect(get("#room-name")).to_have_value("そのまま · 保持")
+    # Count native submissions without actually creating a room.
+    get("#create").evaluate("""form => {
+        window.submits = 0;
+        form.addEventListener('submit', event => {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            window.submits++;
+        }, true);
+    }""")
+    get("#room-name").dispatch_event("keydown", {"key": "Enter", "isComposing": True})
+    assert page.evaluate("window.submits") == 0
+    get("#room-name").press("Enter")
+    assert page.evaluate("window.submits") == 1
     get("#room-visibility").select_option("open")
     create_labels = set()
     for locale in LOCALES:
@@ -51,6 +71,13 @@ def exercise(page, session):
         list_name, create_title, table_name, private, opened = TABLE_COPY[locale]
         expect(get("#rooms")).to_have_attribute("aria-label", list_name)
         expect(get("#create-title")).to_have_text(create_title)
+        expect(get("#submit-room")).to_have_text(t("common.create"))
+        assert get("#create").evaluate("""form => {
+            const rect = id => form.querySelector(id).getBoundingClientRect();
+            const x = rect('#cancel-room'), title = rect('#create-title');
+            return x.left >= title.right && Math.abs(x.top+x.height/2-title.top-title.height/2)<1 &&
+                rect('#submit-room').width >= rect('#room-name').width - 1;
+        }""")
         expect(get("#room-name")).to_have_accessible_name(table_name)
         expect(get('#room-visibility option[value="private"]')).to_have_text(private)
         expect(get('#room-visibility option[value="open"]')).to_have_text(opened)

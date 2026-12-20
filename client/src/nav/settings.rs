@@ -82,7 +82,100 @@ fn set_page_entry(anim: JsValue) {
     });
 }
 
+fn heading_mark(grip: &Element, home: bool) -> (HtmlElement, Element) {
+    let mark_class = if home {
+        "settings-leading-ink"
+    } else {
+        "settings-leading-ink settings-leading-back"
+    };
+    let mark = el("span", mark_class, None);
+    let source_mark = if home {
+        runtime::id("settings-mark")
+    } else {
+        runtime::id("manage-back")
+            .query_selector(".icon")
+            .ok()
+            .flatten()
+            .expect("missing back icon")
+    };
+    let glyph = source_mark
+        .clone_node_with_deep(true)
+        .expect("clone glyph")
+        .unchecked_into::<Element>();
+    let _ = glyph.remove_attribute("id");
+    let _ = glyph.remove_attribute("data-settings-root");
+    let _ = glyph.set_attribute("focusable", "false");
+    let _ = mark.set_attribute("aria-hidden", "true");
+    let _ = mark.append_child(&glyph);
+    let _ = grip.append_child(&mark);
+    let _ = grip.set_attribute("data-heading-ink", "");
+
+    (mark, glyph)
+}
+
+// Keep the real label and button accessible until navigation commits.
+pub(crate) fn begin_back_heading(key: &str, home: bool) {
+    heading_reset();
+    let grip = runtime::id("manage-grip");
+    let heading = runtime::id("settings-title");
+    heading_mark(&grip, home);
+    for text in [
+        runtime::id("settings-title-label")
+            .text_content()
+            .unwrap_or_default(),
+        dom::t(key),
+    ] {
+        let ink = el("span", "settings-title-ink", Some(&text));
+        let _ = ink.set_attribute("aria-hidden", "true");
+        let _ = heading.append_child(&ink);
+    }
+    let _ = heading.set_attribute("data-animating", "");
+    let _ = grip.set_attribute("data-back-heading", "");
+}
+
+pub(crate) fn seek_back_heading(progress: f64) {
+    set_style(
+        &runtime::id("manage-grip"),
+        "--back-progress",
+        &progress.to_string(),
+    );
+}
+
+pub(crate) fn settle_back_heading(progress: f64, end: f64, timing: &JsValue) {
+    let grip = runtime::id("manage-grip");
+    let frame = |p: f64| runtime::obj(&[("--back-progress", p.to_string().into())]);
+    // The page animation owns cleanup, including interrupted transitions.
+    let frames = Array::of2(&frame(progress), &frame(end));
+    if let Some(anim) = animate_el(&grip, &frames, timing) {
+        BACK_INK.with(|slot| slot.replace(Some(anim)));
+    }
+}
+
+thread_local! {
+    static BACK_INK: RefCell<Option<Animation>> = const { RefCell::new(None) };
+}
+
+fn clear_back_heading() {
+    let Some(grip) = runtime::find("manage-grip") else {
+        return;
+    };
+    if !grip.has_attribute("data-back-heading") {
+        return;
+    }
+    if let Some(anim) = BACK_INK.with(|slot| slot.take()) {
+        anim.cancel();
+    }
+    remove_style(&grip, "--back-progress");
+    let _ = grip.remove_attribute("data-back-heading");
+    let _ = grip.remove_attribute("data-heading-ink");
+    let _ = runtime::id("settings-title").remove_attribute("data-animating");
+    while let Ok(Some(node)) = grip.query_selector(".settings-leading-ink, .settings-title-ink") {
+        node.remove();
+    }
+}
+
 pub fn heading_reset() {
+    clear_back_heading();
     let prev = HEADING.with(|cell| cell.borrow_mut().layers.take());
     let Some(layers) = prev else {
         return;
@@ -102,6 +195,7 @@ pub fn heading_reset() {
 }
 
 pub fn heading_cancel_preview() {
+    clear_back_heading();
     let label_text = runtime::id("settings-title-label")
         .text_content()
         .unwrap_or_default();
@@ -176,32 +270,7 @@ pub fn heading_stage(next: &str, duration: f64, home: Option<bool>) {
         return;
     }
 
-    let mark_class = if home {
-        "settings-leading-ink"
-    } else {
-        "settings-leading-ink settings-leading-back"
-    };
-    let mark = el("span", mark_class, None);
-    let source_mark = if home {
-        runtime::id("settings-mark")
-    } else {
-        runtime::id("manage-back")
-            .query_selector(".icon")
-            .ok()
-            .flatten()
-            .expect("missing back icon")
-    };
-    let glyph = source_mark
-        .clone_node_with_deep(true)
-        .expect("clone glyph")
-        .unchecked_into::<Element>();
-    let _ = glyph.remove_attribute("id");
-    let _ = glyph.remove_attribute("data-settings-root");
-    let _ = glyph.set_attribute("focusable", "false");
-    let _ = mark.set_attribute("aria-hidden", "true");
-    let _ = mark.append_child(&glyph);
-    let _ = grip.append_child(&mark);
-    let _ = grip.set_attribute("data-heading-ink", "");
+    let (mark, glyph) = heading_mark(&grip, home);
 
     let wet = "80% 0%";
     let dry = "0% 0%";
@@ -466,6 +535,10 @@ pub fn settings_back_reveal(distance: f64) {
         let route = settings_route();
         let child = runtime::id(&route).unchecked_into::<HtmlElement>();
         cancel_page_entry();
+        let key = dom::get(&settings_page("settings"), "title")
+            .as_string()
+            .unwrap_or_default();
+        begin_back_heading(&key, true);
         let _ = child.set_attribute("data-settings-sliding", "");
         parent.set_inert(true);
         let _ = parent.set_attribute("aria-hidden", "true");
@@ -473,6 +546,7 @@ pub fn settings_back_reveal(distance: f64) {
         BACK.with(|cell| cell.borrow_mut().child = Some(child));
     }
     let progress = (distance / width as f64).clamp(0.0, 1.0);
+    seek_back_heading(progress);
     let (front_translate, under_translate, under_opacity) = back_frames(progress);
     let child = BACK.with(|cell| {
         let mut state = cell.borrow_mut();
@@ -504,13 +578,6 @@ pub fn settings_back_settle(accepted: bool) {
     };
 
     if child.is_none() || reduced || hidden || end == progress {
-        if accepted && !reduced && !hidden {
-            settings_back_reset();
-            let title_key = dom::get(&settings_page("settings"), "title")
-                .as_string()
-                .unwrap_or_default();
-            heading_stage(&dom::t(&title_key), 218.0, Some(true));
-        }
         done();
         return;
     }
@@ -527,12 +594,7 @@ pub fn settings_back_settle(accepted: bool) {
         ("easing", "cubic-bezier(.2,.78,.26,1)".into()),
         ("fill", "forwards".into()),
     ]);
-    if accepted {
-        let title_key = dom::get(&settings_page("settings"), "title")
-            .as_string()
-            .unwrap_or_default();
-        heading_stage(&dom::t(&title_key), duration, Some(true));
-    }
+    settle_back_heading(progress, end, &timing);
 
     let out_frames = Array::of2(
         &runtime::obj(&[("translate", start_front.into())]),

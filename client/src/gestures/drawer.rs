@@ -231,8 +231,11 @@ impl DrawerState {
         let active = runtime::read("active");
         let chat_shell = runtime::read("chatShell");
         let page = dom::call(&chat_shell, "page", &[]);
-        let is_welcome = page.as_string().as_deref() == Some("welcome");
-        if !active.is_truthy() && !is_welcome && !dialog_is_open(&self.dialog) {
+        let standalone = matches!(
+            page.as_string().as_deref(),
+            Some("welcome" | "bookmarks" | "mentions")
+        );
+        if !active.is_truthy() && !standalone && !dialog_is_open(&self.dialog) {
             return false;
         }
         if swipe::is_swipe_open() {
@@ -763,6 +766,9 @@ pub fn install_room_drawer() -> JsValue {
                     {
                         return;
                     }
+                } else if closest(&point, "#bookmarks, #mentions").is_some() {
+                    // Result rows are buttons. Reserve taps until horizontal lock.
+                    right = true;
                 } else {
                     let control = closest(&point, SWIPE_REPLY_CONTROL);
                     if closest(&point, "#welcome, #feed, #room > .pane-header").is_none() {
@@ -952,6 +958,8 @@ pub fn install_room_drawer() -> JsValue {
     // Consume a horizontal fling only after axis lock.
     let surfaces = [
         runtime::find("welcome"),
+        runtime::find("bookmarks"),
+        runtime::find("mentions"),
         runtime::find("feed"),
         runtime::find("room").and_then(|r| query_selector(&r, ".pane-header")),
         runtime::find("room-info"),
@@ -975,10 +983,17 @@ pub fn install_room_drawer() -> JsValue {
         );
     }
 
-    // A swipe across a room button must not also activate it.
+    // A swipe across a room or result button must not also activate it.
+    for surface in [
+        Some(dialog.clone()),
+        runtime::find("bookmarks"),
+        runtime::find("mentions"),
+    ]
+    .into_iter()
+    .flatten()
     {
         let rc = state_rc.clone();
-        listen_opts(dialog.as_ref(), "click", true, None, move |ev: Event| {
+        listen_opts(surface.as_ref(), "click", true, None, move |ev: Event| {
             let detail = dom::get(ev.as_ref(), "detail").as_f64().unwrap_or(0.0);
             if rc.borrow().swiped && detail != 0.0 {
                 ev.prevent_default();

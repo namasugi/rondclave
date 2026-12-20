@@ -15,7 +15,7 @@ use crate::runtime;
 
 mod helpers;
 mod room_info;
-mod settings;
+pub(crate) mod settings;
 
 use helpers::{
     bump_page_version, dialog_is_open, focus, focus_no_scroll, has_open_dialog,

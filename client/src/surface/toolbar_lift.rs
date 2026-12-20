@@ -4,7 +4,7 @@ use crate::surface::dom_util::{
     set_prop, set_style_prop,
 };
 use crate::surface::liquid::{directional, skin, Liquid};
-use crate::surface::math::{clamp, js_num, lerp, unit, LocalRect};
+use crate::surface::math::{clamp, js_num, lerp, rejoin, unit, LocalRect};
 use crate::surface::raf;
 use js_sys::{Function, Object};
 use std::cell::RefCell;
@@ -190,7 +190,11 @@ impl LiftState {
             motion,
         } = params;
         let raw = clamp((now - started) / duration, 0.0, 1.0);
-        let t = raw.powf(1.65);
+        let t = if motion.is_some() {
+            rejoin(raw).width
+        } else {
+            raw.powf(1.65)
+        };
         if raw == 1.0 {
             self.reset();
             return false;
@@ -250,11 +254,11 @@ impl LiftState {
                     };
                     let strain = back_water.draw(
                         Some(box_r),
-                        cx - layout.left,
-                        cy - layout.top,
+                        [cx - layout.left, cy - layout.top],
                         r,
                         seed,
                         heading,
+                        true,
                     );
                     if let Some(hd) = heading {
                         skin(Some(plate), hd, strain);

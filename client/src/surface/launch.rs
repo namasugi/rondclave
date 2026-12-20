@@ -7,7 +7,7 @@ use crate::surface::dom_util::{
 };
 use crate::surface::liquid::{skin, Liquid};
 use crate::surface::math::{
-    arc, bend_limit, clamp, flight_fraction, flowering, js_num, lerp, Rect,
+    arc, bend_limit, clamp, flight_fraction, flowering, js_num, lerp, rejoin, Rect,
 };
 use crate::surface::raf;
 use js_sys::{Array, Function, Object};
@@ -189,11 +189,11 @@ fn paint_launch(state: &Rc<RefCell<LaunchState>>, now: f64) -> bool {
                                         w: bar_w,
                                         h: bar_h,
                                     }),
-                                    pt.x - layout.left,
-                                    pt.y - layout.top,
+                                    [pt.x - layout.left, pt.y - layout.top],
                                     bead,
                                     Some([from[0] - layout.left, from[1] - layout.top]),
                                     Some(pt.heading),
+                                    false,
                                 )
                             })
                             .unwrap_or(0.0);
@@ -482,6 +482,7 @@ struct ReturnDropState {
     home: Rect,
     radius: f64,
     lift: JsValue,
+    water: Option<Liquid>,
     done: Option<Function>,
     raf_id: u64,
     stopped: bool,
@@ -499,6 +500,9 @@ impl ReturnDropState {
         raf::cancel(self.raf_id);
         self.raf_id = 0;
         self.plate.remove();
+        if let Some(water) = self.water.take() {
+            water.remove();
+        }
         remove_dataset(&self.mark, "data-carry-hidden");
         remove_style_prop(&self.panel, "clip-path");
         if !self.in_onfinish {
@@ -568,7 +572,7 @@ pub fn return_drop(
     append_el(&layer, &plate);
 
     let fold_time = 148.0;
-    let rejoin_time = 218.0;
+    let rejoin_time = 392.0;
     let clip_start = if is_truthy(&clip_val) {
         clip_val.as_string().unwrap_or_default()
     } else {
@@ -599,7 +603,14 @@ pub fn return_drop(
     let paper = animate_el(&panel, &frames, &timing);
     let done = done_val.dyn_into::<Function>().ok();
 
+    // A standalone button has no toolbar lift to paint the connecting bridge.
+    let water = if lift_val.is_truthy() {
+        None
+    } else {
+        Liquid::new(&layer, true)
+    };
     let state = Rc::new(RefCell::new(ReturnDropState {
+        water,
         layer,
         panel,
         mark,
@@ -655,13 +666,19 @@ pub fn return_drop(
         let bead_cb = Closure::wrap(
             Box::new(move || plate_for_bead.clone().into()) as Box<dyn FnMut() -> JsValue>
         );
-        let trace_cb = Closure::wrap(Box::new(move |phase: f64| -> JsValue {
-            let pt = arc(
+        let position = move |phase: f64| {
+            let step = rejoin(phase);
+            let mut pt = arc(
                 target,
                 source,
-                flight_fraction(1.0 - phase, length, true),
+                flight_fraction(1.0 - step.approach, length, true),
                 rise,
             );
+            pt.y += step.dip;
+            pt
+        };
+        let trace_cb = Closure::wrap(Box::new(move |phase: f64| -> JsValue {
+            let pt = position(phase);
             let o = Object::new();
             set_prop(&o, "x", &JsValue::from_f64(pt.x));
             set_prop(&o, "y", &JsValue::from_f64(pt.y));
@@ -699,12 +716,7 @@ pub fn return_drop(
                 }
                 let phase = clamp((now - started) / rejoin_time, 0.0, 1.0);
                 let bounds = element_rect(&layer_el);
-                let pt = arc(
-                    target,
-                    source,
-                    flight_fraction(1.0 - phase, length, true),
-                    rise,
-                );
+                let pt = position(phase);
                 set_style_prop(
                     &plate_el,
                     "transform",
@@ -714,6 +726,22 @@ pub fn return_drop(
                         js_num(pt.y - bounds.top - radius)
                     ),
                 );
+                if let Some(water) = &st_m.borrow().water {
+                    let strain = water.draw(
+                        Some(crate::surface::math::LocalRect {
+                            x: home.left - bounds.left,
+                            y: home.top - bounds.top,
+                            w: home.width,
+                            h: home.height,
+                        }),
+                        [pt.x - bounds.left, pt.y - bounds.top],
+                        radius,
+                        Some([target[0] - bounds.left, target[1] - bounds.top]),
+                        Some(pt.heading),
+                        true,
+                    );
+                    skin(Some(&plate_el), pt.heading, strain);
+                }
                 if phase > 0.84 {
                     let ink_val = call_method(&lift_obj, "ink", &[]);
                     if let Some(color) = ink_val.as_string() {

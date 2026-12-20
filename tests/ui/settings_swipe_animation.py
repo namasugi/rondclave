@@ -60,7 +60,7 @@ def exercise(page, session):
             # touch stream at one target; sample real WebKit's rendered frames.
             page.evaluate("""([kind,x,y]) => {
                 if (kind === 'Start') window.uiSwipeTarget = document.elementFromPoint(x,y);
-                const e = new Event('touch' + kind.toLowerCase(), {bubbles:true,cancelable:true});
+                const e = new TouchEvent('touch' + kind.toLowerCase(), {bubbles:true,cancelable:true});
                 const p = {clientX:x,clientY:y}, release = /End|Cancel/.test(kind);
                 Object.defineProperties(e, {touches:{value:release?[]:[p]},changedTouches:{value:[p]}});
                 window.uiSwipeTarget.dispatchEvent(e);
@@ -125,7 +125,7 @@ def exercise(page, session):
             assert frames[0][2:] == [["アーカイブ", "設定"], "#options"], frames
         else:
             assert any(not hidden and x < previous_x - 2 for hidden, x, _, _ in frames[1:]), frames
-            assert all(not titles and mark is None for _, _, titles, mark in frames), frames
+            assert frames[0][2:] == [["アーカイブ", "設定"], "#options"], frames
         idle()
         ink = page.evaluate("window.uiSwipeInk")
         if forward:
@@ -133,7 +133,9 @@ def exercise(page, session):
             title_on = next(i for i, (g, t) in enumerate(ink) if t > .10)
             assert glyph_on < title_on and ink[title_on][0] >= .98, ink
         else:
-            assert not ink, ink
+            assert ink and all(g == t == 0 for g, t in ink), ink
+        expect(title.locator(".settings-title-ink")).to_have_count(0)
+        expect(get(".settings-leading-ink")).to_have_count(0)
 
     sidebar_tap(page, get("#sidebar-manage"))
     idle()
@@ -141,15 +143,23 @@ def exercise(page, session):
     origin = child.bounding_box()["x"]
     row = child.locator(".archive-view").first
     slide = start(row)
-    for dx in (24, 55, 108):
+    def ink_state():
+        return card.evaluate("""node => ['#manage-back .icon', '#settings-title-label + span',
+            '.settings-leading-ink svg', '.settings-title-ink:last-child'].map(selector =>
+                +getComputedStyle(node.querySelector(selector)).opacity)""")
+
+    for dx in (24, 55, 108, 204, 274, 108):
         touch(slide, "Move", dx, 2)
         assert abs(child.bounding_box()["x"] - origin - dx) < 3
         assert parent.bounding_box()["x"] < origin
         assert parent.evaluate("n => n.inert && n.getAttribute('aria-hidden') === 'true'")
         expect(dialog).to_have_accessible_name("アーカイブ")
         expect(title).to_be_focused()
-        expect(title.locator(".settings-title-ink")).to_have_count(0)
-        expect(get(".settings-leading-ink")).to_have_count(0)
+        progress = dx / child.bounding_box()["width"]
+        back, old, icon, new = ink_state()
+        assert abs(back - old) < .01 and abs(old - max(0, 1 - progress * 2.5)) < .03
+        assert abs(icon - min(1, max(0, progress * 4 - 1.6))) < .03
+        assert abs(new - max(0, (progress - .65) / .35)) < .03
     track_settle("touchend")
     touch(slide, "End", 108, 2)
     ordered_frames(origin + 108, forward=True)

@@ -109,6 +109,22 @@ pub fn flowering(t: f64) -> f64 {
     t * (0.65 + t * (1.7 - 1.35 * t))
 }
 
+// Travel first, then dip into the surface and spring back as the slot opens.
+pub struct Rejoin {
+    pub approach: f64,
+    pub dip: f64,
+    pub width: f64,
+}
+
+pub fn rejoin(phase: f64) -> Rejoin {
+    Rejoin {
+        approach: (phase / 0.64).min(1.0),
+        dip: 5.0 * smooth(0.53, 0.67, phase) - 7.0 * smooth(0.67, 0.85, phase)
+            + 2.0 * smooth(0.85, 1.0, phase),
+        width: smooth(0.64, 0.96, phase),
+    }
+}
+
 pub fn flight_fraction(phase: f64, length: f64, peel: bool) -> f64 {
     if !peel || length <= 160.0 {
         return phase * phase * (3.0 - 2.0 * phase);

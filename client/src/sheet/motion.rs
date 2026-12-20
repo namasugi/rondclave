@@ -813,15 +813,18 @@ impl SheetHandle {
             )
         };
 
+        let origin_button = origin
+            .as_ref()
+            .and_then(|f| f.call0(&JsValue::UNDEFINED).ok())
+            .and_then(|v| v.dyn_into::<Element>().ok());
+        let bell = origin_button.as_ref().is_some_and(|el| el.id() == "bell");
         let trigger = source_lift
             .as_ref()
             .map(|sl| call(sl, "home", &[]))
             .filter(|v| v.is_truthy())
             .or_else(|| {
-                origin
+                origin_button
                     .as_ref()
-                    .and_then(|f| f.call0(&JsValue::UNDEFINED).ok())
-                    .and_then(|v| v.dyn_into::<Element>().ok())
                     .map(|el| el.get_bounding_client_rect().into())
             })
             .unwrap_or(JsValue::UNDEFINED);
@@ -886,56 +889,54 @@ impl SheetHandle {
             let _ = call(&l, "stop", &[]);
         }
 
-        if let Some(sl) = source_lift.as_ref() {
-            if y == 0.0 && get(&target, "width").is_truthy() {
-                let surf = surface();
-                if get(&surf, "returnDrop").is_function() {
-                    let on_finish = self.ensure_on_finish_cb();
-                    let mark_js = mark
-                        .as_ref()
-                        .map(|m| JsValue::from(m.clone()))
-                        .unwrap_or(JsValue::UNDEFINED);
-                    let rd = call(
-                        &surf,
-                        "returnDrop",
-                        &[
-                            closest_js(panel.as_ref(), "dialog"),
-                            JsValue::from(panel.clone()),
-                            mark_js,
-                            target.clone(),
-                            get(current.as_ref(), "clipPath"),
-                            sl.clone(),
-                            on_finish,
-                        ],
-                    );
-                    if rd.is_truthy() {
-                        let rd_dur = get(&rd, "duration");
-                        let mut st = self.state.borrow_mut();
-                        st.returning_drop = Some(rd);
-                        st.fade_contents_out(true);
-                        if let Some(sh) = shade.as_ref() {
-                            let alpha_num = alpha
-                                .as_f64()
-                                .or_else(|| alpha.as_string().and_then(|s| s.parse::<f64>().ok()))
-                                .unwrap_or(1.0);
-                            let kf = arr3(
-                                obj_with(&[("opacity", alpha.clone())]).as_ref(),
-                                obj_with(&[
-                                    ("opacity", JsValue::from_f64(alpha_num * 0.55)),
-                                    ("offset", JsValue::from_f64(0.48)),
-                                ])
-                                .as_ref(),
-                                obj_with(&[("opacity", JsValue::from_f64(0.0))]).as_ref(),
-                            );
-                            let timing = obj_with(&[
-                                ("duration", rd_dur),
-                                ("fill", JsValue::from_str("forwards")),
-                                ("easing", JsValue::from_str("ease-out")),
-                            ]);
-                            st.dim = Some(animate_el(sh.as_ref(), &kf, timing.as_ref()));
-                        }
-                        return;
+        if (source_lift.is_some() || bell) && y == 0.0 && get(&target, "width").is_truthy() {
+            let surf = surface();
+            if get(&surf, "returnDrop").is_function() {
+                let on_finish = self.ensure_on_finish_cb();
+                let mark_js = mark
+                    .as_ref()
+                    .map(|m| JsValue::from(m.clone()))
+                    .unwrap_or(JsValue::UNDEFINED);
+                let rd = call(
+                    &surf,
+                    "returnDrop",
+                    &[
+                        closest_js(panel.as_ref(), "dialog"),
+                        JsValue::from(panel.clone()),
+                        mark_js,
+                        target.clone(),
+                        get(current.as_ref(), "clipPath"),
+                        source_lift.clone().unwrap_or(JsValue::UNDEFINED),
+                        on_finish,
+                    ],
+                );
+                if rd.is_truthy() {
+                    let rd_dur = get(&rd, "duration");
+                    let mut st = self.state.borrow_mut();
+                    st.returning_drop = Some(rd);
+                    st.fade_contents_out(true);
+                    if let Some(sh) = shade.as_ref() {
+                        let alpha_num = alpha
+                            .as_f64()
+                            .or_else(|| alpha.as_string().and_then(|s| s.parse::<f64>().ok()))
+                            .unwrap_or(1.0);
+                        let kf = arr3(
+                            obj_with(&[("opacity", alpha.clone())]).as_ref(),
+                            obj_with(&[
+                                ("opacity", JsValue::from_f64(alpha_num * 0.55)),
+                                ("offset", JsValue::from_f64(0.48)),
+                            ])
+                            .as_ref(),
+                            obj_with(&[("opacity", JsValue::from_f64(0.0))]).as_ref(),
+                        );
+                        let timing = obj_with(&[
+                            ("duration", rd_dur),
+                            ("fill", JsValue::from_str("forwards")),
+                            ("easing", JsValue::from_str("ease-out")),
+                        ]);
+                        st.dim = Some(animate_el(sh.as_ref(), &kf, timing.as_ref()));
                     }
+                    return;
                 }
             }
         }

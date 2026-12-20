@@ -29,7 +29,7 @@ def swipe_right(page, points):
         page.evaluate("""([x,y,points]) => {
           const t = document.elementFromPoint(x,y);
           const send = (type,x,y,release = false) => {
-            const p = {clientX:x,clientY:y},e = new Event(type,{bubbles:true,cancelable:true});
+            const p = {clientX:x,clientY:y},e = new TouchEvent(type,{bubbles:true,cancelable:true});
             Object.defineProperties(e,{touches:{value:release?[]:[p]},changedTouches:{value:[p]}});
             t.dispatchEvent(e);
           };
@@ -38,6 +38,35 @@ def swipe_right(page, points):
           const [dx,dy] = points.at(-1);
           send('touchend',x+dx,y+dy,true);
         }""", [x, y, points])
+
+
+def check_slide(page, view, parent, moving_profile):
+    # Hold a drag before release so both engines can inspect the same frame.
+    page.locator("#manage-grip").evaluate("""(grip, [view, parent, moving]) => {
+        const q = id => document.getElementById(id);
+        const profile = q('people-profile'), pane = q('people-' + view);
+        const under = q('people-' + parent), area = q('agents').querySelector('.content');
+        const start = profile.querySelector('.avatar').getBoundingClientRect().left;
+        const send = (type, x) => {
+            const e = new TouchEvent(type, {bubbles:true,cancelable:true});
+            const p = {clientX:x, clientY:grip.getBoundingClientRect().top + 24};
+            Object.defineProperties(e,{touches:{value:[p]}, changedTouches:{value:[p]}});
+            grip.dispatchEvent(e);
+        };
+        send('touchstart', 40);
+        send('touchmove', 140);
+        const box = pane.getBoundingClientRect(), bounds = area.getBoundingClientRect();
+        const face = getComputedStyle(pane, '::before');
+        const top = moving ? bounds.top : profile.getBoundingClientRect().bottom;
+        const shift = profile.querySelector('.avatar').getBoundingClientRect().left - start;
+        if (Math.abs(box.width - bounds.width) > 1 || Math.abs(box.left - bounds.left - 100) > 1 ||
+            Math.abs(shift - (moving ? 100 : 0)) > 1 || under.hidden || !under.inert ||
+            face.boxShadow === 'none' || Math.abs(parseFloat(face.height) - bounds.bottom + top) > 1 ||
+            Math.abs(box.top + parseFloat(face.top) - top) > 1)
+            throw Error(JSON.stringify({box,bounds,top,shift,shadow:face.boxShadow,height:face.height}));
+        send('touchcancel', 140);
+    }""", [view, parent, moving_profile])
+    expect(page.locator("#people-deck")).not_to_have_attribute("data-people-sliding", "")
 
 
 def exercise(page, session):
@@ -102,8 +131,14 @@ def exercise(page, session):
     else:
         expect(get("#people-inbox-open")).to_be_hidden()
     assert get("#agents .content").evaluate("e=>e.scrollWidth <= e.clientWidth + 1")
+    profile = get("#people-profile")
+    size = "e => [e.querySelector('.avatar').offsetWidth, getComputedStyle(e.querySelector('strong')).fontSize]"
+    assert profile.evaluate(size) == [30, '15px']
+    check_slide(page, "detail", "list", True)
     get("#people-connect-open").tap()
     expect(get("#people-connect")).to_be_visible()
+    assert profile.evaluate(size) == [30, '15px']
+    check_slide(page, "connect", "detail", False)
     swipe_right(page, [(25, 1), (71, 3), (9, 4)])
     expect(get("#people-deck")).not_to_have_attribute("data-people-settling", "")
     expect(get("#people-detail")).to_be_hidden()

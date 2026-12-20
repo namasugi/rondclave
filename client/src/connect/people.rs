@@ -8,6 +8,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, HtmlInputElement, KeyboardEvent, MediaQueryList};
 
 use crate::dom::{call, document, get, listen, on_locale, set, t};
+use crate::nav::settings::{begin_back_heading, seek_back_heading, settle_back_heading};
 use crate::runtime;
 
 use super::muse_bridge::clear_muse_panel;
@@ -651,7 +652,11 @@ fn reset_swipe(keep_heading: bool) {
     }
     if let Some(profile) = swipe.profile.as_ref() {
         remove_style_prop(profile, "translate");
+        remove_style_prop(profile, "--people-gutter");
         let _ = profile.remove_attribute("data-people-sliding");
+    }
+    if let Ok(Some(preview)) = swipe.under.query_selector(":scope > [data-action-preview]") {
+        preview.remove();
     }
     remove_style_prop(&swipe.under, "top");
     set_hidden(&swipe.under, true);
@@ -662,7 +667,9 @@ fn reset_swipe(keep_heading: bool) {
 
     if let Some(deck) = STATE.with(|s| s.borrow().deck.clone()) {
         let _ = deck.remove_attribute("data-people-sliding");
-        let _ = deck.remove_attribute("data-people-sliding-list");
+        for prop in ["--people-gutter", "--people-start", "--people-height"] {
+            remove_style_prop(&deck, prop);
+        }
         let _ = deck.remove_attribute("data-people-settling");
     }
     if let Some(scroll) = STATE.with(|s| s.borrow().scroll.clone()) {
@@ -841,7 +848,10 @@ fn preview_swipe(distance: f64) {
         Some(d) => d,
         None => return,
     };
-    let client_width = deck.client_width() as f64;
+    let Some(scroll) = STATE.with(|s| s.borrow().scroll.clone()) else {
+        return;
+    };
+    let client_width = scroll.client_width() as f64;
     if client_width <= 0.0 || !get(deck.as_ref(), "animate").is_truthy() {
         return;
     }
@@ -874,37 +884,75 @@ fn preview_swipe(distance: f64) {
         };
         let front = pane(cur_view);
         let under = pane(target_view);
-        let top = STATE
-            .with(|s| s.borrow().scroll.clone())
-            .map(|el| el.scroll_top() as f64)
-            .unwrap_or(0.0);
+        let top = scroll.scroll_top() as f64;
         let profile_node = runtime::id("people-profile");
-        let profile_hidden = profile_node
-            .dyn_ref::<HtmlElement>()
-            .map(|h| h.hidden())
-            .unwrap_or(false);
-        let slide_profile = target_view == "list" && !profile_hidden;
-        let profile_offset = if slide_profile {
-            let deck_top = deck
-                .dyn_ref::<HtmlElement>()
-                .map(|h| h.offset_top())
-                .unwrap_or(0);
-            let prof_top = profile_node
-                .dyn_ref::<HtmlElement>()
-                .map(|h| h.offset_top())
-                .unwrap_or(0);
-            (deck_top - prof_top).max(0) as f64
+        let slide_profile = target_view == "list" && !profile_node.has_attribute("hidden");
+        let viewport = scroll.get_bounding_client_rect();
+        let bounds = deck.get_bounding_client_rect();
+        let profile = profile_node.get_bounding_client_rect();
+        let gutter = (client_width - bounds.width()) / 2.0;
+        // Clip both pages to the viewport, or to the area below the sticky identity.
+        let start = if target_view == "list" {
+            viewport.top()
+        } else {
+            profile.bottom()
+        };
+        let (heading, restored) = STATE.with(|s| {
+            let st = s.borrow();
+            (
+                st.views[target_view].heading,
+                st.scrolls.get(target_view).copied().unwrap_or_default(),
+            )
+        });
+        begin_back_heading(heading, false);
+        set_style_prop(&deck, "--people-gutter", &format!("{gutter}px"));
+        set_style_prop(
+            &deck,
+            "--people-start",
+            &format!("{}px", start - bounds.top()),
+        );
+        set_style_prop(
+            &deck,
+            "--people-height",
+            &format!("{}px", (viewport.bottom() - start).max(0.0)),
+        );
+        let offset = if slide_profile {
+            profile.top() - bounds.top()
         } else {
             0.0
         };
-        set_style_prop(&under, "top", &format!("{}px", top - profile_offset));
+        // The controls live in the profile on detail, but must travel with the
+        // returning page while the identity stays fixed on its children.
+        let actions = if target_view == "detail" {
+            profile_node
+                .query_selector(".agent-actions")
+                .ok()
+                .flatten()
+                .and_then(|node| node.clone_node_with_deep(true).ok())
+                .and_then(|node| node.dyn_into::<Element>().ok())
+        } else {
+            None
+        };
+        let action_offset = if let Some(actions) = actions {
+            let _ = actions.set_attribute("data-action-preview", "");
+            set_hidden(&actions, false);
+            let _ = under.prepend_with_node_1(&actions);
+            8.0
+        } else {
+            0.0
+        };
+        set_style_prop(
+            &under,
+            "top",
+            &format!("{}px", top + offset - restored - action_offset),
+        );
         if let Some(html) = under.dyn_ref::<HtmlElement>() {
             html.set_inert(true);
         }
         let _ = under.set_attribute("aria-hidden", "true");
         let _ = deck.set_attribute("data-people-sliding", "");
         if slide_profile {
-            let _ = deck.set_attribute("data-people-sliding-list", "");
+            set_style_prop(&profile_node, "--people-gutter", &format!("{gutter}px"));
             let _ = profile_node.set_attribute("data-people-sliding", "");
         }
         set_hidden(&under, false);
@@ -928,6 +976,7 @@ fn preview_swipe(distance: f64) {
     }
 
     let progress = (distance / client_width).clamp(0.0, 1.0);
+    seek_back_heading(progress);
     STATE.with(|s| {
         if let Some(sw) = s.borrow_mut().swipe.as_mut() {
             sw.progress = progress;
@@ -955,19 +1004,18 @@ fn settle_swipe(accepted: bool) {
             sw.under.clone(),
             sw.profile.clone(),
             sw.progress,
-            st.view,
         ))
     });
 
-    let Some((front, under, profile, progress, cur_view)) = snapshot else {
-        reset_swipe(accepted);
+    let Some((front, under, profile, progress)) = snapshot else {
+        reset_swipe(false);
         if accepted {
             back_nav(false);
         }
         return;
     };
     if reduced_motion() || document().hidden() || (end - progress).abs() == 0.0 {
-        reset_swipe(accepted);
+        reset_swipe(false);
         if accepted {
             back_nav(false);
         }
@@ -984,24 +1032,7 @@ fn settle_swipe(accepted: bool) {
         ("fill", JsValue::from_str("forwards")),
     ]);
 
-    if accepted {
-        let heading_key = STATE.with(|s| {
-            let st = s.borrow();
-            st.views
-                .get(cur_view)
-                .and_then(|v| v.parent)
-                .and_then(|p| st.views.get(p))
-                .map(|v| v.heading)
-        });
-        if let Some(key) = heading_key {
-            let heading = runtime::read("settingsHeading");
-            let _ = call(
-                &heading,
-                "stage",
-                &[JsValue::from_str(&t(key)), JsValue::from_f64(duration)],
-            );
-        }
-    }
+    settle_back_heading(progress, end, &timing);
 
     let front_frames = Array::of2(
         &runtime::obj(&[(
@@ -1037,7 +1068,7 @@ fn settle_swipe(accepted: bool) {
     let under_motion = animate_el(&under, &under_frames, &timing);
 
     let on_finish = Closure::wrap(Box::new(move || {
-        reset_swipe(accepted);
+        reset_swipe(false);
         if accepted {
             back_nav(false);
         }
@@ -1054,7 +1085,7 @@ fn settle_swipe(accepted: bool) {
             }
         });
     } else {
-        reset_swipe(accepted);
+        reset_swipe(false);
         if accepted {
             back_nav(false);
         }

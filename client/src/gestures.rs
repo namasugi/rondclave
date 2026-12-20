@@ -103,7 +103,7 @@ pub fn install_gesture_guards() {
             let edge = if phone_matches()
                 && closest(
                     &target,
-                    "#welcome,#feed,#room > .pane-header,#room-drawer,#room-info",
+                    "#welcome,#feed,#room > .pane-header,#room-drawer,#room-info,#bookmarks,#mentions",
                 )
                 .is_some()
             {

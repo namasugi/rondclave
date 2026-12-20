@@ -552,7 +552,7 @@ def exercise(page, session):
               return document.getElementById(panel).getAnimations()
                 .find(a => a.effect.getKeyframes().some(f => 'scale' in f || 'clipPath' in f))?.effect.getTiming().duration;
             }""", panel)
-            assert closing == (190 if button == "bell" else 148), (button, closing)
+            assert closing == 148, (button, closing)
             expect(tab.locator("#" + dialog)).to_be_hidden()
             expect(tab.locator("#" + button)).to_be_focused()
 

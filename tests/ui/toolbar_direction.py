@@ -116,7 +116,7 @@ SAMPLER = """([control, dialog, returning]) => {
       const lip=svg?.querySelector('path')?.getAttribute('d')?.match(/-?[0-9.]+/g)?.map(Number);
       const shape=new DOMMatrix(getComputedStyle(plate,'::before').transform);
       frames.push({at:now-at,center:[p.x+p.width/2,p.y+p.height/2],
-        local:[shape.a,shape.b], width:tool.getBoundingClientRect().width,
+        local:[shape.a,shape.b], width:(dialog ? tool : host.querySelector(".search-paper")).getBoundingClientRect().width,
         pulling:!!svg, linked:svg?.hasAttribute('data-lift-linked')||false,
         pointer:b ? getComputedStyle(svg).pointerEvents : null,
         tone:svg?.querySelector('linearGradient stop')?.style.stopColor || null,
@@ -152,6 +152,15 @@ def analysis(sample, name):
     assert any(frames[i]["linked"] for i in stretching), (name, reverse, frames)
     assert any(not frames[i]["linked"] for i in stretching), (name, reverse, frames)
     assert all(frames[i]["pointer"] == "none" for i in stretching), name
+    if reverse:
+        widths = [f["width"] for f in frames]
+        home = frames[-1]["center"]
+        first_growth = next(i for i, w in enumerate(widths) if w > widths[0] + 1)
+        assert hypot(*minus(frames[first_growth]["center"], home)) < 7, (name, widths)
+        assert widths[-1] - widths[0] > 48, (name, widths)
+        travel = [f["center"][1] - home[1] for f in frames[first_growth-1:]]
+        assert max(travel) > 3 and min(travel) < -1, (name, travel)
+        assert travel.index(max(travel)) < travel.index(min(travel)), (name, travel)
     if name == "search":
         assert not any(frames[i]["tone"] for i in stretching), name
     else:
@@ -221,6 +230,19 @@ def exercise(page, session):
         expect(q(".lift-liquid, .surface-launch, [data-toolbar-lift]")).to_have_count(0)
         if close:
             expect(q("#"+button)).to_be_focused()
+    # The bell has its own floating button, outside the footer toolbar.
+    sidebar_tap(page, "#bell")
+    expect(q("#notifications")).to_be_visible()
+    expect(q("#inbox-card[data-surface-launch]")).to_have_count(0)
+    page.evaluate(SAMPLER, ["bell", "notifications", True])
+    q("#close-inbox").tap()
+    sample = page.evaluate("directionFrames")
+    frames = sample["frames"]
+    assert sum(f["linked"] for f in frames) >= 2, frames
+    assert hypot(*minus(frames[-1]["center"], sample["home"])) < 3, frames[-1]
+    expect(q("#bell")).to_be_focused()
+    expect(q(".lift-liquid, .surface-launch")).to_have_count(0)
+
     # Mixed rollout: the preceding CSS supported the water bridge but did
     # not signal that it could paint the new pull. Focus stays synchronous
     # with that cached stylesheet, and the source still restores normally.

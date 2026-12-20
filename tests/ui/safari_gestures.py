@@ -131,6 +131,33 @@ def exercise(page, session):
         swipe(w - 9, -130, 300, drift=not cdp)
         expect(drawer).to_be_hidden()
 
+    # Both saved views use the same drawer gesture even on a tappable result.
+    for view, row in (("mentions", ".mention-hit"), ("bookmarks", ".saved-hit")):
+        page.route("**/api/chat_" + view, lambda route: route.fulfill(json={"messages": [{
+            "room_id": room, "room_name": "談話室", "seq": 1, "body": "投稿",
+            "created_at": 1700000000, "author": {"id": "owner", "display_name": "Owner"},
+        }]}))
+        opener.tap()
+        sidebar_tap(page, "#open-" + view)
+        expect(drawer).to_be_hidden()
+        heading = page.locator("#" + view + " h1")
+        expect(heading).to_be_focused()
+        expect(heading).to_have_css("outline-style", "none")
+        hit = page.locator(row).first
+        expect(hit).to_be_visible()
+        rect = hit.bounding_box()
+        line = rect["y"] + rect["height"] / 2
+        swipe(65, 35, line)
+        expect(drawer).to_be_hidden()
+        expect(hit).to_be_visible()
+        swipe(65, 145, line)
+        expect(drawer).to_be_visible()
+        page.locator("#open-" + view).press("Enter")
+        expect(drawer).to_be_hidden()
+        expect(heading).to_be_focused()
+        expect(heading).to_have_css("outline-style", "solid")
+        expect(hit).to_be_visible()
+
     assert page.evaluate("[history.length, history.state]") == history
 
     # No artificial route markers, and no navigation trap.
