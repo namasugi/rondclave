@@ -83,7 +83,7 @@ def exercise(page, session):
     sidebar_tap(page, ".room-link")
     layout(page, 390, 844)
     get = page.locator
-    expect(get("#attach")).to_have_attribute("title", "画像・ファイルを添付（原本のまま合計20 MiBまで、最大4個）")
+    expect(get("#attach")).to_have_attribute("title", "ファイルを添付（原本のまま合計20 MiBまで、最大4個）")
     # The previous unsegmented representation must remain byte-for-byte readable.
     old = base64.b64encode(b"O" * MIB).decode()
     legacy = e2e.post("chat_send", {"client_msg_id": "inline", "room_id": room,

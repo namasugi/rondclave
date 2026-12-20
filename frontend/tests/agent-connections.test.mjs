@@ -1,14 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join, relative } from 'node:path';
 
-// Evaluate the actual classic-app selector, not a second implementation.
+// Load the real built Rust/Wasm bindings and split Wasm binary in an isolated VM
+// context and exercise the exported connectionPolicy implementation directly.
 const app = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
-const from = app.indexOf('function connectionPolicy(');
-const to = app.indexOf('function agentTypeBadge(', from);
-assert.ok(from >= 0 && to > from);
-const select = vm.runInNewContext(app.slice(from,to) + '\nconnectionPolicy');
+const bindings = readFileSync(new URL('../../web/client-bindings.js', import.meta.url), 'utf8');
+const wasmBytes = readFileSync(new URL('../../web/client.wasm', import.meta.url));
+const wasmModule = new WebAssembly.Module(wasmBytes);
+const context = vm.createContext({
+  TextDecoder,
+  TextEncoder,
+  WebAssembly,
+  atob,
+  btoa,
+  console,
+  clearTimeout,
+  setTimeout,
+  URL,
+});
+vm.runInContext(bindings, context, { filename: 'web/client-bindings.js' });
+const bindingsHandle = vm.runInContext(
+  '(module) => { wasm_bindgen.initSync({ module }); return wasm_bindgen; }',
+  context,
+)(wasmModule);
+const select = bindingsHandle?.connectionPolicy;
+assert.equal(typeof select, 'function', 'wasm_bindgen.connectionPolicy must be exported');
 const hosted = {remote_mcp_supported:true,inbox_supported:true};
 const full = {dots_wake:true,muse:true,muse_wake:true,scheduled:true,webhook:true};
 const methods = (agent_type, options = {}) => {
@@ -41,13 +61,26 @@ test('one-room pilot flags cannot offer an activation link, even for existing le
   assert.deepEqual(methods('muse', {connection_host:{muse:true,muse_wake:true}}),{setup:['http','inbox','local','muse','remote'],legacy:[]});
   assert.deepEqual(methods('muse', {connection_host:{muse_wake:true}}),{setup:['http','inbox','local','remote'],legacy:[]});
   assert.deepEqual(methods('gemini',{connection_host:{muse_wake:true}}),{setup:['http','inbox','local','remote'],legacy:[]});
-  assert.ok(!app.includes('/connectors/muse/wake/v1/settings'));
-  for (const rel of [
-    '../src/muse/service-panel.tsx',
-    '../../web/solid-ui.js',
-    '../../web/solid-muse-service.js',
-  ]) {
-    const content = readFileSync(new URL(rel, import.meta.url), 'utf8');
-    assert.ok(!content.includes('/connectors/muse/wake/v1/settings'), rel);
+  const banned = '/connectors/muse/wake/v1/settings';
+  assert.ok(!app.includes(banned));
+  assert.ok(!bindings.includes(banned));
+  assert.ok(!/const b64 = "[A-Za-z0-9+/=]+"/.test(bindings), 'web/client-bindings.js must not embed Wasm payload');
+  assert.ok(wasmBytes.length > 0, 'web/client.wasm must not be empty');
+  assert.ok(!wasmBytes.includes(banned), 'web/client.wasm');
+  const rootDir = fileURLToPath(new URL('../..', import.meta.url));
+  const collectRs = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+    const abs = join(dir, entry.name);
+    if (entry.isDirectory()) return collectRs(abs);
+    return entry.isFile() && entry.name.endsWith('.rs') ? [abs] : [];
+  });
+  const sources = [
+    ...collectRs(join(rootDir, 'client/src')),
+    join(rootDir, 'web/muse-service.js'),
+    join(rootDir, 'web/muse-setup.js'),
+  ];
+  assert.ok(sources.some(p => p.endsWith('client/src/muse/service_panel.rs')));
+  for (const abs of sources) {
+    const content = readFileSync(abs, 'utf8');
+    assert.ok(!content.includes(banned), relative(rootDir, abs));
   }
 });

@@ -7,6 +7,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, run  # noqa: E402
+from ui.client_probe import observe_client  # noqa: E402
 from ui.passkey_fixture import sidebar_tap  # noqa: E402
 
 
@@ -31,6 +32,7 @@ def exercise(page, session):
     for n in range(1, 55):
         send(n, "会話の記録 " + str(n))
     send(1, "一件目", short)
+    observe_client(page)
     page.context.add_cookies([session])
     page.emulate_media(reduced_motion="reduce")
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
@@ -39,8 +41,34 @@ def exercise(page, session):
     sidebar_tap(page, get(".room-link").filter(has_text="長い会話"))
     expect(messages).to_contain_text("会話の記録 54")
     expect(latest).to_be_hidden()
+    def settle_feed():
+        page.evaluate("""async () => {
+            const frame = () => new Promise(requestAnimationFrame);
+            if (document.fonts) await document.fonts.ready;
+            const feed = document.getElementById('feed'), composer = document.getElementById('composer');
+            const deadline = performance.now() + 5000;
+            let prev = '', stable = 0;
+            while (stable < 2) {
+                if (performance.now() > deadline) {
+                    const active = window.__clientProbe.active;
+                    throw new Error(`Feed did not settle: ${prev}, active.box=${active?.box}, pending=${active?.pending}`);
+                }
+                await frame();
+                const active = window.__clientProbe.active;
+                const box = window.RondclaveUi.feedBox();
+                const cur = `${box}:${composer.offsetHeight}:${feed.scrollTop}`;
+                if (active?.loaded && !active.pending && active.box === box && cur === prev) {
+                    stable++;
+                } else {
+                    stable = 0;
+                    prev = cur;
+                }
+            }
+        }""")
+
     expect(read_all).to_be_visible()
     assert not marks
+    settle_feed()
     # The last post can be visible while the explicit mark-all control below
     # it is not. Its height isn't evidence of another unseen post.
     feed.evaluate("""f => f.scrollTop -= f.clientHeight + f.getBoundingClientRect().top -
@@ -63,6 +91,7 @@ def exercise(page, session):
     assert len(reads) == before_reads and view.evaluate("el => el.isConnected")
     assert not marks
 
+    settle_feed()
     feed.evaluate("f => f.scrollTop = 0")
     expect(latest).to_be_visible()
     get("#body").fill("編集中の下書き")

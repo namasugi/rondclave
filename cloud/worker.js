@@ -27,7 +27,16 @@ import pushSchema from "../src/push.sql";
 import pushSw from "./build/push-sw.js.txt";
 import { checkPushSubscription, deliverHumanPush, pushConfig } from "./web-push.js";
 import html from "../web/index.html";
-import js from "./build/app.js.txt";
+import appHeader from "./build/app-header.js.txt";
+import clientBindings from "./build/client.js.txt";
+import clientWasm from "./build/client.wasm.bin";
+import localeEn from "./build/locale-en.js.txt";
+import localeJa from "./build/locale-ja.js.txt";
+import localeZhHans from "./build/locale-zh-Hans.js.txt";
+import localeZhHant from "./build/locale-zh-Hant.js.txt";
+import localeEs from "./build/locale-es.js.txt";
+import localePtBR from "./build/locale-pt-BR.js.txt";
+import appTail from "./build/app-tail.js.txt";
 import webRelease from "./build/web-release.json";
 import emoji from "./build/emoji.js.txt";
 import emojiSearch from "./build/emoji-search.js.txt";
@@ -48,6 +57,27 @@ import appleIcon from "../web/apple-touch-icon.png";
 import icon192 from "../web/icon-192.png";
 import icon512 from "../web/icon-512.png";
 import maskableIcon from "../web/icon-maskable.png";
+import { SHA256_HEX, parseBrManifest, staticAssetResponse } from "./static-assets.js";
+import brManifestText from "./build/br-manifest.js.txt";
+import indexHtmlBr from "./build/index.html.br.bin";
+import clientWasmBr from "./build/client.wasm.br.bin";
+import localeEnBr from "./build/locale-en.json.br.bin";
+import localeJaBr from "./build/locale-ja.json.br.bin";
+import localeZhHansBr from "./build/locale-zh-Hans.json.br.bin";
+import localeZhHantBr from "./build/locale-zh-Hant.json.br.bin";
+import localeEsBr from "./build/locale-es.json.br.bin";
+import localePtBRBr from "./build/locale-pt-BR.json.br.bin";
+import appJsBr from "./build/app.js.br.bin";
+import accessJsBr from "./build/access.js.br.bin";
+import markdownJsBr from "./build/markdown.js.br.bin";
+import emojiJsBr from "./build/emoji.js.br.bin";
+import themeJsBr from "./build/theme.js.br.bin";
+import styleCssBr from "./build/style.css.br.bin";
+import mediaCssBr from "./build/media.css.br.bin";
+import selectCssBr from "./build/select.css.br.bin";
+import inkIconsSvgBr from "./build/ink-icons.svg.br.bin";
+import logoSvgBr from "./build/logo.svg.br.bin";
+import emojiSearchBr from "./build/emoji-search-18.v2.json.br.bin";
 
 const BROWSER_SOCKET = "https://hub.internal/ws/live";
 const BROWSER_PROTOCOL = "rclv-delta-v3";
@@ -86,41 +116,60 @@ const headers = {
 };
 const isFull = e => String(e?.message || "").includes("SQLITE_FULL");
 const fail = (status, code) => Response.json({ error: { code, message: code } }, { status, headers });
+const js = appHeader + clientBindings + "\n" + appTail;
+const museServiceBundle = "'use strict';\n" + clientBindings + "\n" + museServiceScript;
+const museSetupBundle = "'use strict';\n" + clientBindings + "\n" + museScript;
 const museAssets = new Map([
   ["/connectors/muse/service", [museService,"text/html; charset=utf-8"]],
   ["/connectors/muse/service.css", [museServiceStyle,"text/css; charset=utf-8"]],
-  ["/connectors/muse/service.js", [museServiceScript,"text/javascript; charset=utf-8"]],
+  ["/connectors/muse/service.js", [museServiceBundle,"text/javascript; charset=utf-8"]],
   ["/connectors/muse/setup", [museSetup,"text/html; charset=utf-8"]],
   ["/connectors/muse/setup.css", [museStyle,"text/css; charset=utf-8"]],
-  ["/connectors/muse/setup.js", [museScript,"text/javascript; charset=utf-8"]],
+  ["/connectors/muse/setup.js", [museSetupBundle,"text/javascript; charset=utf-8"]],
 ]);
+const brManifest = parseBrManifest(brManifestText);
+const requireRawHash = name => {
+  const value = brManifest[name];
+  if (typeof value !== "string" || !SHA256_HEX.test(value)) {
+    throw new Error(`Invalid or missing br manifest hash for ${name}`);
+  }
+  return value;
+};
+const htmlAsset = { raw: html, type: "text/html; charset=utf-8", br: indexHtmlBr, isHtml: true };
 const assets = new Map([
-  ["/", [html, "text/html; charset=utf-8"]],
-  ["/ui", [html, "text/html; charset=utf-8"]],
-  ["/push-sw.js", [pushSw,"text/javascript; charset=utf-8"]],
-  ["/setup", [html, "text/html; charset=utf-8"]],
-  ["/invite", [html, "text/html; charset=utf-8"]],
-  ["/access.js", [access, "text/javascript; charset=utf-8"]],
-  ["/style.css", [css, "text/css; charset=utf-8"]],
-  ["/select.css", [selectCss, "text/css; charset=utf-8"]],
-  ["/select.js", [selectScript, "text/javascript; charset=utf-8"]],
-  ["/surface-motion.js", [surfaceMotion, "text/javascript; charset=utf-8"]],
-  ["/app.js", [js, "text/javascript; charset=utf-8"]],
-  ["/emoji.js", [emoji, "text/javascript; charset=utf-8"]],
-  ["/emoji-search-18.v2.json", [emojiSearch, "application/json; charset=utf-8"]],
-  ["/media.js", [media, "text/javascript; charset=utf-8"]],
-  ["/theme.js", [theme, "text/javascript; charset=utf-8"]],
-  ["/media.css", [mediaCss, "text/css; charset=utf-8"]],
-  ["/markdown.js", [markdown, "text/javascript; charset=utf-8"]],
-  ["/manifest.webmanifest", [manifest, "application/manifest+json"]],
-  ["/logo.svg", [logo, "image/svg+xml"]],
-  ["/ink-icons.svg", [inkIcons, "image/svg+xml"]],
-  ["/favicon.svg", [favicon, "image/svg+xml"]],
-  ["/favicon-32.png", [favicon32, "image/png"]],
-  ["/apple-touch-icon.png", [appleIcon, "image/png"]],
-  ["/icon-192.png", [icon192, "image/png"]],
-  ["/icon-512.png", [icon512, "image/png"]],
-  ["/icon-maskable.png", [maskableIcon, "image/png"]],
+  ["/", htmlAsset],
+  ["/ui", htmlAsset],
+  ["/push-sw.js", { raw: pushSw, type: "text/javascript; charset=utf-8" }],
+  ["/setup", htmlAsset],
+  ["/invite", htmlAsset],
+  ["/access.js", { raw: access, type: "text/javascript; charset=utf-8", br: accessJsBr }],
+  ["/style.css", { raw: css, type: "text/css; charset=utf-8", br: styleCssBr }],
+  ["/select.css", { raw: selectCss, type: "text/css; charset=utf-8", br: selectCssBr }],
+  ["/select.js", { raw: selectScript, type: "text/javascript; charset=utf-8" }],
+  ["/surface-motion.js", { raw: surfaceMotion, type: "text/javascript; charset=utf-8" }],
+  ["/app.js", { raw: js, type: "text/javascript; charset=utf-8", br: appJsBr }],
+  ["/client.wasm", { raw: clientWasm, type: "application/wasm", br: clientWasmBr, etag: requireRawHash("client.wasm") }],
+  ["/locales/en.json", { raw: localeEn, type: "application/json; charset=utf-8", br: localeEnBr, etag: requireRawHash("locale-en.json") }],
+  ["/locales/ja.json", { raw: localeJa, type: "application/json; charset=utf-8", br: localeJaBr, etag: requireRawHash("locale-ja.json") }],
+  ["/locales/zh-Hans.json", { raw: localeZhHans, type: "application/json; charset=utf-8", br: localeZhHansBr, etag: requireRawHash("locale-zh-Hans.json") }],
+  ["/locales/zh-Hant.json", { raw: localeZhHant, type: "application/json; charset=utf-8", br: localeZhHantBr, etag: requireRawHash("locale-zh-Hant.json") }],
+  ["/locales/es.json", { raw: localeEs, type: "application/json; charset=utf-8", br: localeEsBr, etag: requireRawHash("locale-es.json") }],
+  ["/locales/pt-BR.json", { raw: localePtBR, type: "application/json; charset=utf-8", br: localePtBRBr, etag: requireRawHash("locale-pt-BR.json") }],
+  ["/emoji.js", { raw: emoji, type: "text/javascript; charset=utf-8", br: emojiJsBr }],
+  ["/emoji-search-18.v2.json", { raw: emojiSearch, type: "application/json; charset=utf-8", br: emojiSearchBr }],
+  ["/media.js", { raw: media, type: "text/javascript; charset=utf-8" }],
+  ["/theme.js", { raw: theme, type: "text/javascript; charset=utf-8", br: themeJsBr }],
+  ["/media.css", { raw: mediaCss, type: "text/css; charset=utf-8", br: mediaCssBr }],
+  ["/markdown.js", { raw: markdown, type: "text/javascript; charset=utf-8", br: markdownJsBr }],
+  ["/manifest.webmanifest", { raw: manifest, type: "application/manifest+json" }],
+  ["/logo.svg", { raw: logo, type: "image/svg+xml", br: logoSvgBr }],
+  ["/ink-icons.svg", { raw: inkIcons, type: "image/svg+xml", br: inkIconsSvgBr }],
+  ["/favicon.svg", { raw: favicon, type: "image/svg+xml" }],
+  ["/favicon-32.png", { raw: favicon32, type: "image/png" }],
+  ["/apple-touch-icon.png", { raw: appleIcon, type: "image/png" }],
+  ["/icon-192.png", { raw: icon192, type: "image/png" }],
+  ["/icon-512.png", { raw: icon512, type: "image/png" }],
+  ["/icon-maskable.png", { raw: maskableIcon, type: "image/png" }],
 ]);
 
 function browserCookie(req) {
@@ -167,13 +216,7 @@ export default {
     const callback = req.method === "GET" && url.pathname === callbackPath;
     if (!callback && origin && origin !== url.origin) return fail(403, "FORBIDDEN");
     const asset = assets.get(url.pathname);
-    if (req.method === "GET" && asset) {
-      const h = { ...headers, "Content-Type": asset[1] };
-      // Some browsers do not match wss: against an https: 'self' source.
-      if (asset[0] === html) h["Content-Security-Policy"] =
-        h["Content-Security-Policy"].replace("connect-src 'self'", `connect-src 'self' wss://${url.host}`);
-      return new Response(asset[0], { headers: h });
-    }
+    if (req.method === "GET" && asset) return staticAssetResponse(req, url, asset, headers);
     // During restore, first close all APIs, then reopen just the owner plane.
     // Unknown maintenance values must never accidentally reopen agent access.
     const maintenance = env.MAINTENANCE || "0";
@@ -279,7 +322,12 @@ export default {
             .replace('<html lang="en">','<html lang="en" data-muse-connector="regular"'+wake+'>');
           if (auto) page=page.replace("</body>",'<nav><a href="'+PRODUCT_PATH+'settings">Museの自動起動</a></nav></body>');
         }
-        return new Response(page,{headers:{...headers,"Content-Type":setup[1]}});
+        const h={...headers,"Content-Type":setup[1]};
+        if (setup[0]===museService || setup[0]===museSetup) {
+          h["Content-Security-Policy"]=h["Content-Security-Policy"]
+            .replace("script-src 'self'","script-src 'self' 'wasm-unsafe-eval'");
+        }
+        return new Response(page,{headers:h});
       }
       return museWeb(req,url,headers,browserCookie,boundedJSON,execute);
     }

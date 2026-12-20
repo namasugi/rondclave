@@ -72,18 +72,56 @@ def exercise(page, session):
     idle()
     title.evaluate("""heading => {
       const rows = [];
+      const tracked = [];
+      let activeRate = 1;
+      const restoreTracked = () => {
+        while (tracked.length) {
+          const [anim, rate] = tracked.pop();
+          try { anim.playbackRate = rate; } catch {}
+        }
+      };
       window.titleMotionTrace = rows;
+      window.titleMotionSample = rate => {
+        restoreTracked();
+        activeRate = rate;
+      };
+      window.titleMotionRestore = () => {
+        activeRate = 1;
+        restoreTracked();
+      };
       let running = false;
       const observer = new MutationObserver(() => {
         if (running || !heading.hasAttribute('data-animating')) return;
+        const ink = [...heading.querySelectorAll('.settings-title-ink')];
+        const mark = heading.parentElement.querySelector('.settings-leading-ink > svg');
+        if (!ink.length || !mark) return;
         running = true;
+        const animations = [...new Set([mark, ...ink].flatMap(el => el.getAnimations()))];
+        const rate = activeRate;
+        if (rate !== 1) {
+          for (const anim of animations) {
+            tracked.push([anim, anim.playbackRate]);
+            anim.playbackRate = rate;
+          }
+        }
+        const clock = animations.reduce((best, anim) => {
+          const dur = Number(anim.effect?.getComputedTiming?.().duration ?? anim.effect?.getTiming?.().duration ?? 0);
+          const bestDur = best ? Number(best.effect?.getComputedTiming?.().duration ?? best.effect?.getTiming?.().duration ?? 0) : -1;
+          return dur > bestDur ? anim : best;
+        }, null);
         const since = performance.now();
         const sample = now => {
           const ink = [...heading.querySelectorAll('.settings-title-ink')];
           const mark = heading.parentElement.querySelector('.settings-leading-ink > svg');
-          if (!ink.length || !mark) { running = false; return; }
+          if (!ink.length || !mark) {
+            restoreTracked();
+            running = false;
+            return;
+          }
           const css = getComputedStyle(mark), rect = mark.getBoundingClientRect();
-          rows.push({elapsed:now - since, mark: {
+          const elapsed = clock && typeof clock.currentTime === 'number'
+            ? clock.currentTime : (now - since) * rate;
+          rows.push({elapsed, mark: {
               symbol:mark.querySelector('use').getAttribute('href'), alpha:+css.opacity,
               edge:parseFloat(css.maskPosition), hidden:mark.parentElement.getAttribute('aria-hidden'),
               hit:css.pointerEvents, x:rect.x, y:rect.y
@@ -101,12 +139,15 @@ def exercise(page, session):
     }""")
 
     def motion(change, previous, following):
-        page.evaluate("window.titleMotionTrace.length = 0")
-        x = label.bounding_box()["x"]
-        change()
-        expect(dialog).to_have_accessible_name(following)
-        page.wait_for_function("() => window.titleMotionTrace.length >= 4")
-        idle()
+        page.evaluate("() => { window.titleMotionTrace.length = 0; window.titleMotionSample(0.125); }")
+        try:
+            x = label.bounding_box()["x"]
+            change()
+            expect(dialog).to_have_accessible_name(following)
+            page.wait_for_function("() => window.titleMotionTrace.length >= 4")
+            idle()
+        finally:
+            page.evaluate("() => window.titleMotionRestore()")
         rows = page.evaluate("window.titleMotionTrace")
         painted = [glyph for row in rows for glyph in row["titles"]]
         mark_type, target = ("#options", emblem) if following == "設定" else ("#back-icon", back.locator("svg"))

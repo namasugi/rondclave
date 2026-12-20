@@ -42,7 +42,7 @@ def exercise(page, session):
     expect(get("#welcome")).to_be_visible()
     expect(get("html[data-installed]")).to_have_count(1)
     page.evaluate("""() => {
-        $('app').style.height = 'var(--screen-height,calc(100dvh - 68px))';
+        document.getElementById('app').style.height = 'var(--screen-height,calc(100dvh - 68px))';
     }""")
     close_sidebar(page)
 
@@ -182,7 +182,7 @@ def exercise(page, session):
         if not installed:
             page.evaluate("""() => {
                 delete navigator.standalone;
-                $('app').style.removeProperty('height');
+                document.getElementById('app').style.removeProperty('height');
                 window.dispatchEvent(new Event('pageshow'));
             }""")
             page.clock.run_for(32)

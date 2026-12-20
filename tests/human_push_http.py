@@ -31,7 +31,7 @@ def local_binding(root, keys, enabled):
     config = json.loads((e2e.ROOT / "wrangler.jsonc").read_text())
     config.pop("$schema", None)
     config.pop("build")
-    for pattern in ("cloud/*.js", "cloud/build/*.wasm", "cloud/build/*.js.txt", "cloud/build/web-release.json",
+    for pattern in ("cloud/*.js", "cloud/build/*.wasm", "cloud/build/*.bin", "cloud/build/*.js.txt", "cloud/build/web-release.json",
                     "src/*.sql", "web/*.html", "web/*.webmanifest", "web/*.css", "web/*.png", "web/*.svg"):
         for asset in e2e.ROOT.glob(pattern):
             dest = root / asset.relative_to(e2e.ROOT)

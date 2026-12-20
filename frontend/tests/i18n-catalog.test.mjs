@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { parseSync } from '@babel/core';
 
 const ownerRoleLabels = JSON.parse(readFileSync(new URL('../src/i18n/owner-role-labels.json', import.meta.url), 'utf8'));
@@ -95,5 +95,24 @@ test('classic browser controllers call existing message keys', () => {
     for (const [, key] of source.matchAll(/\b(?:t|quantity)\(\s*["']([\w.]+)["'](?=\s*[,)])/g)) {
       assert.ok(Object.hasOwn(en, key), `${asset}: ${key}`);
     }
+  }
+});
+
+test('generated web/locales JSON files match active TS catalogs exactly', () => {
+  const localesDir = new URL('../../web/locales/', import.meta.url);
+  const expectedFiles = Object.keys(active).map(locale => `${locale}.json`).sort();
+  assert.deepEqual(readdirSync(localesDir).sort(), expectedFiles);
+  for (const [locale, catalog] of Object.entries(active)) {
+    const parsed = JSON.parse(readFileSync(new URL(`${locale}.json`, localesDir), 'utf8'));
+    assert.equal(typeof parsed, 'object', locale);
+    assert.notEqual(parsed, null, locale);
+    assert.equal(Array.isArray(parsed), false, locale);
+    assert.equal(Object.getPrototypeOf(parsed), Object.prototype, locale);
+    assert.deepEqual(Object.keys(parsed).sort(), referenceKeys, locale);
+    for (const key of referenceKeys) {
+      assert.equal(typeof parsed[key], 'string', `${locale}: ${key}`);
+      assert.equal(parsed[key], catalog[key], `${locale}: ${key}`);
+    }
+    assert.equal(parsed['common.owner'], ownerRoleLabels[locale], `${locale}: common.owner`);
   }
 });

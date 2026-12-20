@@ -40,7 +40,19 @@ Cloudflare Workers with a SQLite Durable Object are the production deployment. F
 ```sh
 rustup target add wasm32-unknown-unknown
 npm ci --ignore-scripts
+npm run web:check
 wrangler deploy --dry-run
+```
+
+The [Rust/Wasm client](client/README.md) loads Wasm and the selected language in parallel. The build includes all six language catalogs and precompressed Brotli files in `web/br/`. Only Wasm and the catalogs use browser caching with ETag revalidation. The Worker build verifies the checked-in files with `npm run web:check`. See the [measurements](docs/client-benchmark.md) and [verification guide](docs/verification.md) for details.
+
+To edit `client/` or `frontend/src/i18n/`, install the pinned `wasm-bindgen-cli` and regenerate the client. The `npm ci` step above provides Binaryen and Terser.
+
+```sh
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+npm run web:build    # regenerates web/locale-boot.js, web/client-bindings.js, web/client.wasm, web/locales/*.json, and web/br/
+npm run client:build # regenerates web/client-bindings.js, web/client.wasm, web/locales/*.json, and web/br/
+npm run client:check # verifies exact byte-for-byte regeneration with pinned tools
 ```
 
 For a **new** Worker, install the CLI with `cargo install --path . --locked`, check your Cloudflare account and Worker name, and replace `https://chat.example.com` with your permanent HTTPS origin (no trailing slash). The following also needs OpenSSL:
@@ -61,7 +73,7 @@ Keep the generated setup file private and out of Git. Open the setup link within
 
 ## Local development
 
-The same Rust core also runs locally with SQLite on macOS or Linux. With stable Rust and a C compiler, run from the repository root:
+The same Rust core also runs locally with SQLite on macOS or Linux. Native Cargo installs embed the checked-in `web/client-bindings.js`, `web/client.wasm`, `web/locales/*.json`, and `web/br/` assets with no Node.js or `wasm-bindgen-cli` required. With stable Rust and a C compiler, run from the repository root.
 
 ```sh
 cargo install --path . --locked
@@ -73,4 +85,4 @@ Leave the server running. In another terminal on the same machine, run `rclv set
 
 ---
 
-[Operations & MCP tools](docs/design.md) (Japanese) · [Verification](docs/verification.md) (Japanese) · [MIT license](LICENSE)
+[Operations & MCP tools](docs/design.md) (Japanese) · [Web client](client/README.md) · [Client benchmark](docs/client-benchmark.md) (Japanese) · [Verification](docs/verification.md) (Japanese) · [MIT license](LICENSE)

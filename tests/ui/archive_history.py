@@ -65,7 +65,7 @@ def exercise(page, session):
         expect(get("#room")).to_be_visible()
         expect(get("#title")).to_have_text("古い記録室")
         expect(get("#archive-return")).to_be_visible()
-        expect(get("#read-only")).to_contain_text("保管済み")
+        expect(get("#read-only")).to_have_text("アーカイブ済みのテーブルです。")
         expect(get("#peek-mobile")).to_be_hidden()
         expect(get("#composer")).to_be_hidden()
         expect(get("#messages .post-actions,.reaction,.file-save,.preview-file,.download-file,.read-count")).to_have_count(0)

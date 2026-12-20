@@ -193,7 +193,7 @@ def exercise(page, session):
     page.keyboard.press("Escape")
     expect(get("#create-dialog")).to_be_hidden()
     expect(get("#add-room")).to_be_focused()
-    page.evaluate("() => { $('sidebar-manage').click(); $('close-manage').click(); }")
+    page.evaluate("() => { document.getElementById('sidebar-manage').click(); document.getElementById('close-manage').click(); }")
     expect(get("#management")).to_be_hidden()
     page.emulate_media(reduced_motion="reduce")
     for trigger, panel_id, close in (("sidebar-manage", "manage-card", "close-manage"),
@@ -320,8 +320,8 @@ def exercise(page, session):
     assert not decisions
     # Both surfaces can be in motion briefly; the anchor follows the bell.
     page.evaluate("""() => {
-        $('open-drawer').click();
-        $('bell').click();
+        document.getElementById('open-drawer').click();
+        document.getElementById('bell').click();
     }""")
     expect(inbox).to_be_visible()
     settled(get("#sidebar"))

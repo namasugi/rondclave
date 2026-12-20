@@ -74,6 +74,8 @@ def login_owner(page, origin):
 
 def open_sidebar(page, method="tap"):
     """Use the same sidebar whether it is docked or a touch drawer."""
+    # Wait for async startup so #management and initial #room-drawer state are mounted.
+    expect(page.locator("#app")).to_be_visible()
     if page.locator("#management").is_visible():
         getattr(page.locator("#close-manage"), method)()
         expect(page.locator("#management")).to_be_hidden()

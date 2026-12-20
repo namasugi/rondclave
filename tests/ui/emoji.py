@@ -6,6 +6,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, run  # noqa: E402
+from ui.client_probe import observe_client  # noqa: E402
 from ui.passkey_fixture import sidebar_tap  # noqa: E402
 
 
@@ -41,6 +42,7 @@ def exercise(page, session):
         expect(picker).to_have_count(0)
         expect(entry.locator(f'.reaction[data-emoji="{glyph}"]')).to_have_attribute("aria-pressed", "true")
 
+    observe_client(page)
     page.context.add_cookies([session])
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
     page.set_viewport_size({"width": 320, "height": 568})
@@ -100,14 +102,23 @@ def exercise(page, session):
     assert open_menu() == latest
     assert len(loads) == 2
     # Undo isn't a new favorite. Re-adding from a shortcut promotes just once.
-    picker.locator('[data-emoji="🍣"]').tap()
-    expect(picker).to_have_count(0)
-    assert open_menu() == latest
-    # Wait for the final update hint to reconcile before tearing down the page.
-    with page.expect_request_finished(lambda r: r.url.endswith("/api/chat_reactions")):
+    with page.expect_response(lambda r: r.url.endswith("/api/chat_react") and
+                              (r.request.post_data_json or {}).get("emoji") == "🍣" and
+                              (r.request.post_data_json or {}).get("active") is False) as undone:
         picker.locator('[data-emoji="🍣"]').tap()
         expect(picker).to_have_count(0)
-    page.wait_for_function("() => !refreshing && !dirty && requests.size === 0")
+    assert undone.value.status == 200
+    expect(entry.locator('.reaction[data-emoji="🍣"]')).to_have_count(0)
+    assert open_menu() == latest
+    # Wait for the reaction write and pending updates to settle before reloading.
+    with page.expect_response(lambda r: r.url.endswith("/api/chat_react") and
+                              (r.request.post_data_json or {}).get("emoji") == "🍣" and
+                              (r.request.post_data_json or {}).get("active") is True) as reacted:
+        picker.locator('[data-emoji="🍣"]').tap()
+        expect(picker).to_have_count(0)
+    assert reacted.value.status == 200
+    expect(entry.locator('.reaction[data-emoji="🍣"]')).to_have_attribute("aria-pressed", "true")
+    page.wait_for_function("() => window.__clientProbe.idle")
     latest.remove("🍣")
     latest.insert(0, "🍣")
     page.reload(wait_until="networkidle")

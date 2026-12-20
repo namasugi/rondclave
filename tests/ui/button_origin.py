@@ -19,6 +19,105 @@ def exercise(page, session):
     e2e.post("chat_create_room", {"name": "紙の部屋", "client_room_id": "ink-room"})
     page.context.add_cookies([session])
     instrument = """(() => {
+      const origNow = performance.now.bind(performance);
+      const origRAF = window.requestAnimationFrame.bind(window);
+      const origCAF = window.cancelAnimationFrame.bind(window);
+      let mode = 'native', maxStep = 16, lastReal = origNow(), vNow = lastReal;
+      let nextId = 1, queue = new Map(), nativeId = 0, clockToken = 0;
+      function syncNow() {
+        const real = origNow();
+        const dt = Math.max(0, real - lastReal);
+        lastReal = real;
+        vNow += mode === 'capped' ? Math.min(maxStep, dt) : dt;
+        return vNow;
+      }
+      function schedule() {
+        if (queue.size && !nativeId) nativeId = origRAF(flushNative);
+      }
+      function flushNative() {
+        nativeId = 0;
+        const ts = syncNow();
+        for (const id of [...queue.keys()]) {
+          const cb = queue.get(id);
+          if (!cb) continue;
+          queue.delete(id);
+          cb(ts);
+        }
+        schedule();
+      }
+      performance.now = () => syncNow();
+      window.requestAnimationFrame = cb => {
+        const id = nextId++;
+        queue.set(id, cb);
+        schedule();
+        return id;
+      };
+      window.cancelAnimationFrame = id => {
+        queue.delete(id);
+        if (!queue.size && nativeId) { origCAF(nativeId); nativeId = 0; }
+      };
+      const clock = window.__rafClock = {
+        begin(cap = 16) {
+          syncNow();
+          maxStep = cap;
+          mode = 'capped';
+          schedule();
+          return ++clockToken;
+        },
+        end(t) {
+          if (t !== undefined && t !== clockToken) return;
+          mode = 'native';
+          syncNow();
+          schedule();
+        },
+      };
+      const trackedAnims = new Map();
+      function syncAnimations(ts) {
+        const live = document.getAnimations({subtree: true});
+        const seen = new Set(live);
+        for (const anim of [...trackedAnims.keys()]) {
+          if (!seen.has(anim)) trackedAnims.delete(anim);
+        }
+        for (const anim of live) {
+          if (anim.playState === 'finished' || anim.playState === 'idle') {
+            trackedAnims.delete(anim);
+            continue;
+          }
+          if (!trackedAnims.has(anim)) {
+            const end = Number(anim.effect?.getComputedTiming().endTime);
+            const already = Number(anim.currentTime) || 0;
+            anim.pause();
+            const start = ts - already;
+            if (Number.isFinite(end) && already >= end) {
+              anim.finish();
+            } else {
+              trackedAnims.set(anim, {start, end});
+              anim.currentTime = Math.max(0, already);
+            }
+          } else {
+            const {start, end} = trackedAnims.get(anim);
+            const elapsed = Math.max(0, ts - start);
+            if (Number.isFinite(end) && elapsed >= end) {
+              trackedAnims.delete(anim);
+              anim.finish();
+            } else {
+              anim.currentTime = elapsed;
+            }
+          }
+        }
+      }
+      function releaseAnimations() {
+        for (const [anim, {end}] of trackedAnims) {
+          if (anim.playState !== 'paused') continue;
+          if (Number.isFinite(end) && (Number(anim.currentTime) || 0) >= end) {
+            anim.finish();
+          } else {
+            anim.play();
+          }
+        }
+        trackedAnims.clear();
+      }
+      let activeToken = 0;
       const specs = new Map([
         ['bell', ['#inbox-card', '#inbox-title .icon']],
         ['sidebar-manage', ['#manage-card', '#settings-mark']],
@@ -56,6 +155,9 @@ def exercise(page, session):
         const found = control?.previousElementSibling?.id === 'room-visibility' ?
           'room-visibility-select' : control?.id;
         if (!specs.has(found) || control.getAttribute('aria-expanded') === 'true') return;
+        releaseAnimations();
+        const token = clock.begin(16);
+        activeToken = token;
         const [surface, endMark] = specs.get(found);
         const search = found === 'sidebar-search-toggle';
         const tools = document.getElementById('sidebar-tools');
@@ -89,7 +191,10 @@ def exercise(page, session):
           sample.animated = card?.getAnimations().length || 0;
           sample.focus = document.activeElement?.id;
           const at = performance.now();
+          syncAnimations(at);
           function read(now) {
+            if (surfaceCheck[found] !== sample) return;
+            syncAnimations(now);
             const elapsed = now - at;
             const subject = search && !copy?.isConnected ? source : copy;
             const rect = box(card);
@@ -109,6 +214,10 @@ def exercise(page, session):
             sample.out = !copy?.isConnected && (!target || visible(target)) &&
               (!source || visible(source) || control.hasAttribute('data-toolbar-lifted'));
             sample.finished = true;
+            if (activeToken === token) {
+              releaseAnimations();
+              clock.end(token);
+            }
           }
           requestAnimationFrame(read);
         });
@@ -120,7 +229,7 @@ def exercise(page, session):
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
 
     def motion(name, tab=page):
-        tab.wait_for_function("n => surfaceCheck[n]?.finished", arg=name)
+        tab.wait_for_function("n => surfaceCheck[n]?.finished", arg=name, timeout=15000)
         return tab.evaluate("n => surfaceCheck[n]", name)
 
     def approximate(first, target, tolerance=2.5):
@@ -222,10 +331,48 @@ def exercise(page, session):
     expect(get("#settings-title")).to_be_focused()
     get("#manage-back").tap()
     expect(get("#settings-mark")).to_be_visible()
+    page.evaluate("""() => Promise.allSettled(
+        document.getAnimations({subtree: true})
+            .filter(a => Number.isFinite(Number(a.effect?.getComputedTiming().endTime)))
+            .map(a => a.finished)
+    )""")
+    get("#avatar-pick").evaluate("""el => new Promise(resolve => {
+        el.scrollIntoView({block: 'center'});
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+    })""")
     get("#avatar-pick").tap()
     avatar = motion("avatar-pick")
     approximate(avatar["first"], avatar["origin"])
-    layered(avatar, "below")
+    safe = page.evaluate("""() => {
+        const vp = window.visualViewport;
+        const css = getComputedStyle(document.documentElement);
+        const inset = key => parseFloat(css.getPropertyValue(key)) || 0;
+        const x = vp && vp.offsetLeft && !Number.isNaN(vp.offsetLeft) ? vp.offsetLeft : 0;
+        const y = vp && vp.offsetTop && !Number.isNaN(vp.offsetTop) ? vp.offsetTop : 0;
+        const vw = vp && vp.width && !Number.isNaN(vp.width) ? vp.width : window.innerWidth;
+        const vh = vp && vp.height && !Number.isNaN(vp.height) ? vp.height : window.innerHeight;
+        const rect = document.getElementById('avatar-menu').getBoundingClientRect();
+        const gap = 8;
+        return {
+            x, y, vw, vh,
+            left: Math.max(rect.left, x + inset('--panel-safe-left')) + gap,
+            right: Math.min(rect.right, x + vw - inset('--panel-safe-right')) - gap,
+            top: Math.max(rect.top, y + inset('--safe-top')) + gap,
+            bottom: Math.min(rect.bottom, y + vh - inset('--bottom')) - gap,
+        };
+    }""")
+    _, source_y, _, source_h = avatar["origin"]
+    end_x, end_y, end_w, end_h = avatar["end"]
+    start = min(max(source_y, safe["top"]), safe["bottom"])
+    end = min(max(source_y + source_h, safe["top"]), safe["bottom"])
+    room_below = max(0, safe["bottom"] - start)
+    room_above = max(0, end - safe["top"])
+    direction = "above" if room_below < end_h and room_above > room_below else "below"
+    layered(avatar, direction)
+    assert safe["x"] <= end_x and end_x + end_w <= safe["x"] + safe["vw"], (avatar["end"], safe)
+    assert safe["y"] <= end_y and end_y + end_h <= safe["y"] + safe["vh"], (avatar["end"], safe)
+    assert safe["left"] - 1 <= end_x and end_x + end_w <= safe["right"] + 1, (avatar["end"], safe)
+    assert safe["top"] - 1 <= end_y and end_y + end_h <= safe["bottom"] + 1, (avatar["end"], safe)
     expect(get("#avatar-use-photo")).to_be_focused()
     page.mouse.click(5, 5)
     expect(get("#avatar-menu")).to_be_hidden()
@@ -291,9 +438,13 @@ def exercise(page, session):
     expect(get("#filter")).to_be_visible()
     expect(get("#sidebar-tools[data-search-motion]")).to_have_count(0)
     get("#filter").fill("")
-    get("#home").focus()
-    expect(get('#sidebar-tools[data-search-motion="spread"]')).to_be_attached()
-    expect(get('#sidebar-tools[data-search-motion="flight"]')).to_be_attached()
+    close_token = page.evaluate("() => window.__rafClock.begin(16)")
+    try:
+        get("#home").focus()
+        expect(get('#sidebar-tools[data-search-motion="spread"]')).to_be_attached()
+        expect(get('#sidebar-tools[data-search-motion="flight"]')).to_be_attached()
+    finally:
+        page.evaluate("t => window.__rafClock.end(t)", close_token)
     expect(get("#filter")).to_be_hidden()
     expect(get(".search-round, .search-paper")).to_have_count(0)
 

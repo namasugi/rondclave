@@ -160,7 +160,7 @@ def exercise(page, setup_token):
 
     # A late, stale poll must not change the confirmed resume.
     expect(get("#status")).to_have_text("停止中")
-    held = hold_reply("chat_whoami", "#refresh")
+    held = hold_reply("browser_sync", "#refresh")
     click("#control")
     expect(get("#status")).to_have_text("投稿可")
     held.evaluate("gate => gate.release()")
@@ -170,10 +170,10 @@ def exercise(page, setup_token):
 
     def storage(route):
         state = e2e.routed_post(route)
-        state.update(paused=True, storage_full=True, storage_bytes=900, storage_limit=900)
+        state["person"].update(paused=True, storage_full=True, storage_bytes=900, storage_limit=900)
         route.fulfill(status=200, json=state)
 
-    page.route("**/api/chat_whoami", storage, times=1)
+    page.route("**/api/browser_sync", storage, times=1)
     click("#refresh")
     expect(get("#status")).to_have_text("容量上限")
     page.fill("#body", "未送信")
@@ -209,7 +209,7 @@ def exercise(page, setup_token):
         if i == 1:
             click("#refresh")
             expect(get(".room-unread")).to_have_count(1)
-            expect(get(".room-link")).to_have_attribute("aria-label", re.compile(r"未読1件$"))
+            expect(get(".room-link")).to_have_attribute("aria-label", re.compile(r"未読 1件$"))
         agent_call("chat_send", room_id=room["id"], epoch=epoch, client_msg_id="demo-" + str(i),
                    body=sample if i == 0 else "記録" + str(i))
 
@@ -218,7 +218,7 @@ def exercise(page, setup_token):
     expect(get("#msg-302")).to_be_attached()
     click("#refresh")
     expect(get(".room-unread")).to_have_count(1)
-    expect(get(".room-link")).to_have_attribute("aria-label", re.compile(r"未読300件$"))
+    expect(get(".room-link")).to_have_attribute("aria-label", re.compile(r"未読 300件$"))
     expect(get("#read-all")).to_be_visible()
     for first in (203, 153, 103, 53, 3, 1):
         click("#older")
@@ -229,7 +229,7 @@ def exercise(page, setup_token):
     expect(get("#msg-3 .text")).to_have_text(sample, use_inner_text=True)
     expect(get("#messages img, #messages em")).to_have_count(0)
     expect(get(".room-unread")).to_have_count(1)
-    expect(get(".room-link")).to_have_attribute("aria-label", re.compile(r"未読300件$"))
+    expect(get(".room-link")).to_have_attribute("aria-label", re.compile(r"未読 300件$"))
     for last in (200, 250, 300, 302):
         click("#newer")
         expect(get("article").last).to_have_id("msg-" + str(last))

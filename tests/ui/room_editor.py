@@ -52,7 +52,7 @@ def exercise(page, session):
     with page.expect_response(lambda r: r.url.endswith("/admin_access") and
                               "room_id" in r.request.post_data_json) as result:
         invite.tap()
-    assert result.value.request.post_data_json == {"room_id": room}
+    assert result.value.request.post_data_json == {"room_id": room, "include_muse_invite": True}
     data = result.value.json()
     assert set(data) == {"room_id", "seats"} and data["room_id"] == room
     assert all(set(s) == {"id", "handle", "display_name", "role", "permission"} for s in data["seats"])

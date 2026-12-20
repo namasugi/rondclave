@@ -91,6 +91,14 @@ def exercise(page, session):
     page.touchscreen.tap(160, 4)
     expect(settings).to_be_hidden()
     sidebar_tap(page, '[data-open="settings"]')
+    expect(settings).to_be_visible()
+    expect(get("#manage-card[data-surface-launch]")).to_have_count(0)
+    get("#manage-card").evaluate("""async el => {
+      await new Promise(requestAnimationFrame);
+      await Promise.allSettled(el.getAnimations({subtree:true}).map(a => a.finished));
+      await new Promise(requestAnimationFrame);
+    }""")
+    expect(trigger).to_be_visible()
     trigger.press("ArrowUp")
     expect(get("#avatar-use-file")).to_be_focused()
     get("#avatar-use-file").press("ArrowDown")

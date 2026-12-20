@@ -1,0 +1,59 @@
+<div id="login" class="card">
+  <div class="brand"><img src="/logo.svg" width="38" height="38" alt=""><svg class="wordmark" aria-hidden="true"><use href="#wordmark"></use></svg><span class="sr-only">Rondclave</span></div>
+  <section id="entry-login" hidden>
+    <h1 class="sr-only"></h1>
+    <button id="passkey-login" class="primary"><svg class="icon" aria-hidden="true"><use href="#passkey-icon"></use></svg></button>
+    <button id="use-recovery" class="quiet"></button>
+  </section>
+  <form id="entry-setup" autocomplete="off" hidden>
+    <h1></h1>
+    <p></p>
+    <label><input id="setup-name" maxlength="80" autocomplete="off" required></label>
+    <button id="passkey-setup" class="primary"><svg class="icon" aria-hidden="true"><use href="#passkey-icon"></use></svg></button>
+  </form>
+  <section id="entry-method" hidden>
+    <h1></h1>
+    <div class="join-choice">
+      <button id="choose-code" aria-describedby="code-hint"><svg class="icon" aria-hidden="true"><use href="#number-icon"></use></svg></button>
+      <p id="code-hint"></p>
+    </div>
+    <div id="sso-choice" class="join-choice" hidden>
+      <button id="choose-connected" aria-controls="entry-providers" aria-describedby="connected-hint"><svg class="icon" aria-hidden="true"><use href="#link-icon"></use></svg></button>
+      <p id="connected-hint" class="sr-only"></p>
+    </div>
+    <p id="method-status" role="status"></p>
+    <button id="retry-methods" class="quiet" hidden></button>
+  </section>
+  <section id="entry-providers" hidden>
+    <h1 tabindex="-1"></h1>
+    <div id="sso-providers" class="join-choice"></div>
+    <p id="sso-hint"></p>
+  </section>
+  <form id="entry-invite" hidden>
+    <h1></h1>
+    <label><input id="join-name" autocapitalize="none" spellcheck="false" maxlength="80" autocomplete="off" required></label>
+    <p id="join-hint"></p>
+    <button id="passkey-join" class="primary"><svg class="icon" aria-hidden="true"><use href="#passkey-icon"></use></svg></button>
+  </form>
+  <section id="entry-pending" hidden>
+    <h1></h1>
+    <p id="pending-hint"></p>
+    <output id="verification-number"></output>
+    <button id="pending-login" class="primary"></button>
+  </section>
+  <form id="entry-recover" autocomplete="off" hidden>
+    <h1></h1>
+    <label><input type="password" id="recovery-input" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128" required></label>
+    <p></p>
+    <button id="passkey-recover" class="primary"><svg class="icon" aria-hidden="true"><use href="#passkey-icon"></use></svg></button>
+  </form>
+  <section id="entry-saved" hidden>
+    <h1></h1>
+    <p></p>
+    <textarea id="recovery-code" readonly rows="3" spellcheck="false" autocomplete="off"></textarea>
+    <button id="copy-recovery"></button>
+    <button id="recovery-saved" class="primary"></button>
+  </section>
+  <button id="back-login" class="quiet" hidden></button>
+  <p id="login-message" role="alert"></p>
+</div>

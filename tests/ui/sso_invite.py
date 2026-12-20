@@ -355,7 +355,8 @@ def withdraw(owner, guest, issuer):
     signed_in(owner, "owner")
     sidebar_tap(owner, "#sidebar-manage")
     tap(owner, "#manage-people", "admin_access")
-    tap(owner, ".cancel-invite", "admin_cancel_invite")
+    owner.tap("#people-invite-open")
+    tap(owner, ".cancel-invite", "admin_cancel_invite", participant_confirm=True)
     guest.fill("#join-name", "取り消し後")
     with guest.expect_response("**/auth/begin") as attempted:
         guest.tap("#passkey-join")

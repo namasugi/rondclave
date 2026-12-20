@@ -39,12 +39,33 @@ def exercise(page, session):
     sidebar_tap(page, chosen)
     expect(get("#title")).to_have_text("編集室")
 
+    def rect_fits(rect, width, height, top=0):
+        return bool(rect and rect["x"] >= -1 and rect["x"] + rect["width"] <= width + 1
+                    and rect["y"] >= top - 1 and rect["y"] + rect["height"] <= height + 1)
+
     def fits(node, width, height, top=0):
         rect = node.bounding_box()
-        assert rect and rect["x"] >= -1 and rect["x"] + rect["width"] <= width + 1, rect
-        assert rect["y"] >= top - 1 and rect["y"] + rect["height"] <= height + 1, rect
+        assert rect_fits(rect, width, height, top), rect
+
+    def wait_fits(node, width, height, top=0):
+        handle = node.element_handle()
+        try:
+            page.wait_for_function(
+                """([el, width, height, top]) => {
+                  const r = el.getBoundingClientRect();
+                  return r.width > 0 && r.height > 0
+                    && r.x >= -1 && r.x + r.width <= width + 1
+                    && r.y >= top - 1 && r.y + r.height <= height + 1;
+                }""",
+                arg=[handle, width, height, top],
+            )
+        finally:
+            handle.dispose()
+        fits(node, width, height, top)
 
     def finish_motion(node):
+        # Search expansion is rAF-driven while [data-search-motion] disables CSS transitions.
+        expect(get("#sidebar-tools[data-search-motion]")).to_have_count(0)
         node.evaluate("""async el => {
           await Promise.allSettled(el.getAnimations().map(a => a.finished));
           await new Promise(requestAnimationFrame);
@@ -112,8 +133,8 @@ def exercise(page, session):
           visualViewport.dispatchEvent(new Event('resize'));
         }""")
         expect(get("html")).to_have_attribute("data-typing", "")
-        fits(field, width, 348, 53)
-        fits(get("#sidebar-tools"), width, 348, 53)
+        wait_fits(field, width, 348, 53)
+        wait_fits(get("#sidebar-tools"), width, 348, 53)
         assert scroller.bounding_box()["height"] > 0
         page.evaluate("""() => {
           for (const k of ['height', 'offsetTop', 'scale']) delete visualViewport[k];

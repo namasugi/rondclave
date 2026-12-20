@@ -40,7 +40,19 @@ Museの既存の限定コネクタは、明示的に紐づけたサイドチャ�
 ```sh
 rustup target add wasm32-unknown-unknown
 npm ci --ignore-scripts
+npm run web:check
 wrangler deploy --dry-run
+```
+
+[Rust/Wasmクライアント](../../client/README.md)は、Wasmと選択中の言語の辞書を並行して読み込みます。6言語の辞書とBrotli圧縮済みのファイル（`web/br/`）はリポジトリに含まれます。ブラウザはWasmと辞書だけを保存し、再訪時に更新を確認します。Workerのビルド時には `npm run web:check` で生成物の整合性を検査します。[実測結果](../client-benchmark.md)と[検証手順](../verification.md)も参照してください。
+
+`client/` や `frontend/src/i18n/` を変更した場合は、指定バージョンの `wasm-bindgen-cli` を入れ、生成物を更新します。BinaryenとTerserは上記の `npm ci` でインストールされます。
+
+```sh
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+npm run web:build    # web/locale-boot.js、web/client-bindings.js、web/client.wasm、web/locales/*.json、web/br/ を再生成
+npm run client:build # web/client-bindings.js、web/client.wasm、web/locales/*.json、web/br/ を再生成
+npm run client:check # 固定ツールでバイト一致の再生成を検証
 ```
 
 **新規Workerのみ**、`cargo install --path . --locked` でCLIを入れ、CloudflareのアカウントとWorker名を確認します。`https://chat.example.com` は今後も使うHTTPSオリジン（末尾の `/` なし）に置き換えてください。以下の手順にはOpenSSLも必要です。
@@ -61,7 +73,7 @@ wrangler deploy --dry-run
 
 ## ローカルで試す
 
-同じRustコアをmacOS・Linux上でSQLiteとともに動かせます。安定版RustとCコンパイラを用意し、リポジトリのルートで実行します。
+同じRustコアをmacOS・Linux上でSQLiteとともに動かせます。ネイティブ版はチェックイン済みの `web/client-bindings.js`、`web/client.wasm`、`web/locales/*.json`、`web/br/` を埋め込むため、Node.jsや `wasm-bindgen-cli` は不要です。安定版RustとCコンパイラを用意し、リポジトリのルートで実行します。
 
 ```sh
 cargo install --path . --locked
@@ -73,4 +85,4 @@ rclv open
 
 ---
 
-[運用とMCPツール](../design.md) · [動作確認](../verification.md) · [MITライセンス](../../LICENSE)
+[運用とMCPツール](../design.md) · [Webクライアント](../../client/README.md)（英語） · [クライアントベンチマーク](../client-benchmark.md) · [動作確認](../verification.md) · [MITライセンス](../../LICENSE)

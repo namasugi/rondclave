@@ -6,6 +6,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, run  # noqa: E402
+from ui.client_probe import observe_client  # noqa: E402
 from ui.passkey_fixture import sidebar_tap  # noqa: E402
 
 
@@ -20,13 +21,14 @@ def exercise(page, session):
     for i in range(14):
         last = send(i, "複数行の投稿には続きがあります。" * 5)
     page.context.add_cookies([session])
+    observe_client(page)
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
     sidebar_tap(page, ".room-link")
     get = page.locator
     expect(get("#room-drawer")).to_be_hidden()
     target = get(f"#msg-{last}")
     expect(target).to_be_visible()
-    page.wait_for_function("() => $('feed').scrollHeight - $('feed').clientHeight - $('feed').scrollTop < 2")
+    page.wait_for_function("() => { const f = document.getElementById('feed'); return f.scrollHeight - f.clientHeight - f.scrollTop < 2; }")
 
     held = []
 
@@ -42,7 +44,7 @@ def exercise(page, session):
     page.route("**/api/chat_read", hold_next)
     with page.expect_request(is_follow):
         new = send(14, "返信の準備中に到着した新着です。")
-    page.wait_for_function("() => active.pending")
+    page.wait_for_function("() => window.__clientProbe.active.pending")
     target.locator(".more").click()
     target.get_by_role("button", name="返信", exact=True).click()
     expect(get("#reply-label")).to_contain_text("複数行の投稿")
@@ -52,16 +54,16 @@ def exercise(page, session):
         return target.evaluate("""async row => {
           await new Promise(requestAnimationFrame);
           await new Promise(requestAnimationFrame);
-          return Math.abs($('feed').getBoundingClientRect().bottom -
+          return Math.abs(document.getElementById('feed').getBoundingClientRect().bottom -
             row.getBoundingClientRect().bottom - 6) <= 2;
         }""")
 
     assert aligned()
     page.set_viewport_size({"width": 390, "height": 485})
-    assert page.evaluate("active.pending") and aligned()
+    assert page.evaluate("window.__clientProbe.active.pending") and aligned()
     assert len(held) == 1
     held[0].continue_()
-    page.wait_for_function("() => !active.pending")
+    page.wait_for_function("() => !window.__clientProbe.active.pending")
     assert aligned()
     expect(get(f"#msg-{new}")).to_have_count(0)
     expect(get("#latest")).to_be_visible()

@@ -11,8 +11,17 @@ mkdir -p cloud/build
 cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/rondclave.wasm" cloud/build/rondclave.wasm
 node scripts/worker-notices.mjs
 node scripts/stamp-web-release.mjs
-cp web/solid-muse-service.js cloud/build/muse-service.js.txt
-cp web/solid-muse-setup.js cloud/build/muse-setup.js.txt
+for br_file in web/br/*.br; do
+    [ "$br_file" != web/br/app.js.br ] || continue
+    cp "$br_file" "cloud/build/${br_file##*/}.bin"
+done
+cp web/br/manifest.json cloud/build/br-manifest.js.txt
+cp web/client.wasm cloud/build/client.wasm.bin
+for locale in en ja zh-Hans zh-Hant es pt-BR; do
+    cp "web/locales/$locale.json" "cloud/build/locale-$locale.js.txt"
+done
+cp web/muse-service.js cloud/build/muse-service.js.txt
+cp web/muse-setup.js cloud/build/muse-setup.js.txt
 {
     printf "'use strict';\n"
     cat web/locale-boot.js

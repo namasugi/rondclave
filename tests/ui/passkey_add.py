@@ -9,6 +9,7 @@ from playwright.sync_api import expect, sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import e2e  # noqa: E402
 from ui.auth_access import post  # noqa: E402
+from ui.browser_delta import enabled  # noqa: E402
 from ui.passkey_fixture import add_authenticator, chromium, setup_owner, sidebar_tap  # noqa: E402
 
 
@@ -242,7 +243,7 @@ def finish_after_old_session_expires(page, add, lost):
         page.route("**/api/browser_sync", delay_first)
         with page.expect_request("**/api/browser_sync"):
             page.evaluate("""() => {
-                void api('browser_sync').then(
+                void window.RondclaveUi.api('browser_sync', {}).then(
                     () => { document.documentElement.dataset.fixtureOldRead = "accepted"; },
                     () => { document.documentElement.dataset.fixtureOldRead = "rejected"; }
                 );
@@ -279,8 +280,8 @@ def finish_after_old_session_expires(page, add, lost):
         lock.select_option("on")
         expect(lock).to_have_value("off")
         assert page.evaluate("""() => Promise.all([
-            api('chat_whoami'),
-            api('chat_create_room', {name:'Do not replay',client_room_id:'passkey-rekey-no-replay'})
+            window.RondclaveUi.api('chat_whoami', {}),
+            window.RondclaveUi.api('chat_create_room', {name:'Do not replay',client_room_id:'passkey-rekey-no-replay'})
         ].map(call => call.then(() => 'sent', error => error.code)))""") == ['PASSKEY_SAVING','PASSKEY_SAVING']
         expect(page.locator("#gate")).to_be_hidden()
         assert not ordinary and snapshots==[401]
@@ -384,7 +385,8 @@ def geometry(browser, session, cloud, webkit):
 
 
 def run(cloud, webkit, delta=False, lost=False, rejected=False):
-    with e2e.server(cloud) as token, sync_playwright() as pw, chromium(pw) as browser:
+    server = enabled(cloud) if (delta or lost or rejected) else e2e.server(cloud)
+    with server as token, sync_playwright() as pw, chromium(pw) as browser:
         context = browser.new_context(viewport={"width": 390, "height": 780}, is_mobile=True,
                                 has_touch=True, locale="ja-JP", ignore_https_errors=cloud)
         page = context.new_page()

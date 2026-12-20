@@ -3,30 +3,63 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-const palette = JSON.parse(readFileSync(new URL("../web/vendor/emoji-18.json", import.meta.url), "utf8"));
-const groups = JSON.parse(readFileSync(new URL("../web/vendor/emoji-search-18.json", import.meta.url), "utf8"));
-const source = readFileSync(new URL("../web/emoji.js", import.meta.url), "utf8");
+const paletteJson = readFileSync(new URL("../web/vendor/emoji-18.json", import.meta.url), "utf8");
+const groupsJson = readFileSync(new URL("../web/vendor/emoji-search-18.json", import.meta.url), "utf8");
+const bindings = readFileSync(new URL("../web/client-bindings.js", import.meta.url), "utf8");
+const wasmBytes = readFileSync(new URL("../web/client.wasm", import.meta.url));
+const wasmModule = new WebAssembly.Module(wasmBytes);
 
 function loadCatalog() {
   const sandbox = {
-    emojiPalette: palette,
     AbortSignal,
-    fetch: async url => {
-      assert.equal(url, "/emoji-search-18.v2.json");
-      return { ok: true, json: async () => groups };
-    },
+    TextDecoder,
+    TextEncoder,
+    URL,
+    WebAssembly,
+    atob,
+    console,
+    crypto,
+    performance,
+    WeakRef,
+    FinalizationRegistry,
+    setTimeout,
+    clearTimeout,
+    queueMicrotask,
     window: {},
     localStorage: { getItem: () => null, setItem() {} },
-    document: { documentElement: { lang: "ja" }, createElement: () => ({}), createElementNS: () => ({}) },
+    document: {
+      currentScript: null,
+      documentElement: { lang: "ja" },
+      createElement: () => ({}),
+      createElementNS: () => ({}),
+    },
     matchMedia: () => ({ matches: false }),
   };
   sandbox.globalThis = sandbox;
-  // Extract load() & fold() by executing emoji.js in an isolated context and invoking load via a helper.
-  const instrumented = source.replace(
-    "return { recent, track, open };",
-    "return { recent, track, open, load, fold };"
-  );
-  return vm.runInNewContext(instrumented + "\nwindow.RondclaveEmoji;", sandbox);
+  sandbox.self = sandbox;
+  const context = vm.createContext(sandbox);
+  const palette = vm.runInContext(
+    `(function(paletteJson, groupsJson, assert) {
+      const palette = JSON.parse(paletteJson);
+      const groups = JSON.parse(groupsJson);
+      globalThis.emojiPalette = palette;
+      globalThis.fetch = async url => {
+        assert.equal(url, "/emoji-search-18.v2.json");
+        return { ok: true, json: async () => groups };
+      };
+      return palette;
+    })`,
+    context,
+  )(paletteJson, groupsJson, assert);
+  vm.runInContext(bindings, context, { filename: "web/client-bindings.js" });
+  const wasm = vm.runInContext(
+    "(module) => { wasm_bindgen.initSync({ module }); return wasm_bindgen; }",
+    context,
+  )(wasmModule);
+  return {
+    load: () => wasm.loadEmojiCatalog(palette),
+    fold: s => wasm.emojiFold(s),
+  };
 }
 
 test("compacted emoji search catalog expands all 3,963 entries with exact labels and valid search ranking", async () => {

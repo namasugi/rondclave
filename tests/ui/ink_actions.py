@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compact icon actions and one participant identity across real nested views."""
 import os
+import sys
 from pathlib import Path
 
 from playwright.sync_api import expect
@@ -12,6 +13,7 @@ from ui.room_api_key import choose
 
 
 def exercise(page, session):
+    cloud = '--cloud' in sys.argv
     q=page.locator
     page.set_default_timeout(9000)
     errors=[]
@@ -104,20 +106,26 @@ def exercise(page, session):
     icon_action(q('#save-grant'),'変更を保存','confirm')
     q('#manage-back').tap()
 
-    q('#people-inbox-open').tap(); same_band('新着通知')
-    expect(q('#inbox-form')).to_be_visible()
-    icon_action(q('#save-inbox'),'受信設定を保存','confirm')
-    choose(page,'#inbox-mode','通知する')
-    q(f'#inbox-rooms input[value="{room}"]').check()
-    with page.expect_response('**/api/admin_inbox') as update:
-        q('#save-inbox').tap()
-    assert update.value.ok
-    expect(q('#inbox-note')).to_have_text('受信設定を保存しました。')
-    assert e2e.post('admin_inbox',{'id':'dots-example'})['rooms']==[room]
-    # The compact identity remains fixed while the lower form scrolls.
-    scroll=q('#agents .content'); scroll.evaluate('e => e.scrollTop=e.scrollHeight')
-    expect(band).to_be_in_viewport()
-    q('#manage-back').tap(); expect(edit).to_be_visible()
+    if cloud:
+        expect(q('#people-inbox-open')).to_be_visible()
+        q('#people-inbox-open').tap(); same_band('新着通知')
+        expect(q('#inbox-form')).to_be_visible()
+        icon_action(q('#save-inbox'),'受信設定を保存','confirm')
+        choose(page,'#inbox-mode','通知する')
+        q(f'#inbox-rooms input[value="{room}"]').check()
+        with page.expect_response('**/api/admin_inbox') as update:
+            q('#save-inbox').tap()
+        assert update.value.ok
+        expect(q('#inbox-note')).to_have_text('受信設定を保存しました。')
+        assert e2e.post('admin_inbox',{'id':'dots-example'})['rooms']==[room]
+        # The compact identity remains fixed while the lower form scrolls.
+        scroll=q('#agents .content'); scroll.evaluate('e => e.scrollTop=e.scrollHeight')
+        expect(band).to_be_in_viewport()
+        q('#manage-back').tap(); expect(edit).to_be_visible()
+    else:
+        expect(q('#people-inbox-open')).to_be_hidden()
+        expect(q('#inbox-form')).to_be_hidden()
+        expect(edit).to_be_visible()
     q('#manage-back').tap(); expect(band).to_be_hidden(); expect(band.locator('.avatar')).to_have_count(0)
     q('#people-add-open').tap(); expect(band).to_be_hidden()
     expect(q('#add-agent .primary')).to_have_text('AIを追加')
@@ -139,12 +147,16 @@ def exercise(page, session):
     q('#profile-cancel').tap()
     q('#open-settings-notifications').tap()
     expect(q('#push-device-state')).to_contain_text('利用できません')
-    icon_action(q('#push-save'),'保存','confirm')
-    initial=push('push_settings')['posts']
-    q('#push-posts').set_checked(not initial)
-    with page.expect_response('**/api/push_preferences') as update:
-        q('#push-save').press('Enter')
-    assert update.value.ok and push('push_settings')['posts'] is not initial
+    if cloud:
+        icon_action(q('#push-save'),'保存','confirm')
+        initial=push('push_settings')['posts']
+        q('#push-posts').set_checked(not initial)
+        with page.expect_response('**/api/push_preferences') as update:
+            q('#push-save').press('Enter')
+        assert update.value.ok and push('push_settings')['posts'] is not initial
+    else:
+        expect(q('#push-preferences')).to_be_hidden()
+        expect(q('#push-save')).to_be_hidden()
     expect(q('#push-enable')).to_be_hidden()
     assert not errors,errors
 

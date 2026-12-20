@@ -85,7 +85,7 @@ def exercise(page, session):
     keyed_row = rooms[1].element_handle()
     # A server-driven list repaint keeps the same pen and running animation.
     e2e.post("chat_create_room", {"name": "新着", "client_room_id": "repaint"})
-    page.evaluate("() => refresh()")
+    page.evaluate("() => window.RondclaveUi.refresh()")
     expect(get("#rooms")).to_contain_text("新着")
     assert rooms[1].evaluate("(row, existing) => row === existing", keyed_row)
     assert_mark(drawing, "underline-dry")

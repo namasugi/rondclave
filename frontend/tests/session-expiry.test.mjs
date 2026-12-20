@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 
-const app = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
-const from = app.indexOf('const MAX_TIMEOUT_MS =');
-const to = app.indexOf('function stopDelta(', from);
-assert.ok(from >= 0 && to > from);
+const bindingsUrl = new URL('../../web/client-bindings.js', import.meta.url);
+const bindings = readFileSync(bindingsUrl, 'utf8');
+const wasmBytes = readFileSync(new URL('../../web/client.wasm', import.meta.url));
+const wasmModule = new WebAssembly.Module(wasmBytes);
 
 function createHarness({ onWhoami, onBrowserSync } = {}) {
   let now = 1_700_000_000_000;
@@ -14,11 +14,44 @@ function createHarness({ onWhoami, onBrowserSync } = {}) {
   const timers = new Map();
   let ended = 0;
 
-  const sandbox = {
+  const state = {
     me: { id: 'owner' },
     sessionVersion: 1,
     deltaExpiry: null,
     deltaExpiryDeadline: 0,
+  };
+
+  const sandbox = {
+    console,
+    WebAssembly,
+    TextDecoder,
+    TextEncoder,
+    atob,
+    Uint8Array,
+    Date: { now: () => now },
+    Math,
+    Number,
+    setTimeout(fn, ms) {
+      const id = nextId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+  sandbox.window = sandbox;
+
+  const context = vm.createContext(sandbox);
+  vm.runInContext(bindings, context, { filename: 'web/client-bindings.js' });
+  const wb = vm.runInContext(
+    '(module) => { wasm_bindgen.initSync({ module }); return wasm_bindgen; }',
+    context,
+  )(wasmModule);
+
+  const appBindings = {
     viewer: () => ({ id: 'owner', role: 'owner', generation: 1 }),
     t: key => key,
     endSession: () => { ended++; },
@@ -34,22 +67,25 @@ function createHarness({ onWhoami, onBrowserSync } = {}) {
       }
       return {};
     },
-    Date: { now: () => now },
+    Date: sandbox.Date,
     Math,
     Number,
-    setTimeout(fn, ms) {
-      const id = nextId++;
-      timers.set(id, { fn, ms });
-      return id;
-    },
-    clearTimeout(id) {
-      timers.delete(id);
-    },
+    setTimeout: sandbox.setTimeout,
+    clearTimeout: sandbox.clearTimeout,
   };
-  const snippet = app.slice(from, to).replace(/\b(?:const|let)\s+/g, 'var ');
-  vm.runInNewContext(snippet, sandbox);
+  for (const key of ['me', 'sessionVersion', 'deltaExpiry', 'deltaExpiryDeadline']) {
+    Object.defineProperty(appBindings, key, {
+      enumerable: true,
+      configurable: true,
+      get: () => state[key],
+      set: value => { state[key] = value; },
+    });
+  }
+  wb.bindApp(appBindings);
+
   return {
-    sandbox,
+    sandbox: wb,
+    state,
     timers,
     get ended() { return ended; },
     advance(ms) { now += ms; },

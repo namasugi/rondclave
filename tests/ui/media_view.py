@@ -135,10 +135,11 @@ def exercise(page, session):
     expect(get("#draft-files .file")).to_have_count(2)
     expect(get("#draft-files .file-thumb")).to_have_count(2)
     # Let post-send synchronization finish before reloading the whole document.
-    with (page.expect_request_finished(lambda r: r.url.endswith("/api/chat_participants")),
-          page.expect_request_finished(lambda r: r.url.endswith("/api/chat_reactions")),
+    with (page.expect_request_finished(lambda r: r.url.endswith("/api/browser_sync")) as synced,
           page.expect_response("**/api/chat_send") as event):
         page.tap("#send")
+    synced_response = synced.value.response()
+    assert synced_response is not None and synced_response.ok
     sent = event.value.json()
     assert event.value.ok and len(sent["attachments"]) == 2
     for raw, meta in zip(originals, sent["attachments"]):
@@ -146,6 +147,7 @@ def exercise(page, session):
         assert 0 < meta["thumbnail"]["width"] == meta["thumbnail"]["height"] <= 256
         assert "data_base64" not in meta["thumbnail"]
     expect(get("#draft-files .file")).to_have_count(0)
+    expect(get(f"#msg-{sent['seq']} .preview-file img")).to_have_count(2)
     expect(get(f"#msg-{sent['seq']} .preview-file img").last).to_be_visible()
     assert all(row.get("variant") == "thumbnail" for row in reads)
 

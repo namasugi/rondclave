@@ -77,22 +77,37 @@ def exercise(page, session, guest, seqs, identity):
     for failure in ("right", "left", "vertical", "cancel", "multi", "scroll"):
         visible(peer)
         peer.evaluate("""async (n, fail) => {
+            const runGesture = () => {
+                const r = n.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+                const p = (kind, dx=0, dy=0, id=1) => n.dispatchEvent(new PointerEvent('pointer' + kind, {
+                    pointerType:'touch', pointerId:id, isPrimary:id===1, clientX:x+dx, clientY:y+dy, bubbles:true
+                }));
+                p('down');
+                if (fail === 'right' || fail === 'left') p('move', fail === 'right' ? 24 : -24);
+                if (fail === 'vertical') p('move', 0, -24);
+                if (fail === 'cancel') p('cancel');
+                if (fail === 'multi') p('down', 12, 12, 2);
+                p('up'); // A drag that ended back inside the ID is still not a tap.
+                n.dispatchEvent(new MouseEvent('click', {bubbles:true, detail:1}));
+            };
             if (fail === 'scroll') {
-                document.querySelector('#feed').scrollTop -= 12;
-                await new Promise(requestAnimationFrame);
-                await new Promise(requestAnimationFrame);
+                const feed = document.querySelector('#feed');
+                const before = feed.scrollTop;
+                await new Promise((resolve, reject) => {
+                    const timer = setTimeout(() => reject(new Error('feed scroll did not fire')), 2000);
+                    feed.addEventListener('scroll', () => {
+                        clearTimeout(timer);
+                        // Dispatch immediately after the app's scroll listener
+                        // so the touch stays inside the scroll quiet window.
+                        runGesture();
+                        resolve();
+                    }, { once: true });
+                    feed.scrollTop -= 12;
+                });
+                if (feed.scrollTop === before) throw new Error('feed did not scroll');
+            } else {
+                runGesture();
             }
-            const r = n.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
-            const p = (kind, dx=0, dy=0, id=1) => n.dispatchEvent(new PointerEvent('pointer' + kind, {
-                pointerType:'touch', pointerId:id, isPrimary:id===1, clientX:x+dx, clientY:y+dy, bubbles:true
-            }));
-            p('down');
-            if (fail === 'right' || fail === 'left') p('move', fail === 'right' ? 24 : -24);
-            if (fail === 'vertical') p('move', 0, -24);
-            if (fail === 'cancel') p('cancel');
-            if (fail === 'multi') p('down', 12, 12, 2);
-            p('up'); // A drag that ended back inside the ID is still not a tap.
-            n.dispatchEvent(new MouseEvent('click', {bubbles:true, detail:1}));
         }""", failure)
         expect(field).to_have_value("書きかけの下書き")
 

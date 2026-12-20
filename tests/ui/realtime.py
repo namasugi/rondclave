@@ -93,6 +93,26 @@ def run(cloud):
         def grant(permission):
             post(owner, "admin_grant", room_id=private, id=member, permission=permission)
 
+        # Track real browser owner_mark writes so Change::OwnRoom (+1 update)
+        # is accounted for explicitly while keeping all stream counts strict.
+        marks = set()
+
+        def record_mark(response):
+            if response.url.endswith("/api/owner_mark") and response.status == 200:
+                body = response.request.post_data_json or {}
+                marks.add((body.get("room_id"), body.get("up_to_seq")))
+
+        guest.on("response", record_mark)
+
+        def wait_mark(room, seq):
+            if (room, seq) not in marks:
+                with guest.expect_response(
+                    lambda r: r.url.endswith("/api/owner_mark")
+                    and r.status == 200
+                    and (r.request.post_data_json or {}) == {"room_id": room, "up_to_seq": seq}
+                ):
+                    pass
+
         # Keep both sockets open. A visible post is the ordering fence: even a
         # generic update about an invisible room would make the count wrong.
         start = count(guest)
@@ -103,60 +123,81 @@ def run(cloud):
         received(owner, prior + 2)
         assert count(guest) == start
         first = send(lobby, "公開範囲内")
-        received(guest, start + 1)
         expect(guest.locator("#messages")).to_contain_text("公開範囲内")
+        wait_mark(lobby, first["seq"])
+        received(guest, start + 2)
         sidebar_tap(guest, "#home")
         assert send(lobby, "公開範囲内")["seq"] == first["seq"]
         post(guest, "chat_send", room_id=lobby, body="拒否", client_msg_id="denied", status=403)
         grant("read")
-        received(guest, start + 2)
+        received(guest, start + 3)
         sidebar_tap(guest, '.room-link[data-visibility="private"]')
         expect(guest.locator("#messages")).to_contain_text("まだ投稿がありません")
         post(owner, "chat_react", seq=earlier["seq"], emoji="👍", active=True)
         allowed = send(private, "招待後")
-        received(guest, start + 3)
         expect(guest.locator("#messages")).to_contain_text("招待後")
         expect(guest.locator("#messages")).not_to_contain_text("招待前")
+        wait_mark(private, allowed["seq"])
+        received(guest, start + 5)
         post(owner, "chat_react", seq=allowed["seq"], emoji="👍", active=True)
-        received(guest, start + 4)
+        received(guest, start + 6)
         expect(guest.locator("#messages")).to_contain_text("👍")
 
         # Reconnect without navigating or manually refreshing the room.
         opened = guest.evaluate("probe.opened")
         guest.evaluate("dispatchEvent(new Event('offline'))")
-        send(private, "接続の切れ目")
+        missed = send(private, "接続の切れ目")
         guest.evaluate("dispatchEvent(new Event('online'))")
         guest.wait_for_function("n => probe.opened > n", arg=opened)
         expect(guest.locator("#messages")).to_contain_text("接続の切れ目")
+        wait_mark(private, missed["seq"])
         grant("none")
         expect(guest.locator(".room-link")).to_have_count(1)
         expect(guest.locator("#messages article")).to_have_count(0)
         start = count(guest)
         send(private, "退出後")
-        send(lobby, "新着")
+        latest = send(lobby, "新着")
         received(guest, start + 1)
         sidebar_tap(guest, ".room-link")
         expect(guest.locator("#messages")).to_contain_text("新着")
+        wait_mark(lobby, latest["seq"])
+        received(guest, start + 2)
 
         # The existing agent API publishes through the same commit path.
         agent = post(owner, "admin_add", id="qa-ai", display_name="テストAI")["token"]
         epoch = e2e.post("chat_whoami", agent=agent)["epoch"]
-        e2e.post("chat_send", {"room_id": lobby, "epoch": epoch, "client_msg_id": "ai", "body": "AIからの投稿"},
-                 agent=agent)
-        received(guest, start + 2)
+        ai = e2e.post("chat_send", {"room_id": lobby, "epoch": epoch, "client_msg_id": "ai", "body": "AIからの投稿"},
+                      agent=agent)
         expect(guest.locator("#messages")).to_contain_text("AIからの投稿")
+        wait_mark(lobby, ai["seq"])
+        received(guest, start + 4)
         paused = post(owner, "admin_control", paused=True, epoch=epoch)
-        expect(guest.locator("#status")).to_have_text("AI停止中")
+        expect(guest.locator("#status")).to_have_text("AI：停止中")
         post(owner, "admin_control", paused=False, epoch=paused["epoch"])
-        expect(guest.locator("#status")).to_have_text("AI投稿可")
+        expect(guest.locator("#status")).to_have_text("AI：投稿可")
 
-        with guest.expect_response("**/api/chat_list_rooms"):
+        with guest.expect_response("**/api/browser_sync"):
             guest.evaluate("probe.disabled = true; dispatchEvent(new Event('offline')); dispatchEvent(new Event('online'))")
-        send(lobby, "定期確認")
+        # Neither the v3 stream nor compatibility hints poll while quiet/unavailable.
+        syncs = []
+
+        def track_sync(request):
+            if "/api/browser_sync" in request.url:
+                syncs.append(request.url)
+
+        guest.on("request", track_sync)
+        try:
+            send(lobby, "定期確認")
+            guest.clock.fast_forward(31_000)
+            expect(guest.locator("#messages")).not_to_contain_text("定期確認")
+            assert not syncs, syncs
+        finally:
+            guest.remove_listener("request", track_sync)
+        before_retry = guest.evaluate("probe.opened")
+        guest.evaluate("probe.disabled = false")
         guest.clock.fast_forward(31_000)
+        guest.wait_for_function("n => probe.opened > n", arg=before_retry)
         expect(guest.locator("#messages")).to_contain_text("定期確認")
-        guest.evaluate("probe.disabled = false; dispatchEvent(new Event('online'))")
-        guest.wait_for_function("n => probe.opened > n", arg=opened + 1)
         post(owner, "admin_member", id=member, permission="none")
         expect(guest.locator("#gate")).to_be_visible()
         post(guest, "chat_whoami", status=401)

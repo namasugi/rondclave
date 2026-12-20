@@ -1,0 +1,100 @@
+<button id="open-drawer" class="plain float-control float-start" type="button" aria-controls="room-drawer" aria-haspopup="dialog" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#sidebar-icon"></use></svg></button>
+<button id="archive-return" class="plain float-control float-start" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#back-icon"></use></svg></button>
+<section id="welcome" class="center">
+  <h1 class="welcome-brand" tabindex="-1">
+    <img class="mark" src="/logo.svg" width="104" height="104" alt="">
+    <svg class="wordmark" aria-hidden="true"><use href="#wordmark"></use></svg>
+    <span class="sr-only">Rondclave</span>
+  </h1>
+</section>
+<section id="room" hidden>
+  <div class="pane-header floating-header">
+    <div class="room-info">
+      <h1 id="title" tabindex="-1"></h1>
+      <p id="description"></p>
+    </div>
+    <button id="room-pins-pill" class="pins-pill" type="button" hidden>
+      <svg class="icon" aria-hidden="true"><use href="#pin-icon"></use></svg>
+      <span aria-hidden="true"></span>
+    </button>
+    <button class="plain float-control float-end" type="button" id="peek-mobile" aria-controls="room-info" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#people"></use></svg></button>
+  </div>
+  <div id="feed" tabindex="0">
+    <button id="older" class="mini" hidden></button>
+    <div id="messages"></div>
+    <button id="newer" class="mini" hidden></button>
+    <button id="read-all" class="mini" hidden></button>
+  </div>
+  <button id="latest" class="mini" type="button" aria-controls="feed" hidden><svg class="icon" aria-hidden="true"><use href="#latest-icon"></use></svg></button>
+  <div id="presence-bar" class="presence-bar" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+  <div id="mention-options" role="listbox" hidden></div>
+  <p id="read-only" hidden></p>
+  <form id="composer">
+    <div id="draft-tray">
+      <p id="file-error" class="danger" role="alert" hidden></p>
+      <div id="draft-files" hidden></div>
+      <div id="send-error" class="row" hidden>
+        <span role="alert"></span>
+        <button id="abandon" class="mini" type="button"></button>
+      </div>
+      <div id="replying" class="row" hidden><span id="reply-label"></span><button type="button" class="plain" id="cancel-reply" disabled><svg class="icon" aria-hidden="true"><use href="#close-icon"></use></svg></button></div>
+    </div>
+    <div class="write-line">
+      <button id="hide-keys" class="plain" type="button"><svg class="icon"><use href="#down-icon"></use></svg></button>
+      <div class="attach-anchor">
+        <button id="attach" class="plain" type="button" disabled aria-expanded="false" aria-haspopup="menu" aria-controls="attach-menu"><svg class="icon" aria-hidden="true"><use href="#clip-icon"></use></svg></button>
+        <div id="attach-menu" class="attachment-menu-surface" role="menu" hidden>
+          <button id="attach-media" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#photo-icon"></use></svg></button>
+          <button id="attach-camera" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#camera-icon"></use></svg></button>
+          <button id="attach-file" type="button" role="menuitem" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#file-icon"></use></svg></button>
+        </div>
+        <input id="pick-camera" disabled type="file" accept="image/*" capture="environment" hidden>
+        <input id="pick-media" disabled type="file" accept="image/*,video/*" multiple hidden>
+        <input id="pick" disabled type="file" multiple hidden>
+      </div>
+      <button id="mention" disabled class="plain" type="button" aria-controls="mention-options" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#mention-icon"></use></svg></button>
+      <textarea autocomplete="off" enterkeyhint="enter" id="body" readonly aria-autocomplete="list" aria-controls="mention-options" rows="1"></textarea>
+      <button class="primary" id="send" aria-keyshortcuts="Meta+Enter Control+Enter" disabled><span></span><svg class="icon" aria-hidden="true"><use href="#send-icon"></use></svg></button>
+    </div>
+    <div class="row note"><span id="hint"></span><span id="counter"></span></div>
+  </form>
+</section>
+<section id="search" class="pane" hidden>
+  <div class="pane-header">
+    <h1 tabindex="-1"></h1>
+  </div>
+  <div class="content">
+    <form id="find" class="row">
+      <input type="search" id="query" maxlength="100" required>
+      <button class="primary"></button>
+    </form>
+    <p id="search-info" role="status"></p>
+    <div id="results"></div>
+  </div>
+</section>
+<section id="bookmarks" class="pane" hidden>
+  <div class="pane-header">
+    <h1 tabindex="-1"></h1>
+    <button id="bookmarks-refresh" class="plain" type="button">
+      <svg class="icon" aria-hidden="true"><use href="#refresh-icon"></use></svg>
+    </button>
+  </div>
+  <div class="content">
+    <p id="bookmarks-status" role="status"></p>
+    <div id="bookmarks-list" role="list"></div>
+    <button id="bookmarks-more" class="mini" type="button" hidden></button>
+  </div>
+</section>
+<section id="mentions" class="pane" hidden>
+  <div class="pane-header">
+    <h1 tabindex="-1"></h1>
+    <button id="mentions-refresh" class="plain" type="button">
+      <svg class="icon" aria-hidden="true"><use href="#refresh-icon"></use></svg>
+    </button>
+  </div>
+  <div class="content">
+    <p id="mentions-status" role="status"></p>
+    <div id="mentions-list" role="list"></div>
+    <button id="mentions-more" class="mini" type="button" hidden></button>
+  </div>
+</section>

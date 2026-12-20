@@ -6,7 +6,7 @@
 
 ## 準備
 
-安定版 Rust、C コンパイラ、Node.js 24 LTS、Wrangler 4、Python 3 と Python 版 Playwright を用意します。フロントエンドのビルドのみなら Node.js 22.12 以上で動きますが、Wrangler には[別の動作要件](https://developers.cloudflare.com/workers/wrangler/install-and-update/#wrangler-system-requirements)があります。以下はリポジトリのルートで実行します。動作確認には Linux、Rust 1.100.1、Node.js 24、Wrangler 4.173.1 を使いました。
+安定版 Rust、C コンパイラ、Node.js 24 LTS、Wrangler 4、Python 3 と Python 版 Playwright を用意します。フロントエンドのビルド・検証のみなら Node.js 22.12 以上で動きますが、Wrangler には[別の動作要件](https://developers.cloudflare.com/workers/wrangler/install-and-update/#wrangler-system-requirements)があります。以下はリポジトリのルートで実行します。過去のテスト環境記録では Linux、Rust 1.100.1、Node.js 24、Wrangler 4.173.1 を使用していました。
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -14,7 +14,64 @@ npm ci --ignore-scripts
 python3 -m playwright install chromium webkit
 ```
 
-`wrangler` が PATH にない場合は `WRANGLER` に実行ファイルを指定します。手元の Chromium を使う場合は `RONDCLAVE_CHROMIUM` に実行ファイルを指定できます。
+クライアントの再生成と `npm run client:check` には、`client/Cargo.toml` と同じバージョンの `wasm-bindgen-cli` が必要です。上記の `npm ci` でBinaryen 132.0.0とTerser 5.51.4が入ります。配信ファイルの検査（`npm run web:check`）とBrotli圧縮だけの更新には `wasm-bindgen-cli` は不要です。
+
+```sh
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+```
+
+追加のPythonパッケージは一部テストのみ必要です。`tests/ui/solid_payload.py` はPython標準ライブラリとNode.js（`node:zlib`）のみで動きます。`--sdk` 指定のMCP接続試験には `mcp`（1.29.0）と `httpx`、`tests/inbox_providers.py` には `websockets`（16以上）、`tests/ui/sso_invite.py` には `cryptography` が必要です。
+
+`wrangler` が PATH にない場合は `WRANGLER`、`wasm-bindgen` が PATH にない場合は `WASM_BINDGEN` に実行ファイルを指定します。手元の Chromium を使う場合は `RONDCLAVE_CHROMIUM` に実行ファイルを指定できます。
+
+## Web クライアント（Rust/Wasm）
+
+メインのブラウザUIは `client/`（`rondclave-client`、`wasm32-unknown-unknown`）の Rust/Wasm で、`web-sys` を通じて DOM を直接操作します。構成の詳細は [`client/README.md`](../client/README.md) を参照してください。
+
+- **生成物** — `web/client-bindings.js` は `wasm-bindgen` で生成し、Terserで縮小したJSです。Wasmは `wasm-opt -Oz` で最適化し、`/client.wasm` から `application/wasm` として配信します。辞書は `web/locales/` に6言語分（`en`、`ja`、`zh-Hans`、`zh-Hant`、`es`、`pt-BR`）あります。
+- **起動** — `web/access.js` がURLのフラグメントとクエリを消去し、認証情報を付けずにWasmと選択言語の辞書を並行取得します。`web/app.js` はストリーミング初期化と `prepareLocale` の完了を待ってUIを起動します。以降はRustが未取得の辞書を必要に応じて読み込みます。Museの単体ページは独自の文言をRust内に持ち、外部の言語JSONを取得しません。
+- **初回描画前・通知・ベンダー資産** — `/access.js`（生成済み `web/locale-boot.js` と `web/access.js`）がロケール決定、ローカライズされた `#boot-message`、`takePushLaunch`、URL フラグメント／クエリの即時消去とメモリ内トークン引き継ぎ、上記並列取得の開始を行います。`/theme.js` は描画前にテーマとメタカラーを適用します。`/push-sw.js` はプッシュ通知とクリック遷移専用で、`fetch` リスナーやキャッシュを持ちません。`web/vendor/` の Marked 18.4.1（字句解析のみ）と Unicode Emoji 18 データは各ライセンス文付きで配信し、描画・検索UIは `client/src/markdown.rs` と `client/src/emoji.rs` が担当します。
+- **Brotli配信** — `scripts/precompress-web.mjs` で公開用の静的ファイル19種類を品質11で事前圧縮し、`web/br/` に保存します。非対応のブラウザには元の内容を返します。対象の応答には `Vary: Accept-Encoding` を付け、どちらの形式も明示的に拒否された場合は406を返します。
+- **再訪時の通信** — Wasmと辞書だけに `Cache-Control: private, no-cache` と弱いETagを付けます。ブラウザが送る `If-None-Match` が一致すれば本文のない304を返します。ネイティブ版ではこの2種類についてHTTP/1.1のリクエストにHTTP/1.1と `Connection: close` で応答します。HTMLやJS、認証、チャット、その他のAPIの応答は引き続き `no-store` です。
+- **Worker版** — クライアントの圧縮方式は `req.cf.clientAcceptEncoding` があれば優先します。Brotliの応答には `no-transform` を追加します。ローカルのWranglerはブラウザの複数指定を受けるとgzipへ変換する場合があり、明示的な `br` の指定と通常のブラウザの両方で検査します。
+- **リリース識別子** — ネイティブ版は埋め込んだファイル、Worker版は公開ビルド入力からハッシュを計算します。両方とも `/app.js` の先頭に `runningAppRelease` を出力します。Worker版の `app.js` は `scripts/stamp-web-release.mjs` で識別子を付けた後に別途圧縮します。
+
+```sh
+npm run web:check                        # web/locale-boot.js、クライアント生成物、web/br/ の検査（CLI 不要）
+npm run web:build                        # web/locale-boot.js、クライアント生成物、web/br/ を再生成
+npm run client:build                     # web/client-bindings.js、web/client.wasm、web/locales/*.json、web/br/ を再生成
+npm run client:check                     # 固定 wasm-bindgen-cli・binaryen・terser でバイト一致の再生成を検査
+node scripts/precompress-web.mjs         # web/ 側の静的資産だけ更新した場合の web/br/ 再生成
+node scripts/precompress-web.mjs --check # web/br/ の整合性検査
+cargo build --locked
+cargo clippy --manifest-path client/Cargo.toml --locked --lib --target wasm32-unknown-unknown -- -D warnings
+node --test tests/static_assets.mjs
+python3 tests/ui/rust_client.py
+python3 tests/ui/solid_payload.py
+python3 tests/ui/locale_loading.py
+python3 tests/ui/startup_recovery.py
+python3 tests/muse_solid_webkit.py
+```
+
+- `tests/static_assets.mjs` は、Worker の `staticAssetResponse` を Node で直接呼び、`Accept-Encoding` の `q` 交渉マトリクス、`406`、`cf.clientAcceptEncoding`、`If-None-Match` による `304`、`no-transform`、対象外資産の `no-store` 維持を検査します。
+- `tests/ui/rust_client.py` は、Wasmのストリーミング初期化、CSP、Rustからのエクスポート、旧JS版が読み込まれないこと、部屋の表示や送信、設定、言語切り替えを検査します。ネイティブ版ではChromiumの通信記録から初回200、再訪304も確認します。
+- `tests/ui/solid_payload.py` は、ネイティブとWorkerdの両方で19種類のファイルを22パスから取得し、Brotliの復号結果、キャッシュ方針、CSP、対象外ルートの扱いを検査します。ネイティブではHTTP/1.1の接続終了と304の `Content-Length` も確認します。
+- `tests/ui/locale_loading.py` は、起動時に選択中の辞書だけを取得すること、切り替え時の追加取得と再利用、操作が重なった場合の優先順位、取得失敗後の再試行を検査します。
+- `tests/ui/startup_recovery.py` は、Wasm または辞書の応答が遅い間の表示、取得失敗時の案内、再読み込みによる復帰、招待リンクの扱いを検査します。
+- `tests/muse_solid_webkit.py` は、Muse の単体ページで Wasm のストリーミング初期化が成功し、メイン画面の言語 JSON を取得しないことを確認します。
+
+### ベンチマーク
+
+[正式版の実測結果と移植時の比較](client-benchmark.md)を再現するには、ローカル環境で次のコマンドを実行します。回線速度別の初回・再訪の計測にはリリースビルドを使い、ログイン後の操作計測にはデバッグビルドを使います。
+
+```sh
+cargo build --locked --release --bin rclv
+python3 scripts/bench-client-network.py --rounds 3 --output target/client-network.json
+python3 scripts/bench-client.py --engine chromium-default --rounds 5 --output target/client-bench.json
+python3 scripts/bench-client.py --engine webkit --rounds 5 --output target/client-bench-webkit.json
+```
+
+過去の JS 実装はリポジトリ内にローカルコピーを残さず、Git のコミット `969341814ba9c6493b8a7f9ce9ce623220693006` で参照できます。
 
 ## コアとブリッジ
 

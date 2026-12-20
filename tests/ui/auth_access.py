@@ -171,9 +171,6 @@ def create_room(owner, name, visibility):
 
 
 def invite(owner, guest, declined, lobby):
-    # Only advance the browser's clock. The hub's expiry and WebAuthn checks
-    # use its own clock, and all requests hit the disposable local server.
-    owner.clock.install()
     owner.reload()
     signed_in(owner, "owner")
     badge = owner.locator("#pending-count")
@@ -209,7 +206,14 @@ def invite(owner, guest, declined, lobby):
     assert guest.url == e2e.origin + "/ui"
     fits(guest)
     guest.fill("#join-name", "参加者")
-    authenticate(guest, "#passkey-join", "invite")
+    with owner.expect_response(
+        lambda r: r.url == e2e.origin + "/api/browser_sync"
+        and r.request.method == "POST"
+        and r.status == 200
+        and r.json().get("person", {}).get("pending_count") == 1
+    ) as synced:
+        authenticate(guest, "#passkey-join", "invite")
+    assert "invites" not in synced.value.json()
     number = guest.locator("#verification-number")
     expect(number).to_be_visible()
     code = number.text_content()
@@ -219,8 +223,6 @@ def invite(owner, guest, declined, lobby):
     authenticate(guest, "#pending-login", "login", status=401)
     expect(guest.locator("#app")).to_be_hidden()
     owner.bring_to_front()
-    with owner.expect_response("**/api/chat_whoami"):
-        owner.clock.fast_forward(31_000)
     expect(badge).to_have_text("1")
     assert not details
     open_sidebar(owner)
@@ -363,7 +365,7 @@ def member_rooms(owner, guest, member, lobby, token):
     participant_page(owner, member, "permissions")
     owner.select_option(".member-permission", "read")
     tap(owner, ".save-member", "admin_member", participant_confirm=True)
-    tap(guest, "#refresh", "chat_list_rooms", sidebar=True)
+    tap(guest, "#refresh", "browser_sync", sidebar=True)
     close_sidebar(guest)
     assert post(guest, "chat_whoami")["permission"] == "read"
     for visibility, title in (("open", "共同作業"), ("private", "個人メモ")):
@@ -465,7 +467,7 @@ def exercise(owner, guest, lobby, private, member, token):
     # A matching account and room ID are not enough to restore a suspended
     # draft after revocation and another write grant during the app switch.
     post(owner, "admin_grant", room_id=private, id=member, permission="write")
-    tap(guest, "#refresh", "chat_list_rooms", sidebar=True)
+    tap(guest, "#refresh", "browser_sync", sidebar=True)
     private_link = f'#rooms [data-room-id="{private}"] .room-link'
     sidebar_tap(guest, private_link)
     expect(guest.locator("#messages")).to_contain_text("新しい参加期間")
@@ -500,8 +502,7 @@ def exercise(owner, guest, lobby, private, member, token):
     open_sidebar(guest)
     participant_page(owner, member)
     tap(owner, ".revoke-member", "admin_member", participant_confirm=True)
-    if guest.locator("#refresh").is_visible():
-        guest.tap("#refresh")
+    guest.bring_to_front()
     expect(guest.locator("#gate")).to_be_visible()
     post(guest, "chat_list_rooms", status=401)
     authenticate(guest, "#passkey-login", "login", status=401)
@@ -514,11 +515,9 @@ def recover(owner, replacement, recovery):
     authenticate(replacement, "#passkey-recover", "recover")
     assert save_recovery(replacement) != recovery
     post(owner, "chat_whoami", status=401)
-    # A live update may lock the old session at any point after recovery.
-    # Exercise the ordinary periodic check instead of racing to tap Refresh
-    # before that update hides the former owner's controls.
+    # A live update locks the old session after recovery; quiet tabs no longer
+    # poll on a 30s interval, so wait for that session check directly.
     owner.bring_to_front()
-    owner.clock.fast_forward(31_000)
     expect(owner.locator("#gate")).to_be_visible()
     post(owner, "begin", mode="recover", token=recovery, status=401)
     authenticate(owner, "#passkey-login", "login", status=401)

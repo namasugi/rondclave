@@ -17,5 +17,8 @@ document.addEventListener("DOMContentLoaded", () => {
   if (!message) return; // Successful startup removed the fallback.
   const locale = resolveLocale(readPreference());
   message.textContent = bootCopy[locale][protectedEntry ? 1 : 0];
-  message.hidden = false;
+  // app.js marks #boot-fallback busy while async Wasm/locale boot is in flight.
+  if (document.getElementById("boot-fallback")?.getAttribute("aria-busy") !== "true") {
+    message.hidden = false;
+  }
 }, { once: true });

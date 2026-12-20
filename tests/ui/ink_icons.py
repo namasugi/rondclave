@@ -21,7 +21,7 @@ def exercise(page, session):
         const tray = document.createElement('section');
         tray.id = 'ink-qa';
         ids.forEach(id => {
-            const glyph = icon(id);
+            const glyph = window.RondclaveUi.icon(id);
             glyph.style.width = glyph.style.height = '16px';
             tray.append(glyph);
         });

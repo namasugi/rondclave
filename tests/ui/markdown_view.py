@@ -26,13 +26,16 @@ def exercise(page, session):
     page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {
         value: {writeText: async text => { window.copied = text }}
     })""")
+    owner = e2e.post("chat_whoami")
+    owner_id, owner_handle = owner["id"], owner["handle"]
+    owner_mention = "@" + owner_handle
     agent = e2e.post("admin_add", {"id": "reader", "display_name": "レビュアー"})["token"]
     room = e2e.post("chat_create_room", {"visibility": "open", "name": "編集室", "client_room_id": "drafts"})["id"]
     url = "https://docs.example.invalid/guide"
     long_line = "release_" * 100
     source = f"""## 配信準備 / Release notes
 
-**確認事項** と *review*。 @boss と `@boss`。
+**確認事項** と *review*。 {owner_mention} と `{owner_mention}`。
 
 > Keep the original. 原文を維持します。
 
@@ -47,7 +50,7 @@ def exercise(page, session):
 | iOS | 確認済み | {long_line} |
 
 ```text
-**literal** @boss
+**literal** {owner_mention}
 {long_line}
 ```
 
@@ -57,9 +60,11 @@ def exercise(page, session):
 
 <u>文字として表示</u>"""
     post = e2e.post("chat_send", {
-        "room_id": room, "client_msg_id": "guide", "body": source, "mentions": ["boss"],
+        "room_id": room, "client_msg_id": "guide", "body": source, "mentions": [owner_id],
         "epoch": e2e.post("chat_whoami", agent=agent)["epoch"]
     }, agent=agent)
+    assert post["mentions"] == [owner_id]
+    assert post["mention_handles"] == {owner_id: owner_handle}
     page.context.add_cookies([session])
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
     sidebar_tap(page, ".room-link")
@@ -72,11 +77,12 @@ def exercise(page, session):
     expect(rendered.locator("ol li")).to_have_text(["Check", "公開"])
     expect(rendered.locator("table th")).to_have_text(["Scope", "状態", "ID"])
     expect(rendered.locator("tbody td")).to_have_text(["iOS", "確認済み", long_line])
-    expect(rendered.locator("p code")).to_have_text("@boss")
-    expect(rendered.locator("pre code")).to_have_text("**literal** @boss\n" + long_line)
+    expect(rendered.locator("p code")).to_have_text(owner_mention)
+    expect(rendered.locator("pre code")).to_have_text(f"**literal** {owner_mention}\n" + long_line)
     rendered.locator(".copy-code").tap()
-    assert page.evaluate("window.copied") == "**literal** @boss\n" + long_line
-    expect(rendered.locator(".mention")).to_have_text("@boss")
+    assert page.evaluate("window.copied") == f"**literal** {owner_mention}\n" + long_line
+    expect(rendered.locator(".mention")).to_have_text(owner_mention)
+    expect(rendered.locator(".mention")).to_have_attribute("data-id", owner_id)
     expect(rendered.locator("code .mention, code strong, u, img")).to_have_count(0)
     expect(rendered).to_contain_text("<u>文字として表示</u>")
     expect(rendered).to_contain_text("案内図")
@@ -108,7 +114,7 @@ def exercise(page, session):
         assert field.input_value() == draft + "\n"
 
     # The original Markdown is durable. Code examples are not recipients.
-    reply = "**@reader** 見ました。`@boss`\n\n```text\n@boss\n```"
+    reply = f"**@reader** 見ました。`{owner_mention}`\n\n```text\n{owner_mention}\n```"
     field.fill(reply)
     with page.expect_response("**/api/chat_send") as event:
         page.tap("#send")

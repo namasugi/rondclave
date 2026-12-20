@@ -6,6 +6,7 @@ from playwright.sync_api import expect
 
 sys.dont_write_bytecode = True
 from chat_features import e2e, run  # noqa: E402
+from ui.client_probe import observe_client  # noqa: E402
 from ui.passkey_fixture import sidebar_tap  # noqa: E402
 
 
@@ -29,6 +30,7 @@ def exercise(page, session):
     own = send(14, "自分のメッセージ。左には削除の操作を残します。")
     tall = send(15, "長い投稿の末尾を確認します。" + "\n\n文。 " * 32, agent)
     last = send(16, "最後の会話はすぐに選べます。", agent)
+    observe_client(page)
     page.context.add_cookies([session])
     page.goto(e2e.origin + "/ui", wait_until="networkidle")
     sidebar_tap(page, ".room-link")
@@ -45,14 +47,45 @@ def exercise(page, session):
     # Real iOS input assistance requires the editable field to be focused
     # within the release event, not a later frame or a compatibility click.
     page.evaluate("""() => document.addEventListener('pointerup', e => {
-        if (e.pointerType === 'touch')
-            window.replyRelease = { focused: document.activeElement === $('body'), trusted: e.isTrusted };
+        if (e.pointerType === 'touch') {
+            window.replyRelease = {
+                focused: document.activeElement === document.getElementById('body'),
+                trusted: e.isTrusted,
+            };
+        }
     })""")
 
     def row(seq):
         return get(f"#msg-{seq}")
 
+    def settle_feed():
+        page.evaluate("""async () => {
+            const frame = () => new Promise(requestAnimationFrame);
+            if (document.fonts) await document.fonts.ready;
+            const feed = document.getElementById('feed');
+            const composer = document.getElementById('composer');
+            const deadline = performance.now() + 5000;
+            let prev = '', stable = 0;
+            while (stable < 2) {
+                if (performance.now() > deadline) {
+                    const active = window.__clientProbe.active;
+                    throw new Error(`Feed did not settle: ${prev}, active.box=${active?.box}, pending=${active?.pending}`);
+                }
+                await frame();
+                const active = window.__clientProbe.active;
+                const box = window.RondclaveUi.feedBox();
+                const cur = `${box}:${composer.offsetHeight}:${feed.scrollTop}`;
+                if (active?.loaded && !active.pending && active.box === box && cur === prev) {
+                    stable++;
+                } else {
+                    stable = 0;
+                    prev = cur;
+                }
+            }
+        }""")
+
     def drag(seq, moves, *, cancel=False, duplicate=False, expect_ready=False):
+        settle_feed()
         target = row(seq).locator(".bubble .text, .entry > .text")
         x, y = target.evaluate("""async n => {
             const frame = () => new Promise(requestAnimationFrame);
@@ -60,7 +93,8 @@ def exercise(page, session):
             n.scrollIntoView({block:'center'});
             await frame();
             await frame();
-            const r = n.getBoundingClientRect(), f = $('feed').getBoundingClientRect();
+            const r = n.getBoundingClientRect();
+            const f = document.getElementById('feed').getBoundingClientRect();
             return [Math.max(32, r.x + Math.min(42, r.width*.38)),
                     Math.max(f.top+14, Math.min(f.bottom-14, r.y + r.height/2))];
         }""")
@@ -97,9 +131,10 @@ def exercise(page, session):
         point = row(seq).evaluate("""async n => {
             await new Promise(requestAnimationFrame);
             await new Promise(requestAnimationFrame);
-            const f = $('feed').getBoundingClientRect(), r = n.getBoundingClientRect();
+            const feed = document.getElementById('feed');
+            const f = feed.getBoundingClientRect(), r = n.getBoundingClientRect();
             return [f.bottom-r.bottom, Math.min(f.bottom,r.bottom) > Math.max(f.top,r.top),
-                    !!replyAlignment, $('feed').scrollTop];
+                    window.__clientProbe.replyAligned, feed.scrollTop];
         }""")
         assert abs(point[0]-6) <= 2 and point[1], point
 

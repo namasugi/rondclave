@@ -4,6 +4,7 @@ mod oidc_host;
 mod passkey_host;
 mod setup;
 mod streams;
+mod web_assets;
 use rondclave::{
     hash, mcp,
     native::{self, Hub},
@@ -28,6 +29,7 @@ type App<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const DEFAULT: &str = "http://127.0.0.1:4317";
 const USAGE:&str="rclv init | rclv setup [--port 4317 | --origin HTTPS_ORIGIN --out FILE] | rclv open [--port 4317] | rclv agent add ID [--name NAME] | rclv mcp --agent ID [--url BASE --credential-file PATH] | rclv inbox-key --origin HTTPS_ORIGIN --agent ID --credential-file PATH --out NEW_DIRECTORY";
 const CSP:&str="default-src 'self'; img-src 'self' blob:; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const WEB_CSP:&str="default-src 'self'; img-src 'self' blob:; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 fn main() {
     if let Err(e) = run() {
@@ -254,7 +256,24 @@ fn header(req: &Request, key: &'static str) -> String {
         val.to_string()
     }
 }
-const SOLID_UI: &str = include_str!("../web/solid-ui.js");
+fn join_header(req: &Request, key: &'static str) -> String {
+    let mut out = String::new();
+    for h in req.headers().iter().filter(|h| h.field.equiv(key)) {
+        if !out.is_empty() {
+            out.push(',');
+        }
+        out.push_str(h.value.as_str());
+    }
+    out
+}
+const CLIENT_BINDINGS: &str = include_str!("../web/client-bindings.js");
+const CLIENT_WASM: &[u8] = include_bytes!("../web/client.wasm");
+const LOCALE_EN: &[u8] = include_bytes!("../web/locales/en.json");
+const LOCALE_JA: &[u8] = include_bytes!("../web/locales/ja.json");
+const LOCALE_ZH_HANS: &[u8] = include_bytes!("../web/locales/zh-Hans.json");
+const LOCALE_ZH_HANT: &[u8] = include_bytes!("../web/locales/zh-Hant.json");
+const LOCALE_ES: &[u8] = include_bytes!("../web/locales/es.json");
+const LOCALE_PT_BR: &[u8] = include_bytes!("../web/locales/pt-BR.json");
 const WEB_APP: &str = include_str!("../web/app.js");
 
 fn web_release() -> &'static str {
@@ -263,7 +282,14 @@ fn web_release() -> &'static str {
     RELEASE.get_or_init(|| {
         let mut hash = Sha256::new();
         for asset in [
-            SOLID_UI.as_bytes(),
+            CLIENT_BINDINGS.as_bytes(),
+            CLIENT_WASM,
+            LOCALE_EN,
+            LOCALE_JA,
+            LOCALE_ZH_HANS,
+            LOCALE_ZH_HANT,
+            LOCALE_ES,
+            LOCALE_PT_BR,
             WEB_APP.as_bytes(),
             include_bytes!("../web/index.html"),
             include_bytes!("../web/locale-boot.js"),
@@ -290,34 +316,116 @@ fn web_release() -> &'static str {
     })
 }
 
-fn respond(req: Request, status: u16, mime: &str, body: impl Into<Vec<u8>>, cookie: Option<&str>) {
-    send_response(req, status, mime, body, cookie, None, None)
+#[derive(Default)]
+struct ResponseOpts<'a> {
+    cookie: Option<&'a str>,
+    location: Option<&'a str>,
+    refresh_ttl: Option<i64>,
+    asset: Option<web_assets::Meta>,
+}
+fn respond(req: Request, status: u16, mime: &str, body: impl AsRef<[u8]>, cookie: Option<&str>) {
+    send_response(
+        req,
+        status,
+        mime,
+        body,
+        ResponseOpts {
+            cookie,
+            ..Default::default()
+        },
+    )
+}
+fn write_http11_close<R: Read>(
+    response: Response<R>,
+    mut writer: impl Write,
+    status: u16,
+    head: bool,
+    body: &[u8],
+) -> io::Result<()> {
+    let mut headers = Vec::new();
+    response.with_chunked_threshold(usize::MAX).raw_print(
+        &mut headers,
+        tiny_http::HTTPVersion(1, 1),
+        &[],
+        true,
+        None,
+    )?;
+    let Some(head_bytes) = headers.strip_suffix(b"\r\n") else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "missing header terminator",
+        ));
+    };
+    writer.write_all(head_bytes)?;
+    writer.write_all(b"Connection: close\r\n\r\n")?;
+    if status == 200 && !head {
+        writer.write_all(body)?;
+    }
+    writer.flush()
 }
 fn send_response(
     req: Request,
     status: u16,
     mime: &str,
-    body: impl Into<Vec<u8>>,
-    cookie: Option<&str>,
-    location: Option<&str>,
-    refresh_ttl: Option<i64>,
+    body: impl AsRef<[u8]>,
+    opts: ResponseOpts<'_>,
 ) {
-    let mut response = Response::from_data(body).with_status_code(status);
+    let ResponseOpts {
+        cookie,
+        location,
+        refresh_ttl,
+        asset,
+    } = opts;
+    let body = body.as_ref();
+    let mut response = Response::new(
+        tiny_http::StatusCode(status),
+        Vec::new(),
+        std::io::Cursor::new(body),
+        Some(body.len()),
+        None,
+    );
     if let Some(to) = location {
         response.add_header(Header::from_bytes("Location", to).expect("fixed invite redirect"));
     }
+    let csp = if status == 200
+        && mime == "text/html; charset=utf-8"
+        && matches!(req.url(), "/" | "/ui" | "/setup" | "/invite")
+    {
+        WEB_CSP
+    } else {
+        CSP
+    };
+    let cache_control = asset.map_or("no-store", |m| m.cache_control);
     for (k, v) in [
         ("Content-Type", mime),
-        ("Content-Security-Policy", CSP),
+        ("Content-Security-Policy", csp),
         (
             "Permissions-Policy",
             "publickey-credentials-create=(self), publickey-credentials-get=(self)",
         ),
         ("X-Content-Type-Options", "nosniff"),
         ("Referrer-Policy", "no-referrer"),
-        ("Cache-Control", "no-store"),
+        ("Cache-Control", cache_control),
     ] {
         response.add_header(Header::from_bytes(k, v).expect("fixed header"));
+    }
+    if let Some(m) = asset {
+        if let Some(etag) = m.etag {
+            response.add_header(Header::from_bytes("ETag", etag).expect("fixed etag header"));
+        }
+        response
+            .add_header(Header::from_bytes("Vary", "Accept-Encoding").expect("fixed vary header"));
+        if status == 200 && m.br {
+            response.add_header(
+                Header::from_bytes("Content-Encoding", "br").expect("fixed encoding header"),
+            );
+        }
+        if status == 304 {
+            response.add_header(
+                Header::from_bytes("Content-Length", m.representation_length.to_string())
+                    .expect("fixed content-length header"),
+            );
+        }
     }
     if status == 200
         && matches!(req.url(), "/api/chat_whoami" | "/api/browser_sync")
@@ -354,11 +462,18 @@ fn send_response(
     // tiny_http has a small pool of connection readers. A browser can open
     // more simultaneous connections than there are free readers and keep the
     // first batch idle while waiting for the rest. The library discards the
-    // Connection header, so use its nonpersistent, Content-Length framing on
-    // loopback. This does not alter Hub transactions or long-poll timeouts.
+    // Connection header, so non-cacheable routes use its nonpersistent HTTP/1.0
+    // Content-Length framing on loopback. Cacheable WASM/locale GETs reply
+    // over HTTP/1.1 with an explicit Connection: close when the client speaks
+    // HTTP/1.1 so browsers honor ETags and send conditional requests.
+    let cacheable_http11 = asset.is_some_and(|m| m.etag.is_some())
+        && matches!(status, 200 | 304)
+        && *req.http_version() == (1, 1);
     let head = req.method() == &Method::Head;
     let mut writer = req.into_writer();
-    if response
+    if cacheable_http11 {
+        let _ = write_http11_close(response, writer, status, head, body);
+    } else if response
         .raw_print(&mut writer, tiny_http::HTTPVersion(1, 0), &[], head, None)
         .is_ok()
     {
@@ -400,9 +515,10 @@ fn handle(mut req: Request, state: &Arc<Shared>) {
             303,
             "text/plain",
             Vec::new(),
-            None,
-            Some(next.as_deref().unwrap_or("/invite#error=sso")),
-            None,
+            ResponseOpts {
+                location: Some(next.as_deref().unwrap_or("/invite#error=sso")),
+                ..Default::default()
+            },
         );
     }
     let origin = header(&req, "Origin");
@@ -459,13 +575,20 @@ fn handle(mut req: Request, state: &Arc<Shared>) {
                 static APP_JS: OnceLock<Vec<u8>> = OnceLock::new();
                 let script = APP_JS.get_or_init(|| {
                     format!(
-                        "'use strict';\nconst runningAppRelease = {};\n{SOLID_UI}\n{WEB_APP}",
+                        "'use strict';\nconst runningAppRelease = {};\n{CLIENT_BINDINGS}\n{WEB_APP}",
                         web_release(),
                     )
                     .into_bytes()
                 });
                 ("text/javascript; charset=utf-8", script.as_slice())
             }
+            "/client.wasm" => ("application/wasm", CLIENT_WASM),
+            "/locales/en.json" => ("application/json; charset=utf-8", LOCALE_EN),
+            "/locales/ja.json" => ("application/json; charset=utf-8", LOCALE_JA),
+            "/locales/zh-Hans.json" => ("application/json; charset=utf-8", LOCALE_ZH_HANS),
+            "/locales/zh-Hant.json" => ("application/json; charset=utf-8", LOCALE_ZH_HANT),
+            "/locales/es.json" => ("application/json; charset=utf-8", LOCALE_ES),
+            "/locales/pt-BR.json" => ("application/json; charset=utf-8", LOCALE_PT_BR),
             "/emoji.js" => (
                 "text/javascript; charset=utf-8",
                 concat!(
@@ -536,6 +659,20 @@ fn handle(mut req: Request, state: &Arc<Shared>) {
             "/icon-maskable.png" => ("image/png", include_bytes!("../web/icon-maskable.png")),
             _ => return reject(req, 404, "NOT_FOUND"),
         };
+        let accept = join_header(&req, "Accept-Encoding");
+        let inm = join_header(&req, "If-None-Match");
+        if let Some(prepared) = web_assets::prepare(req.url(), body, &accept, &inm) {
+            return send_response(
+                req,
+                prepared.status,
+                mime,
+                prepared.body,
+                ResponseOpts {
+                    asset: Some(prepared.meta),
+                    ..Default::default()
+                },
+            );
+        }
         return respond(req, 200, mime, body, None);
     }
     let path = req.url().to_string();
@@ -749,9 +886,11 @@ fn handle(mut req: Request, state: &Arc<Shared>) {
         reply.status,
         "application/json",
         reply.data.to_string(),
-        cookie.as_deref(),
-        None,
-        emit_ttl,
+        ResponseOpts {
+            cookie: cookie.as_deref(),
+            refresh_ttl: emit_ttl,
+            ..Default::default()
+        },
     )
 }
 fn bridge(base: &str, id: &str, token: &str) -> App<()> {

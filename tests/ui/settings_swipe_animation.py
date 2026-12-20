@@ -76,22 +76,42 @@ def exercise(page, session):
                 const take = () => frames.push([page.hidden, page.getBoundingClientRect().left,
                     [...node.querySelectorAll('.settings-title-ink')].map(ink => ink.textContent),
                     node.querySelector('.settings-leading-ink use')?.getAttribute('href') ?? null]);
-                const ink = () => {
+                const takeInk = () => {
                     const mark = node.querySelector('.settings-leading-ink > svg');
                     const label = [...node.querySelectorAll('.settings-title-ink')].find(n => n.textContent === '設定');
-                    if (!mark || !label) return;
-                    window.uiSwipeInk.push([+getComputedStyle(mark).opacity, +getComputedStyle(label).opacity]);
-                    requestAnimationFrame(ink);
+                    if (mark && label) {
+                        window.uiSwipeInk.push([+getComputedStyle(mark).opacity, +getComputedStyle(label).opacity]);
+                    }
                 };
                 take();
-                requestAnimationFrame(ink);
-                requestAnimationFrame(() => {
+                const anims = node.getAnimations({subtree: true})
+                    .filter(a => a.playState === 'running')
+                    .map(a => ({a, end: Number(a.effect?.getComputedTiming().endTime)}))
+                    .filter(({end}) => Number.isFinite(end) && end > 0);
+                if (!anims.length) {
+                    window.uiSwipeFrames = frames;
+                    return;
+                }
+                for (const {a} of anims) {
+                    a.pause();
+                    a.currentTime = 0;
+                }
+                takeInk();
+                const maxDur = Math.max(...anims.map(({end}) => end));
+                const step = Math.min(8, maxDur / 20);
+                for (let t = step; t < maxDur; t += step) {
+                    for (const {a, end} of anims) a.currentTime = Math.min(t, end);
                     take();
-                    requestAnimationFrame(() => {
-                        take();
-                        window.uiSwipeFrames = frames;
-                    });
-                });
+                    takeInk();
+                }
+                for (const {a, end} of anims) a.currentTime = end;
+                take();
+                takeInk();
+                for (const {a, end} of anims) {
+                    a.currentTime = Math.max(0, end - 1);
+                    a.play();
+                }
+                window.uiSwipeFrames = frames;
             }, {once:true});
         }""", event)
 

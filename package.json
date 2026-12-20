@@ -11,16 +11,16 @@
     "oauth4webapi": "3.8.9"
   },
   "scripts": {
-    "web:build": "node scripts/build-web-ui.mjs && node scripts/build-muse-ui.mjs",
-    "web:check": "node scripts/build-web-ui.mjs --check && node scripts/build-muse-ui.mjs --check",
-    "web:types": "tsc -p frontend/tsconfig.json"
+    "web:build": "node scripts/build-web-ui.mjs && npm run client:build",
+    "web:check": "node scripts/build-web-ui.mjs --check && node scripts/build-client.mjs --check-digest",
+    "web:types": "tsc -p frontend/tsconfig.json",
+    "client:build": "node scripts/build-client.mjs",
+    "client:check": "node scripts/build-client.mjs --check"
   },
   "devDependencies": {
     "@babel/core": "7.29.20",
-    "@solidjs/babel-plugin": "2.0.4",
-    "@solidjs/vite-plugin": "3.0.1",
-    "@solidjs/web": "2.0.5",
-    "solid-js": "2.0.5",
+    "binaryen": "132.0.0",
+    "terser": "5.51.4",
     "typescript": "7.0.2",
     "vite": "8.4.4"
   }

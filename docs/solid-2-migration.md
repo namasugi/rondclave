@@ -1,4 +1,6 @@
-# Solid 2 migration
+# Solid 2 migration (historical)
+
+> This document records the earlier Solid 2 migration. The [Rust/Wasm client](../client/README.md) now powers the web UI. See the [verification guide](verification.md) for current build and test instructions.
 
 The frontend is migrating by feature, on a branch separate from releases. The comparison point is `c375879616062d7ee469db76972e2b925c4595a9`. No API, security boundaries, deploy configuration or stored data change here.
 

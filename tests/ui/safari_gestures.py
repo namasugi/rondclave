@@ -35,7 +35,9 @@ def exercise(page, session):
     box = feed.bounding_box()
     y = box["y"] + box["height"] * .65
     history = page.evaluate("[history.length, history.state]")
-    assert page.evaluate("getComputedStyle($('feed')).overscrollBehaviorX") == "none"
+    assert page.evaluate(
+        "getComputedStyle(document.getElementById('feed')).overscrollBehaviorX"
+    ) == "none"
     assert page.evaluate(r"""() => {
         const viewport = document.querySelector('meta[name=viewport]').content;
         return !/user-scalable\s*=\s*no|maximum-scale\s*=/.test(viewport);
@@ -84,10 +86,10 @@ def exercise(page, session):
     expect(drawer).to_be_visible()
     # Emulate a wider safe area, e.g. landscape on a notched phone. Use the
     # drawer backdrop, which is not itself padded by the app's safe area.
-    page.evaluate("() => { $('app').style.paddingRight = '88px'; }")
+    page.evaluate("() => { document.getElementById('app').style.paddingRight = '88px'; }")
     swipe(width - 60, -150)
     expect(drawer).to_be_visible()
-    page.evaluate("() => { $('app').style.removeProperty('padding-right'); }")
+    page.evaluate("() => { document.getElementById('app').style.removeProperty('padding-right'); }")
     page.locator("#add-room").press("Enter")
     field = page.locator("#room-name")
     field.fill("下書きの部屋")
@@ -100,6 +102,7 @@ def exercise(page, session):
     expect(field).to_be_editable()
     field.press("End")
     expect(field).to_be_focused()
+    field.evaluate("n => n.setSelectionRange(n.value.length, n.value.length)")
     field.press("Space")
     expect(field).to_have_value("下書きの部屋 ")
     page.locator("#cancel-room").press("Enter")

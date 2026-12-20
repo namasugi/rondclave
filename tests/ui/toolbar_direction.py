@@ -7,6 +7,91 @@ from chat_features import e2e, run
 from ui.passkey_fixture import sidebar_tap
 
 
+CLOCK = """(() => {
+  const origNow = performance.now.bind(performance);
+  const origRAF = window.requestAnimationFrame.bind(window);
+  const origCAF = window.cancelAnimationFrame.bind(window);
+  let mode = 'native', maxStep = 16, pumpStep = 12;
+  let lastReal = origNow(), vNow = lastReal;
+  let nextId = 1, queue = new Map(), nativeId = 0, pumpTimer = 0, token = 0;
+  function syncNow() {
+    const real = origNow();
+    const dt = Math.max(0, real - lastReal);
+    lastReal = real;
+    if (mode === 'native') vNow += dt;
+    else if (mode === 'capped') vNow += Math.min(maxStep, dt);
+    return vNow;
+  }
+  function schedule() {
+    if (!queue.size) return;
+    if (mode === 'pump') {
+      if (!pumpTimer) pumpTimer = setTimeout(flushPump, 0);
+    } else if (!nativeId) {
+      nativeId = origRAF(flushNative);
+    }
+  }
+  function runBatch(ts) {
+    for (const id of [...queue.keys()]) {
+      const cb = queue.get(id);
+      if (!cb) continue;
+      queue.delete(id);
+      cb(ts);
+    }
+  }
+  function flushNative() {
+    nativeId = 0;
+    runBatch(syncNow());
+    schedule();
+  }
+  function flushPump() {
+    pumpTimer = 0;
+    if (mode !== 'pump') return;
+    lastReal = origNow();
+    vNow += pumpStep;
+    runBatch(vNow);
+    schedule();
+  }
+  performance.now = () => syncNow();
+  window.requestAnimationFrame = cb => {
+    const id = nextId++;
+    queue.set(id, cb);
+    schedule();
+    return id;
+  };
+  window.cancelAnimationFrame = id => {
+    queue.delete(id);
+    if (!queue.size) {
+      if (nativeId) { origCAF(nativeId); nativeId = 0; }
+      if (pumpTimer) { clearTimeout(pumpTimer); pumpTimer = 0; }
+    }
+  };
+  window.__rafClock = {
+    begin(cap = 16) {
+      syncNow();
+      maxStep = cap;
+      mode = 'capped';
+      if (pumpTimer) { clearTimeout(pumpTimer); pumpTimer = 0; }
+      schedule();
+      return ++token;
+    },
+    pump(step = 12) {
+      syncNow();
+      pumpStep = step;
+      mode = 'pump';
+      if (nativeId) { origCAF(nativeId); nativeId = 0; }
+      schedule();
+    },
+    end(t) {
+      if (t !== undefined && t !== token) return;
+      mode = 'native';
+      syncNow();
+      if (pumpTimer) { clearTimeout(pumpTimer); pumpTimer = 0; }
+      schedule();
+    },
+  };
+})();"""
+
+
 SAMPLER = """([control, dialog, returning]) => {
   const footer = document.querySelector('.sidebar-footer');
   const host = dialog ? document.getElementById(dialog) : footer;
@@ -14,12 +99,17 @@ SAMPLER = """([control, dialog, returning]) => {
   const trigger = document.getElementById(control).querySelector('.icon').getBoundingClientRect();
   const home = [trigger.x+trigger.width/2,trigger.y+trigger.height/2];
   const frames = [];
-  const at = performance.now();
+  let at = performance.now();
+  const token = window.__rafClock.begin(16);
   let resolve;
   window.directionFrames = new Promise(done => resolve=done);
   function sample(now) {
     const plate = host.querySelector('.surface-launch');
     if (plate && getComputedStyle(plate).visibility==='visible') {
+      if (!frames.length) {
+        at = now;
+        window.__rafClock.pump(12);
+      }
       const p=plate.getBoundingClientRect();
       const svg=host.querySelector('.lift-liquid[data-lift-pulling]');
       const b=svg?.getBoundingClientRect();
@@ -34,8 +124,10 @@ SAMPLER = """([control, dialog, returning]) => {
         crest:lip ? [b.x+lip[6],b.y+lip[7]] : null});
     }
     const still=dialog ? host.open : tool.hasAttribute('data-search-motion');
-    if ((frames.length && !still) || now-at>790) resolve({home,returning,frames});
-    else requestAnimationFrame(sample);
+    if ((frames.length && !still) || now-at>790) {
+      window.__rafClock.end(token);
+      resolve({home,returning,frames});
+    } else requestAnimationFrame(sample);
   }
   requestAnimationFrame(sample);
 }"""
@@ -103,6 +195,7 @@ def exercise(page, session):
     e2e.post("chat_create_room", {"name":"Liquid direction fixture","client_room_id":"current-demo"})
     page.context.add_cookies([session])
     page.set_viewport_size({"width":420,"height":912})
+    page.add_init_script(CLOCK)
     page.goto(e2e.origin+"/ui",wait_until="networkidle")
     q=page.locator
     errors=[]

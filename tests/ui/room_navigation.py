@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Touch navigation on a disposable loopback hub. Run with [--cloud] [--webkit]."""
+import re
 import sys
 
 from playwright.sync_api import expect
@@ -139,7 +140,7 @@ def exercise(page, session):
     still_here()
 
     # The empty part of our row and its timestamp still turn to room info.
-    short = get("article.deletable").filter(has_text="投稿 11")
+    short = get("article.deletable").filter(has=get(".text", has_text=re.compile(r"^\s*投稿 11\s*$")))
     for target, gutter in [(short.locator(".message-line"), True), (short.locator("time"), False)]:
         swipe(target, dx=-112, gutter=gutter)
         expect(get(".swipe-delete")).to_have_count(0)
@@ -166,7 +167,7 @@ def exercise(page, session):
     # The title is pointer-transparent. Move deletable rows away from the
     # start coordinate before exercising the bare conversation surface.
     get("#feed").evaluate("n => {n.scrollTop = 0}")
-    page.wait_for_function("() => $('feed').scrollTop === 0")
+    page.wait_for_function("() => document.getElementById('feed').scrollTop === 0")
     swipe(get("#title"), dx=-127, turn=True, retract=True)
     still_here()
     swipe(get("#title"), dx=-118, turn=True, cancel=True)

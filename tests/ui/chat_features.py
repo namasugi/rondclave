@@ -15,7 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import e2e  # noqa: E402
-from ui.passkey_fixture import chromium, close_sidebar, owner_page, setup_owner, sidebar_tap  # noqa: E402
+from ui.passkey_fixture import chromium, close_sidebar, open_sidebar, owner_page, setup_owner, sidebar_tap  # noqa: E402
 
 
 def layout(page, width, height):
@@ -239,9 +239,15 @@ def exercise(page, session):
     expect(files).to_have_count(1)
     expect(field).to_have_value("下書き")
     assert get("#feed").evaluate("el => el.scrollTop < 200")
+    open_sidebar(page)
+    expect(get("#refresh")).to_be_visible()
+    expect(get("#refresh")).to_be_enabled()
+    expect(get("#gate")).to_be_hidden()
     page.context.clear_cookies()
-    sidebar_tap(page, "#refresh")
+    # Background sync may already reveal #gate before the manual refresh click.
+    page.evaluate('() => { if (document.getElementById("gate").hidden) document.getElementById("refresh").click(); }')
     expect(get("#gate")).to_be_visible()
+    expect(get("#app")).to_be_hidden()
     expect(files).to_have_count(0)
     expect(field).to_have_value("")
     expect(get("#messages article")).to_have_count(0)

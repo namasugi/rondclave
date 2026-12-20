@@ -154,17 +154,56 @@ def exercise(page, session):
         s.classList.contains('rclv-select-native') && s.nextElementSibling.getAttribute('role') === 'combobox')""")
     assert not errors, errors
 
-    # A blocked enhancer leaves the original field available rather than a dead control.
-    for asset in ("select.js", "select.css"):
-        pattern = "**/" + asset
-        page.route(pattern, lambda route: route.abort())
-        page.reload(wait_until="domcontentloaded")
+    # A missing optional enhancer leaves the original field available rather than a dead control.
+    def assert_native_fallback():
         expect(get("#sidebar")).to_be_visible()
         sidebar_tap(page, "#add-room")
-        expect(get("#room-visibility")).to_be_visible()
-        expect(get("#room-visibility")).to_have_css("pointer-events", "auto")
+        native = get("#room-visibility")
+        expect(native).to_be_visible()
+        expect(native).to_have_css("pointer-events", "auto")
         expect(get("#room-visibility + [role=combobox]")).to_have_count(0)
-        page.unroute(pattern)
+        native.select_option("open")
+        expect(native).to_have_value("open")
+        expect(get("#room-hint")).to_contain_text("Webには公開されません")
+
+    app_pattern = e2e.origin + "/app.js"
+    intercepted = []
+
+    def disable_enhancer(route):
+        response = route.fetch()
+        assert response.status == 200, response.status
+        body = response.text()
+        call = "wasm_bindgen.enhanceSelects();"
+        assert body.count(call) == 1, body.count(call)
+        intercepted.append(route.request.url)
+        headers = {
+            k: v
+            for k, v in response.headers.items()
+            if k.lower() not in ("content-length", "content-encoding", "etag", "cache-control")
+        }
+        headers["cache-control"] = "no-store"
+        route.fulfill(
+            response=response,
+            body=body.replace(call, "", 1).encode("utf-8"),
+            headers=headers,
+        )
+
+    page.route(app_pattern, disable_enhancer)
+    try:
+        page.reload(wait_until="domcontentloaded")
+        assert_native_fallback()
+        assert intercepted == [app_pattern], intercepted
+        assert not errors, errors
+    finally:
+        page.unroute(app_pattern)
+
+    css_pattern = "**/select.css"
+    page.route(css_pattern, lambda route: route.abort())
+    try:
+        page.reload(wait_until="domcontentloaded")
+        assert_native_fallback()
+    finally:
+        page.unroute(css_pattern)
 
 
 if __name__ == "__main__":
